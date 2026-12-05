@@ -448,7 +448,11 @@ impl Render for SqlDiffPanel {
                     h_flex()
                         .gap_2()
                         .child(div().text_sm().font_semibold().child(label))
-                        .child(div().w(px(260.)).child(Select::new(pick).small())),
+                        .child(
+                            div()
+                                .w(px(260.))
+                                .child(Select::new(pick).cursor_pointer().small()),
+                        ),
                 )
                 .child(div().flex_1().min_h_0().child(Editor::new(editor).h_full()))
         };
@@ -464,21 +468,27 @@ impl Render for SqlDiffPanel {
                     .border_color(theme.border)
                     .child(
                         Button::new("sqldiff-compare")
+                            .cursor_pointer()
                             .small()
                             .primary()
+                            .icon(crate::icons::COMPARE)
                             .label("Compare")
                             .on_click(cx.listener(|this, _, _, cx| this.compare(cx))),
                     )
                     .child(
                         Button::new("sqldiff-swap")
+                            .cursor_pointer()
                             .small()
+                            .icon(crate::icons::SWAP)
                             .label("Swap")
                             .on_click(cx.listener(|this, _, window, cx| this.swap(window, cx))),
                     )
                     .child(
                         Button::new("sqldiff-reload")
+                            .cursor_pointer()
                             .small()
                             .ghost()
+                            .icon(crate::icons::REFRESH)
                             .label("Reload consoles")
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.reload_consoles(window, cx)),
@@ -486,6 +496,7 @@ impl Render for SqlDiffPanel {
                     )
                     .child(
                         Checkbox::new("sqldiff-ws")
+                            .cursor_pointer()
                             .small()
                             .label("Ignore whitespace")
                             .checked(ignore)

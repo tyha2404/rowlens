@@ -4,6 +4,7 @@
 //! and format options (delimiter, header, NULL text, gzip, SQL table name).
 
 use crate::pick;
+use crate::pointer::PointerExt as _;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -425,12 +426,12 @@ impl Render for ExportPanel {
                         h_flex()
                             .gap_2()
                             .child(div().w(px(70.)).text_sm().font_semibold().child("Format"))
-                            .child(div().w(px(150.)).child(Select::new(&self.format).small()))
+                            .child(div().w(px(150.)).child(Select::new(&self.format).cursor_pointer().small()))
                             .child(
-                                Checkbox::new("exp-header").small()
+                                Checkbox::new("exp-header").cursor_pointer().small()
                                     .label("Header")
                                     .checked(self.header)
-                                    .disabled(!delimited && format != Format::Xlsx)
+                                    .disabled(!delimited && format != Format::Xlsx).pointer_if(!(!delimited && format != Format::Xlsx))
                                     .on_click(cx.listener(|this, v: &bool, _, cx| {
                                         this.header = *v;
                                         cx.notify();
@@ -449,10 +450,10 @@ impl Render for ExportPanel {
                                 Input::new(&self.null_text).small().disabled(true)
                             }))
                             .child(
-                                Checkbox::new("exp-gzip").small()
+                                Checkbox::new("exp-gzip").cursor_pointer().small()
                                     .label("gzip (.gz)")
                                     .checked(self.gzip)
-                                    .disabled(format == Format::Xlsx)
+                                    .disabled(format == Format::Xlsx).pointer_if(!(format == Format::Xlsx))
                                     .on_click(cx.listener(|this, v: &bool, window, cx| {
                                         this.gzip = *v;
                                         let f = this.selected_format(cx);
@@ -472,25 +473,28 @@ impl Render for ExportPanel {
                             .child(div().w(px(70.)).text_sm().font_semibold().child("File"))
                             .child(div().w(px(520.)).child(Input::new(&self.path).small()))
                             .child(
-                                Button::new("exp-browse")
+                                Button::new("exp-browse").cursor_pointer()
                                     .small()
                                     .ghost()
+                                    .icon(crate::icons::BROWSE)
                                     .label("Browse…")
                                     .on_click(cx.listener(|this, _, window, cx| this.browse(window, cx))),
                             )
                             .child(
-                                Button::new("exp-run")
+                                Button::new("exp-run").cursor_pointer()
                                     .small()
                                     .primary()
+                                    .icon(crate::icons::EXPORT)
                                     .label("Export all rows")
-                                    .disabled(busy)
+                                    .disabled(busy).pointer_if(!busy)
                                     .on_click(cx.listener(|this, _, window, cx| this.run(window, cx))),
                             )
                             .child(
-                                Button::new("exp-cancel")
+                                Button::new("exp-cancel").cursor_pointer()
                                     .small()
+                                    .icon(crate::icons::STOP)
                                     .label("Cancel")
-                                    .disabled(!busy)
+                                    .disabled(!busy).pointer_if(busy)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         if let Some(p) = &this.progress {
                                             p.cancel();

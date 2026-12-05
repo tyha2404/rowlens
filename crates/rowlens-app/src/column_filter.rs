@@ -207,6 +207,7 @@ impl Render for ColumnFilterEditor {
                 .hover(|this| this.bg(theme.accent))
                 .child(
                     Checkbox::new(("filter-check", i))
+                        .cursor_pointer()
                         .small()
                         .checked(checked)
                         .on_click(cx.listener({
@@ -256,14 +257,20 @@ impl Render for ColumnFilterEditor {
             .child(
                 h_flex()
                     .gap_1()
-                    .child(div().w(px(130.)).child(Select::new(&self.op).small()))
+                    .child(
+                        div()
+                            .w(px(130.))
+                            .child(Select::new(&self.op).cursor_pointer().small()),
+                    )
                     .when(needs_value, |this| {
                         this.child(div().flex_1().child(Input::new(&self.value).small()))
                     })
                     .child(
                         Button::new("apply-condition")
+                            .cursor_pointer()
                             .small()
                             .primary()
+                            .icon(crate::icons::APPLY)
                             .label("Apply")
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.apply_condition(window, cx)),
@@ -311,16 +318,20 @@ impl Render for ColumnFilterEditor {
                     .gap_2()
                     .child(
                         Button::new("clear-filter")
+                            .cursor_pointer()
                             .small()
                             .ghost()
+                            .icon(crate::icons::CLEAR)
                             .label("Clear")
                             .on_click(cx.listener(|this, _, window, cx| this.clear(window, cx))),
                     )
                     .child(div().flex_1())
                     .child(
                         Button::new("apply-values")
+                            .cursor_pointer()
                             .small()
                             .primary()
+                            .icon(crate::icons::APPLY)
                             .label("Apply selection")
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.apply_values(window, cx)),

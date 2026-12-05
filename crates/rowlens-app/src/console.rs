@@ -2,6 +2,7 @@
 //! transactions are per tab), statement splitting, confirmations and
 //! transaction control.
 
+use crate::pointer::PointerExt as _;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -791,8 +792,10 @@ impl ConsoleTab {
                 .footer(
                     h_flex().w_full().justify_end().child(
                         Button::new("rename-ok")
+                            .cursor_pointer()
                             .small()
                             .primary()
+                            .icon(crate::icons::RENAME)
                             .label("Rename")
                             .on_click(move |_, window, cx| apply(&ok_input, window, cx)),
                     ),
@@ -1043,7 +1046,7 @@ impl ConsoleTab {
                         Error::Unsupported(_) => None,
                         e => Some(format!(
                             "Could not end the query on the server ({e}). It may still be \
-                             running: check Server Monitor."
+                             running: check Dashboard."
                         )),
                     };
                     if let Some(message) = message {
@@ -1444,8 +1447,10 @@ impl ConsoleTab {
                 .footer(
                     h_flex().w_full().justify_end().child(
                         Button::new("run-with-params")
+                            .cursor_pointer()
                             .small()
                             .primary()
+                            .icon(crate::icons::RUN)
                             .label("Run")
                             .on_click(move |_, window, cx| run(window, cx)),
                     ),
@@ -1770,12 +1775,14 @@ impl ConsoleTab {
                 )
                 .child(
                     Button::new("refresh-table")
+                        .cursor_pointer()
                         .small()
                         .primary()
                         .icon(IconName::RefreshCw)
                         .label("Refresh")
                         .tooltip("Reload with the condition and order (Enter in either box)")
                         .disabled(!connected || running)
+                        .pointer_if(!(!connected || running))
                         .on_click(
                             cx.listener(|this, _, window, cx| this.refresh_table(window, cx)),
                         ),
@@ -1798,10 +1805,12 @@ impl ConsoleTab {
                 this.child(
                     div().w(px(180.)).mr_1().child(
                         Select::new(&self.db_select)
+                            .cursor_pointer()
                             .small()
                             .icon(IconName::Database)
                             .placeholder("Database")
-                            .disabled(locked),
+                            .disabled(locked)
+                            .pointer_if(!locked),
                     ),
                 )
             })
@@ -1822,6 +1831,7 @@ impl ConsoleTab {
             .when(view.is_none(), |this| {
                 this.child(
                     Button::new("run")
+                        .cursor_pointer()
                         .small()
                         .primary()
                         .icon(IconName::Play)
@@ -1832,14 +1842,16 @@ impl ConsoleTab {
                             ")"
                         ))
                         .disabled(!connected || running)
+                        .pointer_if(!(!connected || running))
                         .on_click(
                             cx.listener(|this, _, window, cx| this.run_statement(window, cx)),
                         ),
                 )
                 .child(
                     Button::new("run-script")
+                        .cursor_pointer()
                         .small()
-                        .icon(IconName::ListVideo)
+                        .icon(crate::icons::RUN_SCRIPT)
                         .label("Run script")
                         .tooltip(concat!(
                             "Run every statement (",
@@ -1847,6 +1859,7 @@ impl ConsoleTab {
                             ")"
                         ))
                         .disabled(!connected || running)
+                        .pointer_if(!(!connected || running))
                         .on_click(cx.listener(|this, _, window, cx| this.run_script(window, cx))),
                 )
             })
@@ -1855,6 +1868,7 @@ impl ConsoleTab {
                 match cancelling {
                     Some(at) if at.elapsed() >= FORCE_STOP_AFTER => this.child(
                         Button::new("force-stop")
+                            .cursor_pointer()
                             .small()
                             .danger()
                             .icon(IconName::Square)
@@ -1869,18 +1883,22 @@ impl ConsoleTab {
                     ),
                     Some(_) => this.child(
                         Button::new("cancel")
+                            .cursor_pointer()
                             .small()
                             .icon(IconName::Square)
                             .label("Cancelling…")
-                            .disabled(true),
+                            .disabled(true)
+                            .pointer_if(!true),
                     ),
                     None => this.child(
                         Button::new("cancel")
+                            .cursor_pointer()
                             .small()
                             .icon(IconName::Square)
                             .label("Cancel")
                             .tooltip(concat!("Cancel (", crate::primary_label!("."), ")"))
                             .disabled(!running)
+                            .pointer_if(running)
                             .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
                     ),
                 }
@@ -1888,6 +1906,7 @@ impl ConsoleTab {
             .child(div().w_px().h_4().mx_2().bg(cx.theme().border))
             .child(
                 Button::new("tx-mode")
+                    .cursor_pointer()
                     .small()
                     .ghost()
                     .label(if manual { "Tx: Manual" } else { "Tx: Auto" })
@@ -1897,6 +1916,7 @@ impl ConsoleTab {
                         "Switch between auto-commit and manual transactions"
                     })
                     .disabled(self.in_transaction)
+                    .pointer_if(!self.in_transaction)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let mode = if manual { TxMode::Auto } else { TxMode::Manual };
                         this.set_tx_mode(mode, cx);
@@ -1907,20 +1927,24 @@ impl ConsoleTab {
             .when(view.is_none() || manual || self.in_transaction, |this| {
                 this.child(
                     Button::new("commit")
+                        .cursor_pointer()
                         .small()
                         .ghost()
                         .icon(IconName::Check)
                         .label("Commit")
                         .disabled(!self.in_transaction || running)
+                        .pointer_if(!(!self.in_transaction || running))
                         .on_click(cx.listener(|this, _, window, cx| this.commit(window, cx))),
                 )
                 .child(
                     Button::new("rollback")
+                        .cursor_pointer()
                         .small()
                         .ghost()
                         .icon(IconName::Undo2)
                         .label("Rollback")
                         .disabled(!self.in_transaction || running)
+                        .pointer_if(!(!self.in_transaction || running))
                         .on_click(cx.listener(|this, _, window, cx| this.rollback(window, cx))),
                 )
             })
@@ -1928,6 +1952,7 @@ impl ConsoleTab {
                 this.child(div().w_px().h_4().mx_2().bg(cx.theme().border))
                     .child(
                         Button::new("show-sql")
+                            .cursor_pointer()
                             .small()
                             .ghost()
                             .icon(IconName::Code)
@@ -1949,6 +1974,7 @@ impl ConsoleTab {
                     )
                     .child(
                         Button::new("open-in-console")
+                            .cursor_pointer()
                             .small()
                             .ghost()
                             .icon(IconName::SquareTerminal)

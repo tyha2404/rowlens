@@ -93,6 +93,7 @@ fn chevron(
 ) -> impl IntoElement {
     let input = input.clone();
     Button::new(id)
+        .cursor_pointer()
         .xsmall()
         .ghost()
         .icon(IconName::ChevronDown)
@@ -177,6 +178,7 @@ pub fn field(
 /// with a caret, like a `Select`.
 pub fn menu_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
     Button::new(id)
+        .cursor_pointer()
         .small()
         .outline()
         .label(label)

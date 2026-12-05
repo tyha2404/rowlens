@@ -273,7 +273,11 @@ impl EndpointPicker {
             .gap_2()
             .items_center()
             .child(div().w(px(56.)).text_sm().font_semibold().child(label))
-            .child(div().w(px(220.)).child(Select::new(&self.select).small()))
+            .child(
+                div()
+                    .w(px(220.))
+                    .child(Select::new(&self.select).cursor_pointer().small()),
+            )
             .when(!snapshot, |this| {
                 // Names of the current connection come from its loaded
                 // metadata; another connection is asked in the background.
@@ -351,8 +355,10 @@ impl EndpointPicker {
                 this.child(div().w(px(300.)).child(Input::new(s).small()))
                     .child(
                         Button::new(SharedString::from(format!("{id}-browse")))
+                            .cursor_pointer()
                             .small()
                             .ghost()
+                            .icon(crate::icons::BROWSE)
                             .label("Browse…")
                             .on_click(move |_, window, cx| {
                                 pick_file_into(target.clone(), window, cx);

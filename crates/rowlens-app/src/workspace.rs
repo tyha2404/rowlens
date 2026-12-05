@@ -5,6 +5,7 @@
 //! their own session on it, so a long query or an open transaction in one
 //! console never blocks the others.
 
+use crate::pointer::PointerExt as _;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -29,13 +30,13 @@ use crate::bookmarks::BookmarksPanel;
 use crate::connection_manager::{Choice, ConnectionManager, ManagerEvent};
 use crate::connections::{self, Connections, Source, environment_color};
 use crate::console::{ConsoleEvent, ConsoleTab};
+use crate::dashboard::DashboardPanel;
 use crate::databases::Databases;
 use crate::diagram_view::DiagramPanel;
 use crate::dump_view::{DumpPanel, DumpRequest};
 use crate::explorer::{Explorer, ExplorerEvent};
 use crate::history::{HistoryEvent, HistoryPanel, QueryHistory};
 use crate::restore_view::{RestorePanel, RestoreRequest};
-use crate::server_monitor::ServerMonitorPanel;
 use crate::settings::{self, SettingsEvent, SettingsPanel, settings};
 use crate::tools::{ToolContext, ToolEvent, ToolTab};
 use crate::{
@@ -665,8 +666,10 @@ impl Workspace {
                 .footer(
                     h_flex().w_full().justify_end().child(
                         Button::new("bookmark-save")
+                            .cursor_pointer()
                             .small()
                             .primary()
+                            .icon(crate::icons::SAVE)
                             .label("Save")
                             .on_click(move |_, window, cx| save(window, cx)),
                     ),
@@ -777,18 +780,28 @@ impl Workspace {
         });
     }
 
-    /// Server process monitor and query/session control.
-    pub fn open_server_monitor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Server dashboard: real-time metrics, sessions, locks, prepared xacts & config.
+    pub fn open_dashboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_dashboard_for(None, window, cx);
+    }
+
+    /// Dashboard scoped to `database` (or server-wide when `None`).
+    pub fn open_dashboard_for(
+        &mut self,
+        database: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(ctx) = self.require_tool_context(window, cx) else {
             return;
         };
-        self.open_tool(
-            "server-monitor",
-            "Server Monitor",
-            window,
-            cx,
-            move |window, cx| cx.new(|cx| ServerMonitorPanel::new(ctx, window, cx)),
-        );
+        let (key, title) = match &database {
+            Some(db) => (format!("dashboard:{db}"), format!("Dashboard · {db}")),
+            None => ("dashboard".to_owned(), "Dashboard".to_owned()),
+        };
+        self.open_tool(key, title, window, cx, move |window, cx| {
+            cx.new(|cx| DashboardPanel::new(ctx, database, window, cx))
+        });
     }
 
     pub fn open_dump(&mut self, req: DumpRequest, window: &mut Window, cx: &mut Context<Self>) {
@@ -1280,17 +1293,20 @@ impl Workspace {
             .child(
                 div().w(px(280.)).child(
                     Select::new(&self.conn_select)
+                        .cursor_pointer()
                         .small()
                         .placeholder(if has_saved {
                             "Choose a connection"
                         } else {
                             "No saved connections"
                         })
-                        .disabled(connected || connecting),
+                        .disabled(connected || connecting)
+                        .pointer_if(!(connected || connecting)),
                 ),
             )
             .child(
                 Button::new("connect")
+                    .cursor_pointer()
                     .small()
                     .icon(if connected {
                         IconName::Unplug
@@ -1305,6 +1321,7 @@ impl Workspace {
                         "Connect"
                     })
                     .disabled(connecting)
+                    .pointer_if(!connecting)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if connected {
                             this.disconnect(window, cx);
@@ -1315,6 +1332,7 @@ impl Workspace {
             )
             .child(
                 Button::new("manage")
+                    .cursor_pointer()
                     .small()
                     .ghost()
                     .icon(IconName::Database)
@@ -1328,6 +1346,7 @@ impl Workspace {
             .child(div().w_px().h_5().mx_1().bg(cx.theme().border))
             .child(
                 Button::new("history")
+                    .cursor_pointer()
                     .small()
                     .ghost()
                     .icon(IconName::Clock)
@@ -1342,15 +1361,16 @@ impl Workspace {
             .child({
                 let ws = cx.entity().downgrade();
                 Button::new("tools-menu")
+                    .cursor_pointer()
                     .small()
                     .ghost()
-                    .icon(IconName::LayoutDashboard)
+                    .icon(crate::icons::TOOLS)
                     .label("Tools")
                     .dropdown_caret(true)
                     .dropdown_menu(move |mut menu, _, _| {
-                        for (label, open) in TOOL_ENTRIES {
+                        for (label, icon, open) in TOOL_ENTRIES {
                             let ws = ws.clone();
-                            menu = menu.item(PopupMenuItem::new(*label).on_click(
+                            menu = menu.item(PopupMenuItem::new(*label).icon(*icon).on_click(
                                 move |_, window, cx| {
                                     ws.update(cx, |ws, cx| open(ws, window, cx)).ok();
                                 },
@@ -1362,6 +1382,7 @@ impl Workspace {
             .child(div().flex_1())
             .child(
                 Button::new("ai")
+                    .cursor_pointer()
                     .small()
                     .outline()
                     .selected(ai_open)
@@ -1383,6 +1404,7 @@ impl Workspace {
             )
             .child(
                 Button::new("settings")
+                    .cursor_pointer()
                     .small()
                     .ghost()
                     .icon(IconName::Settings)
@@ -1421,6 +1443,7 @@ impl Workspace {
                 .child(c.title.clone())
                 .child(
                     Button::new(("close-console", ix))
+                        .cursor_pointer()
                         .xsmall()
                         .ghost()
                         .icon(IconName::Close)
@@ -1450,6 +1473,7 @@ impl Workspace {
                 .child(tool.title.clone())
                 .child(
                     Button::new(("close-tool", ix))
+                        .cursor_pointer()
                         .xsmall()
                         .ghost()
                         .icon(IconName::Close)
@@ -1490,6 +1514,7 @@ impl Workspace {
             )
             .child(
                 Button::new("new-console")
+                    .cursor_pointer()
                     .xsmall()
                     .ghost()
                     .icon(IconName::Plus)
@@ -1569,13 +1594,33 @@ type OpenTool = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
 
 /// Entries of the toolbar's Tools menu (server-wide, global, and cross-DB tools).
 /// DB/Schema/Table-scoped tools live in the Explorer right-click menu.
-const TOOL_ENTRIES: &[(&str, OpenTool)] = &[
-    ("Server Monitor", Workspace::open_server_monitor),
-    ("SQL Diff", Workspace::open_sql_diff),
-    ("Bookmarks", Workspace::open_bookmarks),
-    ("Schema Compare", Workspace::open_schema_compare),
-    ("Data Compare", Workspace::open_data_compare),
-    ("Data Transfer", Workspace::open_data_transfer),
+const TOOL_ENTRIES: &[(&str, IconName, OpenTool)] = &[
+    (
+        "Dashboard",
+        crate::icons::DASHBOARD,
+        Workspace::open_dashboard,
+    ),
+    ("SQL Diff", crate::icons::SQL_DIFF, Workspace::open_sql_diff),
+    (
+        "Bookmarks",
+        crate::icons::BOOKMARKS,
+        Workspace::open_bookmarks,
+    ),
+    (
+        "Schema Compare",
+        crate::icons::COMPARE,
+        Workspace::open_schema_compare,
+    ),
+    (
+        "Data Compare",
+        crate::icons::DATA_COMPARE,
+        Workspace::open_data_compare,
+    ),
+    (
+        "Data Transfer",
+        crate::icons::TRANSFER,
+        Workspace::open_data_transfer,
+    ),
 ];
 
 fn connection_choices(connections: &Connections) -> Vec<Choice<String>> {

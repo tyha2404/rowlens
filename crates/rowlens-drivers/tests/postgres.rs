@@ -660,3 +660,69 @@ async fn idle_transaction_kill_is_seen_without_a_round_trip() {
     }
     assert!(closed, "the killed session was not noticed");
 }
+
+/// Every Dashboard query runs on a real server, and a row-lock wait (a
+/// `transactionid` lock with no database) still shows when the Locks view
+/// is scoped to one database.
+#[tokio::test]
+async fn dashboard_queries_and_scoped_lock_waits() {
+    use rowlens_core::DriverKind;
+    use rowlens_drivers::dashboard::*;
+    let Some(blocker) = connect().await else {
+        return;
+    };
+    let Some(waiter) = connect().await else {
+        return;
+    };
+    let db = match scalar(&*blocker, "SELECT current_database()").await {
+        Value::Text(s) => s,
+        other => panic!("{other:?}"),
+    };
+    let k = DriverKind::Postgres;
+    for sql in [
+        server_stats_sql_for(k, Some(&db)),
+        session_counts_sql_for(k, Some(&db)).unwrap(),
+        list_processes_sql_for(k, Some(&db)),
+        prepared_xacts_sql_for(k, Some(&db)).unwrap(),
+        configuration_sql(k).unwrap().to_owned(),
+    ] {
+        run(&*blocker, &sql, 100)
+            .await
+            .unwrap_or_else(|e| panic!("{sql}: {e}"));
+    }
+
+    run(&*blocker, "DROP TABLE IF EXISTS dash_lock_t", 10)
+        .await
+        .unwrap();
+    run(
+        &*blocker,
+        "CREATE TABLE dash_lock_t (id INT PRIMARY KEY, v INT)",
+        10,
+    )
+    .await
+    .unwrap();
+    run(&*blocker, "INSERT INTO dash_lock_t VALUES (1, 0)", 10)
+        .await
+        .unwrap();
+    run(&*blocker, "BEGIN", 10).await.unwrap();
+    run(&*blocker, "UPDATE dash_lock_t SET v = 1 WHERE id = 1", 10)
+        .await
+        .unwrap();
+    let w = waiter.clone();
+    let waiting = tokio::spawn(async move {
+        let _ = run(&*w, "UPDATE dash_lock_t SET v = 2 WHERE id = 1", 10).await;
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let observer = connect().await.unwrap();
+    let sql = locks_sql_for(k, Some(&db)).unwrap();
+    let events = run(&*observer, &sql, 200).await.unwrap();
+    let not_granted = rows(&events)
+        .iter()
+        .filter(|r| matches!(r[6], Value::Bool(false)))
+        .count();
+    run(&*blocker, "ROLLBACK", 10).await.unwrap();
+    waiting.await.unwrap();
+    run(&*blocker, "DROP TABLE dash_lock_t", 10).await.unwrap();
+    assert!(not_granted >= 1, "the waiting lock is missing from {sql}");
+}

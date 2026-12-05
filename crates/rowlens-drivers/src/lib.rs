@@ -5,6 +5,7 @@ use std::sync::Arc;
 use rowlens_core::{Driver, DriverKind};
 
 pub mod admin;
+pub mod dashboard;
 pub mod explain;
 #[cfg(feature = "mysql")]
 pub mod mysql;

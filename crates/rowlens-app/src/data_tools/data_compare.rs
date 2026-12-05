@@ -5,6 +5,7 @@
 //! memory stays bounded whatever the table size: only differing rows are
 //! kept, up to the detail cap; beyond it the differences are still counted.
 
+use crate::pointer::PointerExt as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -423,6 +424,7 @@ impl Render for DataComparePanel {
             |id: &'static str, label: String, view: View, this: &Self, cx: &mut Context<Self>| {
                 let active = this.view == view;
                 Button::new(id)
+                    .cursor_pointer()
                     .small()
                     .when(active, |b| b.primary())
                     .when(!active, |b| b.ghost())
@@ -493,19 +495,25 @@ impl Render for DataComparePanel {
                             ))
                             .child(
                                 Button::new("dc-compare")
+                                    .cursor_pointer()
                                     .small()
                                     .primary()
+                                    .icon(crate::icons::COMPARE)
                                     .label("Compare")
                                     .disabled(busy)
+                                    .pointer_if(!busy)
                                     .on_click(
                                         cx.listener(|this, _, window, cx| this.compare(window, cx)),
                                     ),
                             )
                             .child(
                                 Button::new("dc-cancel")
+                                    .cursor_pointer()
                                     .small()
+                                    .icon(crate::icons::STOP)
                                     .label("Cancel")
                                     .disabled(!busy)
+                                    .pointer_if(busy)
                                     .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
                             ),
                     )
@@ -539,9 +547,12 @@ impl Render for DataComparePanel {
                             .child(div().w(px(260.)).child(Input::new(&self.file).small()))
                             .child(
                                 Button::new("dc-save")
+                                    .cursor_pointer()
                                     .small()
+                                    .icon(crate::icons::SAVE_SCRIPT)
                                     .label("Save script…")
                                     .disabled(self.outcome.is_none())
+                                    .pointer_if(!(self.outcome.is_none()))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         let text = this.script.read(cx).value().to_string();
                                         save_text(this.file_path(cx), "sync.sql", text, window, cx);
@@ -549,9 +560,12 @@ impl Render for DataComparePanel {
                             )
                             .child(
                                 Button::new("dc-console")
+                                    .cursor_pointer()
                                     .small()
+                                    .icon(crate::icons::TO_CONSOLE)
                                     .label("Open in console")
                                     .disabled(self.outcome.is_none())
+                                    .pointer_if(!(self.outcome.is_none()))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         let sql = this.script.read(cx).value().to_string();
                                         cx.emit(ToolEvent::OpenInConsole {

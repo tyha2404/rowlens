@@ -2,6 +2,7 @@
 //! one result grid per statement that returned rows — with filter, sort,
 //! copy, export and a value viewer.
 
+use crate::pointer::PointerExt as _;
 use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -305,6 +306,7 @@ impl TableDelegate for ResultDelegate {
                             })
                             .trigger(
                                 Button::new(("filter-button", col_ix))
+                                    .cursor_pointer()
                                     .xsmall()
                                     .ghost()
                                     .icon(Icon::new(IconName::Funnel).text_color(funnel_color))
@@ -1652,6 +1654,7 @@ impl ResultsPanel {
                 .child(div().truncate().max_w(px(260.)).child(text))
                 .child(
                     Button::new(("remove-filter", col))
+                        .cursor_pointer()
                         .xsmall()
                         .ghost()
                         .icon(IconName::Close)
@@ -1672,8 +1675,10 @@ impl ResultsPanel {
                 .children(chips)
                 .child(
                     Button::new("clear-filters")
+                        .cursor_pointer()
                         .small()
                         .ghost()
+                        .icon(crate::icons::CLEAR_FILTERS)
                         .label("Clear all")
                         .on_click(
                             cx.listener(move |this, _, _, cx| {
@@ -2171,6 +2176,7 @@ impl ResultsPanel {
                 .footer(
                     h_flex().w_full().justify_end().child(
                         Button::new("submit-preview")
+                            .cursor_pointer()
                             .small()
                             .primary()
                             .icon(IconName::Check)
@@ -2450,6 +2456,7 @@ impl ResultsPanel {
                     .when(structured, |this| {
                         this.child(
                             Button::new("viewer-tree")
+                                .cursor_pointer()
                                 .small()
                                 .ghost()
                                 .label("Tree")
@@ -2461,6 +2468,7 @@ impl ResultsPanel {
                         )
                         .child(
                             Button::new("viewer-text")
+                                .cursor_pointer()
                                 .small()
                                 .ghost()
                                 .label("Text")
@@ -2505,8 +2513,10 @@ impl ResultsPanel {
                         .when(is_json && in_text, |this| {
                             this.child(
                                 Button::new("viewer-format")
+                                    .cursor_pointer()
                                     .small()
                                     .ghost()
+                                    .icon(crate::icons::FORMAT)
                                     .label("Format")
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.reformat_viewer(true, window, cx)
@@ -2514,8 +2524,10 @@ impl ResultsPanel {
                             )
                             .child(
                                 Button::new("viewer-minify")
+                                    .cursor_pointer()
                                     .small()
                                     .ghost()
+                                    .icon(crate::icons::MINIFY)
                                     .label("Minify")
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.reformat_viewer(false, window, cx)
@@ -2529,6 +2541,7 @@ impl ResultsPanel {
                             this.children(quick.into_iter().enumerate().map(
                                 |(ix, (label, value))| {
                                     Button::new(("viewer-quick", ix))
+                                        .cursor_pointer()
                                         .small()
                                         .ghost()
                                         .label(label)
@@ -2542,6 +2555,7 @@ impl ResultsPanel {
                         .when(editable && !in_text, |this| {
                             this.child(
                                 Button::new("viewer-edit")
+                                    .cursor_pointer()
                                     .small()
                                     .ghost()
                                     .icon(IconName::Pencil)
@@ -2555,8 +2569,10 @@ impl ResultsPanel {
                         .when(editable && in_text, |this| {
                             this.child(
                                 Button::new("viewer-revert")
+                                    .cursor_pointer()
                                     .small()
                                     .ghost()
+                                    .icon(crate::icons::REVERT)
                                     .label("Revert")
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         if let Some(c) = this.viewer_cell.clone() {
@@ -2566,8 +2582,10 @@ impl ResultsPanel {
                             )
                             .child(
                                 Button::new("viewer-apply")
+                                    .cursor_pointer()
                                     .small()
                                     .primary()
+                                    .icon(crate::icons::APPLY)
                                     .label("Apply")
                                     .tooltip("Stage this value; Save writes it to the database")
                                     .on_click(cx.listener(|this, _, window, cx| {
@@ -2768,10 +2786,12 @@ impl ResultsPanel {
                 };
                 el.child(
                     Button::new(("prev-page", set_ix))
+                        .cursor_pointer()
                         .small()
                         .ghost()
                         .icon(IconName::ChevronLeft)
                         .disabled(page == 0)
+                        .pointer_if(!(page == 0))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.set_page(set_ix, page.saturating_sub(1), cx);
                         })),
@@ -2785,10 +2805,12 @@ impl ResultsPanel {
                 )
                 .child(
                     Button::new(("next-page", set_ix))
+                        .cursor_pointer()
                         .small()
                         .ghost()
                         .icon(IconName::ChevronRight)
                         .disabled(last)
+                        .pointer_if(!last)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.set_page(set_ix, page + 1, cx);
                         })),
@@ -2798,14 +2820,16 @@ impl ResultsPanel {
                 el.child(
                     div()
                         .w(px(125.))
-                        .child(Select::new(&set.page_size_select).small()),
+                        .child(Select::new(&set.page_size_select).cursor_pointer().small()),
                 )
             })
             .when(set.plan.is_some(), |el| {
                 el.child(
                     Button::new(("plan-view", set_ix))
+                        .cursor_pointer()
                         .small()
                         .ghost()
+                        .icon(crate::icons::PLAN)
                         .label("Plan")
                         .selected(set.show_plan)
                         .tooltip("Show the plan as a tree (off: the raw rows)")
@@ -2820,6 +2844,7 @@ impl ResultsPanel {
             .child(self.render_edit_controls(set_ix, cx))
             .child(
                 Button::new("copy-menu")
+                    .cursor_pointer()
                     .small()
                     .ghost()
                     .icon(IconName::Copy)
@@ -2829,19 +2854,22 @@ impl ResultsPanel {
             )
             .child(
                 Button::new("export-menu")
+                    .cursor_pointer()
                     .small()
                     .ghost()
-                    .icon(IconName::Download)
+                    .icon(crate::icons::EXPORT)
                     .label("Export")
                     .dropdown_caret(true)
                     .dropdown_menu(move |mut menu, _, _| {
                         let panel = export_panel.clone();
                         menu = menu
-                            .item(PopupMenuItem::new("Export all rows…").on_click(
-                                move |_, _, cx| {
-                                    panel.update(cx, |p, cx| p.export_all(set_ix, cx)).ok();
-                                },
-                            ))
+                            .item(
+                                PopupMenuItem::new("Export all rows…")
+                                    .icon(crate::icons::EXPORT)
+                                    .on_click(move |_, _, cx| {
+                                        panel.update(cx, |p, cx| p.export_all(set_ix, cx)).ok();
+                                    }),
+                            )
                             .separator();
                         for pdf in [true, false] {
                             let panel = export_panel.clone();
@@ -2878,6 +2906,7 @@ impl ResultsPanel {
             )
             .child(
                 Button::new("value-viewer")
+                    .cursor_pointer()
                     .small()
                     .ghost()
                     .icon(IconName::PanelRight)
@@ -3198,33 +3227,39 @@ impl ResultsPanel {
                     )
                     .child(
                         Button::new("add-row")
+                            .cursor_pointer()
                             .xsmall()
                             .ghost()
                             .icon(IconName::Plus)
                             .tooltip("Add row")
                             .disabled(busy)
+                            .pointer_if(!busy)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.add_row(set_ix, window, cx)
                             })),
                     )
                     .child(
                         Button::new("delete-row")
+                            .cursor_pointer()
                             .xsmall()
                             .ghost()
                             .icon(IconName::Trash)
                             .tooltip("Delete / restore the selected row")
                             .disabled(busy)
+                            .pointer_if(!busy)
                             .on_click(
                                 cx.listener(move |this, _, _, cx| this.delete_selected(set_ix, cx)),
                             ),
                     )
                     .child(
                         Button::new("set-null")
+                            .cursor_pointer()
                             .small()
                             .ghost()
                             .label("NULL")
                             .tooltip("Set the selected cell to NULL")
                             .disabled(busy)
+                            .pointer_if(!busy)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.set_null(set_ix, window, cx)
                             })),
@@ -3232,17 +3267,20 @@ impl ResultsPanel {
                     .when(pending > 0, |this| {
                         this.child(
                             Button::new("revert-edits")
+                                .cursor_pointer()
                                 .xsmall()
                                 .ghost()
                                 .icon(IconName::Undo2)
                                 .tooltip("Revert all staged changes")
                                 .disabled(busy)
+                                .pointer_if(!busy)
                                 .on_click(
                                     cx.listener(move |this, _, _, cx| this.revert_all(set_ix, cx)),
                                 ),
                         )
                         .child(
                             Button::new("preview-edits")
+                                .cursor_pointer()
                                 .xsmall()
                                 .ghost()
                                 .icon(IconName::Eye)
@@ -3253,6 +3291,7 @@ impl ResultsPanel {
                         )
                         .child(
                             Button::new("submit-edits")
+                                .cursor_pointer()
                                 .small()
                                 .primary()
                                 .icon(IconName::Check)
@@ -3267,6 +3306,7 @@ impl ResultsPanel {
                                     ")"
                                 ))
                                 .disabled(busy)
+                                .pointer_if(!busy)
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.submit(set_ix, window, cx)
                                 })),

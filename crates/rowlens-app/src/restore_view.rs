@@ -1,12 +1,12 @@
 //! Restore Database tool tab: streams `.sql` / `.sql.gz` statements into
 //! the target database without loading large dumps into the editor.
 
+use crate::pointer::PointerExt as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use gpui_kit::assets::IconName;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -291,8 +291,10 @@ impl Render for RestorePanel {
                                 )
                                 .child(
                                     Button::new("restore-cancel")
+                                        .cursor_pointer()
                                         .small()
                                         .ghost()
+                                        .icon(crate::icons::STOP)
                                         .label("Cancel")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.cancel_restore(cx);
@@ -302,11 +304,13 @@ impl Render for RestorePanel {
                     })
                     .child(
                         Button::new("restore-start")
+                            .cursor_pointer()
                             .small()
                             .primary()
-                            .icon(IconName::Upload)
+                            .icon(crate::icons::RESTORE)
                             .label("Start Restore")
                             .disabled(busy)
+                            .pointer_if(!busy)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.start_restore(window, cx);
                             })),
@@ -319,15 +323,18 @@ impl Render for RestorePanel {
                     .child(
                         div()
                             .w(px(200.))
-                            .child(Select::new(&self.db_select).small()),
+                            .child(Select::new(&self.db_select).cursor_pointer().small()),
                     )
                     .child(div().flex_1().child(Input::new(&self.file_input).small()))
                     .child(
                         Button::new("restore-browse")
+                            .cursor_pointer()
                             .small()
                             .ghost()
+                            .icon(crate::icons::BROWSE)
                             .label("Browse…")
                             .disabled(busy)
+                            .pointer_if(!busy)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.browse_file(window, cx);
                             })),
@@ -339,10 +346,12 @@ impl Render for RestorePanel {
                     .items_center()
                     .child(
                         Checkbox::new("restore-tx")
+                            .cursor_pointer()
                             .small()
                             .label("Run in transaction (rollback on error)")
                             .checked(self.transactional)
                             .disabled(busy)
+                            .pointer_if(!busy)
                             .on_click(cx.listener(|this, v: &bool, _, cx| {
                                 this.transactional = *v;
                                 cx.notify();
@@ -350,10 +359,12 @@ impl Render for RestorePanel {
                     )
                     .child(
                         Checkbox::new("restore-continue")
+                            .cursor_pointer()
                             .small()
                             .label("Continue on error")
                             .checked(self.continue_on_error)
                             .disabled(busy)
+                            .pointer_if(!busy)
                             .on_click(cx.listener(|this, v: &bool, _, cx| {
                                 this.continue_on_error = *v;
                                 cx.notify();

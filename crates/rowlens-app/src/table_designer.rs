@@ -8,6 +8,7 @@
 //! (PostgreSQL, SQLite) and one by one on MySQL.
 
 use crate::pick;
+use crate::pointer::PointerExt as _;
 use std::collections::HashSet;
 
 use gpui_kit::assets::IconName;
@@ -965,6 +966,7 @@ impl TableDesigner {
                     let checked = *checked;
                     div().w(px(64.)).child(
                         Checkbox::new(("designer-flag", id * 10 + f_ix))
+                            .cursor_pointer()
                             .small()
                             .checked(checked)
                             .on_click(cx.listener(move |this, value: &bool, window, cx| {
@@ -982,6 +984,7 @@ impl TableDesigner {
                 .when(section == Section::Columns, |this| {
                     this.child(
                         Button::new(("designer-up", id))
+                            .cursor_pointer()
                             .xsmall()
                             .ghost()
                             .icon(IconName::ArrowUp)
@@ -991,6 +994,7 @@ impl TableDesigner {
                     )
                     .child(
                         Button::new(("designer-down", id))
+                            .cursor_pointer()
                             .xsmall()
                             .ghost()
                             .icon(IconName::ArrowDown)
@@ -1001,6 +1005,7 @@ impl TableDesigner {
                 })
                 .child(
                     Button::new(("designer-remove", id))
+                        .cursor_pointer()
                         .xsmall()
                         .ghost()
                         .icon(IconName::Trash)
@@ -1018,6 +1023,7 @@ impl TableDesigner {
                     .child(div().text_sm().font_semibold().child(section.title()))
                     .child(
                         Button::new(("designer-add", s_ix))
+                            .cursor_pointer()
                             .small()
                             .ghost()
                             .icon(IconName::Plus)
@@ -1083,6 +1089,7 @@ impl Render for TableDesigner {
                     .when(editing, |this| {
                         this.child(
                             Button::new("designer-reload")
+                                .cursor_pointer()
                                 .small()
                                 .ghost()
                                 .icon(IconName::RefreshCw)
@@ -1097,6 +1104,7 @@ impl Render for TableDesigner {
                     })
                     .child(
                         Button::new("designer-apply")
+                            .cursor_pointer()
                             .small()
                             .primary()
                             .icon(IconName::Play)
@@ -1111,6 +1119,7 @@ impl Render for TableDesigner {
                                 "Run the SQL preview"
                             })
                             .disabled(!can_apply)
+                            .pointer_if(can_apply)
                             .on_click(cx.listener(|this, _, window, cx| this.apply(window, cx))),
                     ),
             )
@@ -1156,6 +1165,7 @@ impl Render for TableDesigner {
                             .child(div().flex_1())
                             .child(
                                 Button::new("designer-copy")
+                                    .cursor_pointer()
                                     .small()
                                     .ghost()
                                     .icon(IconName::Copy)
@@ -1167,6 +1177,7 @@ impl Render for TableDesigner {
                             )
                             .child(
                                 Button::new("designer-console")
+                                    .cursor_pointer()
                                     .small()
                                     .ghost()
                                     .icon(IconName::SquareTerminal)

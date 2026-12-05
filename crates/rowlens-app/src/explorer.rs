@@ -17,6 +17,7 @@
 //! current schema right after connecting). Only expanded nodes get real
 //! children, so huge servers stay cheap to rebuild.
 
+use crate::pointer::PointerExt as _;
 use std::collections::{HashMap, HashSet};
 
 use gpui_kit::assets::IconName;
@@ -36,6 +37,7 @@ use rowlens_sql::TableMeta;
 
 use crate::connection_manager::Choice;
 use crate::databases::Databases;
+use crate::icons;
 use crate::metadata::{MetaStatus, Metadata, ObjectsState};
 use crate::objects::{
     DmlKind, ObjectAction, ObjectKind, ObjectRef, catalog_table, dml_sql, group_objects,
@@ -956,7 +958,7 @@ fn object_menu(
             let target_db = (!db.is_empty()).then(|| db.clone());
             menu.item(
                 PopupMenuItem::new("New Console")
-                    .icon(IconName::Terminal)
+                    .icon(crate::icons::CONSOLE)
                     .on_click(emit(ObjectAction::Sql {
                         database: target_db.clone(),
                         title: db.clone(),
@@ -966,15 +968,22 @@ fn object_menu(
             // An empty schema: the table goes to the database's default schema.
             .item(new_table)
             .item(
+                PopupMenuItem::new("Dashboard")
+                    .icon(crate::icons::DASHBOARD)
+                    .on_click(emit(ObjectAction::Dashboard {
+                        database: target_db.clone(),
+                    })),
+            )
+            .item(
                 PopupMenuItem::new("ER Diagram")
-                    .icon(IconName::Network)
+                    .icon(crate::icons::ER_DIAGRAM)
                     .on_click(emit(ObjectAction::Diagram {
                         database: target_db.clone(),
                     })),
             )
             .item(
                 PopupMenuItem::new("Query Builder")
-                    .icon(IconName::Code)
+                    .icon(crate::icons::QUERY_BUILDER)
                     .on_click(emit(ObjectAction::QueryBuilder {
                         database: target_db.clone(),
                     })),
@@ -982,7 +991,7 @@ fn object_menu(
             .separator()
             .item(
                 PopupMenuItem::new("Dump / Backup…")
-                    .icon(IconName::Download)
+                    .icon(crate::icons::DUMP)
                     .on_click(emit(ObjectAction::Dump {
                         database: target_db.clone(),
                         schema: None,
@@ -991,14 +1000,14 @@ fn object_menu(
             )
             .item(
                 PopupMenuItem::new("Restore…")
-                    .icon(IconName::Upload)
+                    .icon(crate::icons::RESTORE)
                     .on_click(emit(ObjectAction::Restore {
                         database: target_db.clone(),
                     })),
             )
             .item(
                 PopupMenuItem::new("Import Data…")
-                    .icon(IconName::Upload)
+                    .icon(crate::icons::IMPORT)
                     .on_click(emit(ObjectAction::ImportData {
                         database: target_db.clone(),
                     })),
@@ -1011,14 +1020,14 @@ fn object_menu(
             menu.item(new_table)
                 .item(
                     PopupMenuItem::new("ER Diagram")
-                        .icon(IconName::Network)
+                        .icon(crate::icons::ER_DIAGRAM)
                         .on_click(emit(ObjectAction::Diagram {
                             database: database.clone(),
                         })),
                 )
                 .item(
                     PopupMenuItem::new("Query Builder")
-                        .icon(IconName::Code)
+                        .icon(crate::icons::QUERY_BUILDER)
                         .on_click(emit(ObjectAction::QueryBuilder {
                             database: database.clone(),
                         })),
@@ -1026,7 +1035,7 @@ fn object_menu(
                 .separator()
                 .item(
                     PopupMenuItem::new("Dump / Backup…")
-                        .icon(IconName::Download)
+                        .icon(crate::icons::DUMP)
                         .on_click(emit(ObjectAction::Dump {
                             database: database.clone(),
                             schema: Some(schema.clone()),
@@ -1035,14 +1044,14 @@ fn object_menu(
                 )
                 .item(
                     PopupMenuItem::new("Restore…")
-                        .icon(IconName::Upload)
+                        .icon(crate::icons::RESTORE)
                         .on_click(emit(ObjectAction::Restore {
                             database: database.clone(),
                         })),
                 )
                 .item(
                     PopupMenuItem::new("Import Data…")
-                        .icon(IconName::Upload)
+                        .icon(crate::icons::IMPORT)
                         .on_click(emit(ObjectAction::ImportData {
                             database: database.clone(),
                         })),
@@ -1090,7 +1099,7 @@ fn object_menu(
                 };
                 menu = menu.item(
                     PopupMenuItem::new("Open")
-                        .icon(IconName::Table)
+                        .icon(crate::icons::TABLE)
                         .on_click(open),
                 );
             }
@@ -1127,21 +1136,21 @@ fn object_menu(
             if relation {
                 menu = menu.item(
                     PopupMenuItem::new("Export all rows…")
-                        .icon(IconName::Download)
+                        .icon(crate::icons::EXPORT)
                         .on_click(emit(ObjectAction::Export(target.clone()))),
                 );
                 if kind == ObjectKind::Table {
                     menu = menu
                         .item(
                             PopupMenuItem::new("Import Data…")
-                                .icon(IconName::Upload)
+                                .icon(crate::icons::IMPORT)
                                 .on_click(emit(ObjectAction::ImportData {
                                     database: database.clone(),
                                 })),
                         )
                         .item(
                             PopupMenuItem::new("Dump Table…")
-                                .icon(IconName::Download)
+                                .icon(crate::icons::DUMP)
                                 .on_click(emit(ObjectAction::Dump {
                                     database: database.clone(),
                                     schema: Some(schema.clone()),
@@ -1222,12 +1231,13 @@ impl Render for Explorer {
                     .text_color(muted)
                     .child(div().flex_1().child("EXPLORER"))
                     .child(
-                        Button::new("refresh-metadata")
+                        Button::new("refresh-metadata").cursor_pointer()
                             .xsmall()
                             .ghost()
                             .icon(IconName::RefreshCw)
                             .tooltip("Reload databases, schemas, tables and columns")
-                            .disabled(!connected)
+                            .disabled(!connected).pointer_if(connected)
+                            .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                     ),
             )
@@ -1245,7 +1255,7 @@ impl Render for Explorer {
                         )
                         .child(
                             div().flex_1().min_w_0().child(
-                                Select::new(&self.db_select)
+                                Select::new(&self.db_select).cursor_pointer()
                                     .small()
                                     .placeholder("All databases")
                                     .search_placeholder("Find a database…"),
@@ -1274,16 +1284,16 @@ impl Render for Explorer {
                         let parts: Vec<&str> = id.split(SEP).collect();
                         let tag = parts.first().copied().unwrap_or_default();
                         let icon = match tag {
-                            "d" => Some(IconName::Server),
-                            "x" if top_tag == "d" => Some(IconName::Server),
-                            "s" | "x" => Some(IconName::Database),
-                            "t" => Some(IconName::Table),
-                            "v" => Some(IconName::Eye),
-                            "m" => Some(IconName::Layers),
-                            "f" => Some(IconName::Braces),
-                            "u" => Some(IconName::Hash),
-                            "r" => Some(IconName::Zap),
-                            "g" => Some(IconName::FolderClosed),
+                            "d" => Some(icons::DATABASE),
+                            "x" if top_tag == "d" => Some(icons::DATABASE),
+                            "s" | "x" => Some(icons::SCHEMA),
+                            "t" => Some(icons::TABLE),
+                            "v" => Some(icons::VIEW),
+                            "m" => Some(icons::MATERIALIZED_VIEW),
+                            "f" => Some(icons::ROUTINE),
+                            "u" => Some(icons::SEQUENCE),
+                            "r" => Some(icons::TRIGGER),
+                            "g" => Some(icons::FOLDER),
                             "k" => Some(IconName::KeyRound),
                             "c" => Some(IconName::Columns3),
                             _ => None,
@@ -1388,11 +1398,12 @@ impl Render for Explorer {
                                                 .invisible()
                                                 .group_hover("explorer-row", |s| s.visible())
                                                 .child(
-                                                    Button::new(("focus", ix))
+                                                    Button::new(("focus", ix)).cursor_pointer()
                                                         .xsmall()
                                                         .ghost()
                                                         .icon(IconName::Crosshair)
                                                         .tooltip("Work in this database")
+                                                        .cursor_pointer()
                                                         .on_click(move |_, window, cx| {
                                                             cx.stop_propagation();
                                                             focus_explorer
@@ -1405,6 +1416,7 @@ impl Render for Explorer {
                                         )
                                     }),
                             )
+                            .cursor_pointer()
                             .on_click(move |event, window, cx| {
                                 if let Some(name) = jump.clone() {
                                     explorer.update(cx, |e, cx| e.pick(name, window, cx)).ok();

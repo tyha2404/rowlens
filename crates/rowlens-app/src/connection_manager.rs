@@ -1,6 +1,7 @@
 //! The "Connections" dialog: list of saved connections on the left, the
 //! editor form on the right, and Test / Save / Connect actions.
 
+use crate::pointer::PointerExt as _;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -746,6 +747,7 @@ impl ConnectionManager {
                                     .child(format!("{} · {}", c.kind, c.display_target())),
                             ),
                     )
+                    .cursor_pointer()
                     .on_click(cx.listener(move |this, _, window, cx| this.edit(&id, window, cx)))
                     .into_any_element(),
             );
@@ -763,6 +765,7 @@ impl ConnectionManager {
                     .p_2()
                     .child(
                         Button::new("new")
+                            .cursor_pointer()
                             .small()
                             .icon(IconName::Plus)
                             .label("New")
@@ -772,20 +775,24 @@ impl ConnectionManager {
                     )
                     .child(
                         Button::new("duplicate")
+                            .cursor_pointer()
                             .small()
                             .ghost()
                             .icon(IconName::Copy)
                             .disabled(self.editing.is_none())
+                            .pointer_if(!(self.editing.is_none()))
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.duplicate(window, cx)),
                             ),
                     )
                     .child(
                         Button::new("delete")
+                            .cursor_pointer()
                             .small()
                             .ghost()
                             .icon(IconName::Trash)
                             .disabled(self.editing.is_none())
+                            .pointer_if(!(self.editing.is_none()))
                             .on_click(cx.listener(|this, _, window, cx| this.delete(window, cx))),
                     ),
             )
@@ -843,7 +850,9 @@ impl ConnectionManager {
                     .child(div().flex_1().child(Input::new(&self.url).small()))
                     .child(
                         Button::new("apply-url")
+                            .cursor_pointer()
                             .small()
+                            .icon(crate::icons::IMPORT)
                             .label("Fill form")
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.apply_url(window, cx)),
@@ -858,7 +867,10 @@ impl ConnectionManager {
             ))
             .child(field(
                 "Type",
-                Select::new(&self.kind).small().into_any_element(),
+                Select::new(&self.kind)
+                    .cursor_pointer()
+                    .small()
+                    .into_any_element(),
             ))
             .when(networked, |this| {
                 this.child(field(
@@ -880,6 +892,7 @@ impl ConnectionManager {
                         .child(Input::new(&self.password).small())
                         .child(
                             Checkbox::new("remember")
+                                .cursor_pointer()
                                 .small()
                                 .label("Save password in the system keychain")
                                 .checked(self.remember_password)
@@ -899,6 +912,7 @@ impl ConnectionManager {
                 this.child(field(
                     "",
                     Checkbox::new("show-all-databases")
+                        .cursor_pointer()
                         .small()
                         .label("Show all databases (the one above is opened first)")
                         .checked(self.show_all_databases)
@@ -912,7 +926,10 @@ impl ConnectionManager {
             .when(networked, |this| {
                 this.child(field(
                     "SSL mode",
-                    Select::new(&self.ssl_mode).small().into_any_element(),
+                    Select::new(&self.ssl_mode)
+                        .cursor_pointer()
+                        .small()
+                        .into_any_element(),
                 ))
                 .child(field(
                     "CA certificate",
@@ -922,6 +939,7 @@ impl ConnectionManager {
                 .child(field(
                     "SSH tunnel",
                     Checkbox::new("ssh-enabled")
+                        .cursor_pointer()
                         .small()
                         .label("Connect through an SSH server")
                         .checked(self.ssh_enabled)
@@ -947,7 +965,10 @@ impl ConnectionManager {
                     ))
                     .child(field(
                         "SSH auth",
-                        Select::new(&self.ssh_auth).small().into_any_element(),
+                        Select::new(&self.ssh_auth)
+                            .cursor_pointer()
+                            .small()
+                            .into_any_element(),
                     ))
                     .when(auth == SshAuth::Key, |this| {
                         this.child(field(
@@ -981,7 +1002,10 @@ impl ConnectionManager {
             .child(div().h_px().my_1().bg(cx.theme().border))
             .child(field(
                 "Environment",
-                Select::new(&self.environment).small().into_any_element(),
+                Select::new(&self.environment)
+                    .cursor_pointer()
+                    .small()
+                    .into_any_element(),
             ))
             .child(field(
                 "Group",
@@ -990,6 +1014,7 @@ impl ConnectionManager {
             .child(field(
                 "",
                 Checkbox::new("read-only")
+                    .cursor_pointer()
                     .small()
                     .label("Read-only (reject writes)")
                     .checked(self.read_only)
@@ -1057,14 +1082,19 @@ impl ConnectionManager {
             )
             .child(
                 Button::new("test")
+                    .cursor_pointer()
                     .small()
+                    .icon(crate::icons::TEST_CONNECTION)
                     .label("Test Connection")
                     .disabled(busy)
+                    .pointer_if(!busy)
                     .on_click(cx.listener(|this, _, window, cx| this.test(window, cx))),
             )
             .child(
                 Button::new("save")
+                    .cursor_pointer()
                     .small()
+                    .icon(crate::icons::SAVE)
                     .label("Save")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.save(cx);
@@ -1072,10 +1102,13 @@ impl ConnectionManager {
             )
             .child(
                 Button::new("connect")
+                    .cursor_pointer()
                     .small()
                     .primary()
+                    .icon(crate::icons::CONNECT)
                     .label("Save & Connect")
                     .disabled(busy)
+                    .pointer_if(!busy)
                     .on_click(cx.listener(|this, _, window, cx| this.connect(window, cx))),
             )
     }

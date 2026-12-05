@@ -158,8 +158,10 @@ impl Render for BookmarksPanel {
                     )
                     .child(
                         Button::new(("bm-insert", i))
+                            .cursor_pointer()
                             .small()
                             .ghost()
+                            .icon(crate::icons::INSERT)
                             .label("Insert")
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 cx.emit(ToolEvent::OpenInConsole {
@@ -171,7 +173,9 @@ impl Render for BookmarksPanel {
                     )
                     .child(
                         Button::new(("bm-run", i))
+                            .cursor_pointer()
                             .small()
+                            .icon(crate::icons::RUN)
                             .label("Run")
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 cx.emit(ToolEvent::OpenInConsole {
@@ -183,8 +187,10 @@ impl Render for BookmarksPanel {
                     )
                     .child(
                         Button::new(("bm-delete", i))
+                            .cursor_pointer()
                             .small()
                             .ghost()
+                            .icon(crate::icons::DELETE)
                             .label("Delete")
                             .on_click(cx.listener(move |this, _, _, cx| this.delete(&id, cx))),
                     )
@@ -200,9 +206,10 @@ impl Render for BookmarksPanel {
                     .gap_2()
                     .child(div().flex_1().child(Input::new(&self.search).small().cleanable(true)))
                     .child(
-                        Button::new("bm-reload")
+                        Button::new("bm-reload").cursor_pointer()
                             .small()
                             .ghost()
+                            .icon(crate::icons::REFRESH)
                             .label("Reload")
                             .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
                     ),

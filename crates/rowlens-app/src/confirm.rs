@@ -2,6 +2,7 @@
 //! (the object or connection name) before the button does anything, so a
 //! habitual Enter or a misclick on a context menu cannot drop a table.
 
+use crate::pointer::PointerExt as _;
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -154,16 +155,19 @@ pub fn confirm_typed(
                         .gap_2()
                         .child(
                             Button::new("typed-cancel")
+                                .cursor_pointer()
                                 .small()
                                 .label("Cancel")
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                         )
                         .child(
                             Button::new("typed-ok")
+                                .cursor_pointer()
                                 .small()
                                 .danger()
                                 .label(spec.ok_label.clone())
                                 .disabled(!ok)
+                                .pointer_if(ok)
                                 .on_click(confirm),
                         ),
                 )
