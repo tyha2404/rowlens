@@ -17,7 +17,7 @@ use rowlens_core::{
     SshAuth, SshConfig, TableInfo, Value,
 };
 use russh::client::{self, Handle};
-use russh::keys::agent::client::AgentClient;
+use russh::keys::agent::client::{AgentClient, AgentStream};
 use russh::keys::{HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
@@ -239,9 +239,7 @@ async fn authenticate(handle: &mut Handle<HostKeyCheck>, ssh: &SshConfig) -> Res
                 .success()
         }
         SshAuth::Agent => {
-            let mut agent = AgentClient::connect_env().await.map_err(|e| {
-                Error::Connect(format!("cannot reach the SSH agent (SSH_AUTH_SOCK): {e}"))
-            })?;
+            let mut agent = connect_agent().await?;
             let identities = agent
                 .request_identities()
                 .await
@@ -276,6 +274,34 @@ async fn authenticate(handle: &mut Handle<HostKeyCheck>, ssh: &SshConfig) -> Res
             ssh.display_target(),
             ssh.auth
         )))
+    }
+}
+
+type BoxedAgent = AgentClient<Box<dyn AgentStream + Send + Unpin + 'static>>;
+
+/// Connects to the user's SSH agent: `SSH_AUTH_SOCK` on Unix; on Windows the
+/// OpenSSH agent pipe (or `SSH_AUTH_SOCK` if set to a pipe), then Pageant.
+#[cfg(unix)]
+async fn connect_agent() -> Result<BoxedAgent, Error> {
+    let agent = AgentClient::connect_env()
+        .await
+        .map_err(|e| Error::Connect(format!("cannot reach the SSH agent (SSH_AUTH_SOCK): {e}")))?;
+    Ok(AgentClient::connect(agent.into_inner()))
+}
+
+#[cfg(windows)]
+async fn connect_agent() -> Result<BoxedAgent, Error> {
+    let pipe = std::env::var("SSH_AUTH_SOCK")
+        .unwrap_or_else(|_| r"\\.\pipe\openssh-ssh-agent".to_string());
+    let pipe_err = match AgentClient::connect_named_pipe(&pipe).await {
+        Ok(agent) => return Ok(AgentClient::connect(agent.into_inner())),
+        Err(e) => e,
+    };
+    match AgentClient::connect_pageant().await {
+        Ok(agent) => Ok(AgentClient::connect(agent.into_inner())),
+        Err(e) => Err(Error::Connect(format!(
+            "cannot reach an SSH agent (OpenSSH agent at {pipe}: {pipe_err}; Pageant: {e})"
+        ))),
     }
 }
 
