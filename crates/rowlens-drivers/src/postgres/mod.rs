@@ -226,6 +226,13 @@ impl Connection for PostgresConnection {
         Ok(rx.boxed())
     }
 
+    async fn copy_out(&self, sql: &str) -> Result<rowlens_core::ByteStream> {
+        let stream = self.client.copy_out(sql).await.map_err(map_error)?;
+        Ok(stream
+            .map(|chunk| chunk.map(|b| b.to_vec()).map_err(map_error))
+            .boxed())
+    }
+
     fn cancel_handle(&self) -> Arc<dyn CancelHandle> {
         Arc::new(PostgresCancel {
             token: self.client.cancel_token(),

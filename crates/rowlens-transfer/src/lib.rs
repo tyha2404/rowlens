@@ -24,18 +24,25 @@
 mod convert;
 mod csv;
 mod driver;
+pub mod dump;
 mod excel;
 mod export;
 mod json;
 mod paste;
+pub mod restore;
 
 pub use convert::Conversion;
 pub use csv::{CsvSink, CsvSource};
 pub use driver::{DriverSink, DriverSource};
+pub use dump::{
+    ConnectionOpener, DumpFormat, DumpOptions, DumpProgress, DumpStats, SchemaDumpStats,
+    dump_schema_parallel, dump_table_fast, merge_sql_files,
+};
 pub use excel::{ExcelSource, sheet_names};
 pub use export::ExportSink;
 pub use json::JsonSource;
 pub use paste::{PasteError, Pasted, PastedCell, parse_pasted_rows};
+pub use restore::{RestoreOptions, RestoreProgress, RestoreStats, restore_sql_file};
 
 use async_trait::async_trait;
 use rowlens_core::{Column, Error, QueryError, Result, Row};

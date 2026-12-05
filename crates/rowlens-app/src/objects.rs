@@ -121,6 +121,28 @@ pub enum ObjectAction {
     },
     /// Confirm, then drop a table or view.
     Drop(ObjectRef),
+    /// Open the unified Dump / Backup tool for this database, schema or table.
+    Dump {
+        database: Option<String>,
+        schema: Option<String>,
+        tables: Vec<String>,
+    },
+    /// Open the Restore Database tool targeting `database`.
+    Restore {
+        database: Option<String>,
+    },
+    /// Open ER Diagram for `database`.
+    Diagram {
+        database: Option<String>,
+    },
+    /// Open Visual Query Builder (optionally focusing `database`).
+    QueryBuilder {
+        database: Option<String>,
+    },
+    /// Open Import Data (optionally focusing `database`).
+    ImportData {
+        database: Option<String>,
+    },
     /// Export every row of a table or view to a file.
     Export(ObjectRef),
 }
@@ -532,10 +554,15 @@ pub fn handle(
             title,
             sql,
         } => {
+            let has_db = database.is_some();
             ws.add_console(Some(title), "", database, window, cx);
             let console = ws.active_console().clone();
             console.update(cx, |c, cx| {
-                c.insert_statement(&sql, window, cx);
+                if !sql.is_empty() {
+                    c.insert_statement(&sql, window, cx);
+                } else if has_db {
+                    c.pin_database(cx);
+                }
                 c.focus_editor(window, cx);
             });
         }
@@ -545,6 +572,39 @@ pub fn handle(
             table,
         } => crate::table_designer::open_designer(ws, database, schema, table, window, cx),
         ObjectAction::Drop(r) => confirm_drop(ws, r, window, cx),
+        ObjectAction::Dump {
+            database,
+            schema,
+            tables,
+        } => {
+            ws.open_dump(
+                crate::dump_view::DumpRequest {
+                    database,
+                    schema,
+                    tables,
+                },
+                window,
+                cx,
+            );
+        }
+        ObjectAction::Restore { database } => {
+            ws.open_restore(crate::restore_view::RestoreRequest { database }, window, cx);
+        }
+        ObjectAction::Diagram { database } => {
+            ws.open_diagram_for(database, window, cx);
+        }
+        ObjectAction::QueryBuilder { database } => {
+            if let Some(db) = database {
+                ws.focus_database(db, window, cx);
+            }
+            crate::query_builder_view::open_query_builder(ws, window, cx);
+        }
+        ObjectAction::ImportData { database } => {
+            if let Some(db) = database {
+                ws.focus_database(db, window, cx);
+            }
+            ws.open_import(window, cx);
+        }
         ObjectAction::Export(r) => {
             let Some(ctx) = ws.tool_context() else {
                 return;

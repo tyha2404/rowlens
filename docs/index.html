@@ -3,192 +3,573 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Rowlens: a fast, native database editor</title>
-  <meta name="description" content="A native database editor written in Rust for PostgreSQL, MySQL/MariaDB and SQLite. Opens instantly, streams large results without freezing, and guards production." />
-  <meta property="og:title" content="Rowlens: a fast, native database editor" />
-  <meta property="og:description" content="PostgreSQL, MySQL/MariaDB and SQLite in one native app. No Electron, no JVM." />
+  <title>Rowlens — A fast, native database editor</title>
+  <meta name="description" content="A native database editor written 100% in Rust for PostgreSQL, MySQL/MariaDB and SQLite. Opens instantly, streams large results without freezing, and guards production." />
+  <meta property="og:title" content="Rowlens — A fast, native database editor" />
+  <meta property="og:description" content="PostgreSQL, MySQL/MariaDB and SQLite in one native app. Written in Rust with GPUI. No Electron, no JVM." />
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://tyha2404.github.io/rowlens/" />
   <meta property="og:image" content="https://tyha2404.github.io/rowlens/img/rowlens-app.png" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256'%3E%3Crect x='16' y='16' width='224' height='224' rx='52' fill='%2318181b'/%3E%3Crect x='52' y='60' width='152' height='136' rx='16' fill='none' stroke='%2352525b' stroke-width='10'/%3E%3Cpath d='M52 104h152M104 60v136M156 60v136' stroke='%2352525b' stroke-width='10'/%3E%3Cpath d='M146 36 82 140h44l-16 80 66-108h-46Z' fill='%23facc15' stroke='%2318181b' stroke-width='12' stroke-linejoin='round' paint-order='stroke'/%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
   <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
   <style type="text/tailwindcss">
-    /* Colors are the app's own: gpui-component's default neutral theme, the
-       logo's zinc and bolt yellow, and the Development/Staging/Production colors. */
     @theme {
-      --color-ink: #0a0a0a;
-      --color-ink-soft: #525252;
-      --color-ink-mute: #737373;
-      --color-line: #e5e5e5;
-      --color-panel: #fafafa;
+      --color-surface: #ffffff;
+      --color-surface-subtle: #f8f9fa;
+      --color-ink: #09090b;
+      --color-ink-soft: #52525b;
+      --color-ink-mute: #71717a;
+      --color-line: #e4e4e7;
       --color-zinc: #18181b;
       --color-bolt: #facc15;
-      --color-env-dev: #22c55e;
-      --color-env-stage: #eab308;
-      --color-env-prod: #ef4444;
-      /* The app renders with the system UI font; so does the site. */
-      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "Segoe UI", system-ui, Ubuntu, sans-serif;
-      --font-mono: Menlo, Consolas, "DejaVu Sans Mono", ui-monospace, monospace;
+      --color-env-dev: #16a34a;
+      --color-env-stage: #ca8a04;
+      --color-env-prod: #dc2626;
+      --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+      --font-mono: "JetBrains Mono", Menlo, Consolas, ui-monospace, monospace;
     }
+
     html { scroll-behavior: smooth; }
-    body { -webkit-font-smoothing: antialiased; }
-    :focus-visible { outline: 3px solid var(--color-bolt); outline-offset: 3px; }
-    @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+    body {
+      font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+    .tabular-nums { font-variant-numeric: tabular-nums; }
+    :focus-visible { outline: 2px solid var(--color-bolt); outline-offset: 2px; }
+
+    /* Subtle architectural dot grid for the hero backdrop */
+    .hero-grid {
+      background-image: radial-gradient(#d4d4d8 1px, transparent 1px);
+      background-size: 24px 24px;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      * { transition: none !important; animation: none !important; }
+    }
   </style>
 </head>
-<body class="bg-white text-ink font-sans">
-  <a href="#main" class="sr-only focus:not-sr-only focus:absolute focus:left-4 focus:top-4 bg-bolt px-3 py-2 rounded">Skip to content</a>
+<body class="bg-surface text-ink font-sans selection:bg-bolt/30 selection:text-ink">
+  <a href="#main" class="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 bg-bolt text-ink font-medium px-3 py-2 rounded-md">Skip to content</a>
 
-  <header class="mx-auto max-w-6xl px-5 py-5 flex items-center justify-between gap-4">
-    <a href="#" class="flex items-center gap-2.5 font-bold text-xl tracking-tight">
-      <svg viewBox="0 0 256 256" class="size-8" aria-hidden="true">
-        <rect x="16" y="16" width="224" height="224" rx="52" fill="#18181b"/>
-        <rect x="52" y="60" width="152" height="136" rx="16" fill="none" stroke="#52525b" stroke-width="10"/>
-        <path d="M52 104h152M104 60v136M156 60v136" stroke="#52525b" stroke-width="10"/>
-        <path d="M146 36 82 140h44l-16 80 66-108h-46Z" fill="#facc15" stroke="#18181b" stroke-width="12" stroke-linejoin="round" paint-order="stroke"/>
-      </svg>
-      Rowlens
-    </a>
-    <nav class="flex items-center gap-5 text-[15px]">
-      <a href="#features" class="hidden sm:inline text-ink-soft hover:text-ink">Features</a>
-      <a href="#safety" class="hidden sm:inline text-ink-soft hover:text-ink">Safety</a>
-      <a href="https://github.com/tyha2404/rowlens" class="text-ink-soft hover:text-ink">GitHub</a>
-      <a href="#install" class="rounded-md bg-ink text-white font-medium px-3.5 py-2 hover:bg-zinc">Download</a>
-    </nav>
+  <!-- Sticky Translucent Navigation -->
+  <header class="sticky top-0 z-40 border-b border-line bg-surface/85 backdrop-blur-md">
+    <div class="mx-auto max-w-6xl px-5 h-15 flex items-center justify-between gap-4">
+      <a href="#" class="flex items-center gap-2.5 font-semibold text-[17px] tracking-tight text-ink">
+        <svg viewBox="0 0 256 256" class="size-7 shrink-0" aria-hidden="true">
+          <rect x="16" y="16" width="224" height="224" rx="52" fill="#18181b"/>
+          <rect x="52" y="60" width="152" height="136" rx="16" fill="none" stroke="#52525b" stroke-width="10"/>
+          <path d="M52 104h152M104 60v136M156 60v136" stroke="#52525b" stroke-width="10"/>
+          <path d="M146 36 82 140h44l-16 80 66-108h-46Z" fill="#facc15" stroke="#18181b" stroke-width="12" stroke-linejoin="round" paint-order="stroke"/>
+        </svg>
+        <span>Rowlens</span>
+      </a>
+
+      <nav class="flex items-center gap-6 text-[14px] font-medium">
+        <a href="#features" class="hidden md:inline text-ink-soft hover:text-ink transition-colors">Features</a>
+        <a href="#safety" class="hidden md:inline text-ink-soft hover:text-ink transition-colors">Safety</a>
+        <a href="#docs" class="hidden sm:inline text-ink-soft hover:text-ink transition-colors">Docs &amp; Shortcuts</a>
+        <a href="https://github.com/tyha2404/rowlens" class="hidden sm:inline text-ink-soft hover:text-ink transition-colors">GitHub</a>
+        <a href="#install" class="rounded-md bg-ink text-white px-3.5 py-1.5 hover:bg-zinc transition-colors inline-flex items-center gap-1.5">
+          <span>Download</span>
+        </a>
+      </nav>
+    </div>
   </header>
 
   <main id="main">
-    <section class="mx-auto max-w-6xl px-5 pt-14 sm:pt-20">
-      <h1 class="font-bold tracking-[-0.04em] leading-[0.95] text-[clamp(2.6rem,7.5vw,5.75rem)] max-w-[14ch]">
-        A database editor that keeps up with you.
-      </h1>
-      <div class="mt-8 flex flex-col md:flex-row md:items-end md:justify-between gap-8">
-        <p class="text-lg sm:text-xl leading-relaxed text-ink-soft max-w-[46ch]">
-          Rowlens is a native app for PostgreSQL, MySQL, MariaDB and SQLite. Written in Rust, with no Electron and no JVM, so it opens instantly and stays smooth on large results.
-        </p>
-        <div class="flex flex-wrap gap-3 shrink-0">
-          <a href="#install" class="rounded-md bg-ink text-white font-semibold px-5 py-3 hover:bg-zinc inline-flex items-center gap-2">
-            <svg viewBox="0 0 24 24" class="size-4" aria-hidden="true"><path d="M14 2 5 14h6l-2 8 9-12h-6Z" fill="#facc15"/></svg>
-            Download for free
-          </a>
-          <a href="https://github.com/tyha2404/rowlens" class="rounded-md border border-line font-semibold px-5 py-3 hover:bg-panel">View the source</a>
+    <!-- Hero Section -->
+    <section class="relative overflow-hidden border-b border-line">
+      <div class="hero-grid absolute inset-0 opacity-45 [mask-image:radial-gradient(ellipse_75%_60%_at_50%_0%,#000_60%,transparent_100%)]" aria-hidden="true"></div>
+
+      <div class="relative mx-auto max-w-6xl px-5 pt-16 pb-14 sm:pt-24 sm:pb-20">
+        <div class="max-w-3xl">
+          <div class="inline-flex items-center gap-2 rounded-full border border-line bg-surface px-3 py-1 text-[13px] font-medium text-ink-soft mb-6">
+            <span class="size-2 rounded-full bg-bolt" aria-hidden="true"></span>
+            <span>100% Rust &amp; GPUI · Apache-2.0 Open Source</span>
+          </div>
+
+          <h1 class="font-bold tracking-[-0.04em] leading-[1.02] text-[clamp(2.5rem,6.2vw,4.5rem)] text-ink">
+            A database editor that keeps up with you.
+          </h1>
+
+          <p class="mt-6 text-lg sm:text-xl leading-relaxed text-ink-soft max-w-[54ch]">
+            Native desktop speed for PostgreSQL, MySQL, MariaDB, and SQLite. Built without Electron or JVM bloat, so it opens in milliseconds and streams millions of rows without freezing.
+          </p>
+
+          <div class="mt-8 flex flex-wrap items-center gap-3">
+            <a href="#install" class="rounded-md bg-ink text-white font-medium px-5 py-2.5 text-[15px] hover:bg-zinc transition-colors inline-flex items-center gap-2">
+              <svg viewBox="0 0 24 24" class="size-4 shrink-0" aria-hidden="true"><path d="M14 2 5 14h6l-2 8 9-12h-6Z" fill="#facc15"/></svg>
+              <span>Download Rowlens</span>
+            </a>
+            <a href="https://github.com/tyha2404/rowlens" class="rounded-md border border-line bg-surface text-ink font-medium px-5 py-2.5 text-[15px] hover:bg-surface-subtle transition-colors inline-flex items-center gap-2">
+              <svg viewBox="0 0 24 24" class="size-4 fill-current text-ink-soft" aria-hidden="true"><path d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.11.79-.25.79-.56v-2c-3.2.7-3.88-1.54-3.88-1.54-.52-1.34-1.28-1.7-1.28-1.7-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.2 1.77 1.2 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.7 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.47.11-3.06 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.78 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.77.11 3.06.74.81 1.19 1.84 1.19 3.1 0 4.43-2.7 5.41-5.26 5.69.42.36.79 1.07.79 2.15v3.19c0 .31.21.68.8.56A11.5 11.5 0 0 0 12 .5Z"/></svg>
+              <span>View on GitHub</span>
+            </a>
+            <span class="text-[13px] text-ink-mute pl-1">macOS (Universal), Linux &amp; Windows</span>
+          </div>
+        </div>
+
+        <!-- Product Screenshot Frame -->
+        <figure class="mt-12 sm:mt-16">
+          <div class="rounded-xl border border-line bg-surface p-1.5 sm:p-2 shadow-[0_24px_60px_-24px_rgba(9,9,11,0.18)]">
+            <picture>
+              <source media="(max-width: 640px)" srcset="img/rowlens-grid.png" width="1320" height="760" />
+              <img src="img/rowlens-app.png" width="2560" height="1740"
+                   alt="Rowlens showing a SQL query joining orders and customers, the schema explorer, and a results grid with 44,938 rows returned in 82 ms"
+                   class="w-full h-auto rounded-lg border border-line/70" />
+            </picture>
+          </div>
+          <figcaption class="mt-3.5 flex flex-wrap items-center justify-between gap-2 text-[13px] text-ink-mute px-1">
+            <span>Real capture from a running build on macOS.</span>
+            <span class="font-mono tabular-nums text-ink-soft">44,938 rows · 82 ms · Server paging</span>
+          </figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <!-- Architecture Pillars (Flush Hairline Grid) -->
+    <section class="border-b border-line bg-surface-subtle">
+      <div class="mx-auto max-w-6xl grid md:grid-cols-3 divide-y md:divide-y-0 md:divide-x divide-line">
+        <div class="px-5 py-9 sm:px-8">
+          <h2 class="font-semibold text-[16px] text-ink">Instant cold start</h2>
+          <p class="mt-2 text-[14.5px] leading-relaxed text-ink-soft">
+            Written in Rust using GPUI—the GPU-accelerated UI framework behind Zed—with Tokio async drivers. Opens immediately and stays light on RAM.
+          </p>
+        </div>
+        <div class="px-5 py-9 sm:px-8">
+          <h2 class="font-semibold text-[16px] text-ink">Streams millions of rows</h2>
+          <p class="mt-2 text-[14.5px] leading-relaxed text-ink-soft">
+            Filtering, sorting, and paging run on the database server. Inspect JSON and arrays as trees, paste from Excel, and edit inline without lag.
+          </p>
+        </div>
+        <div class="px-5 py-9 sm:px-8">
+          <h2 class="font-semibold text-[16px] text-ink">Zero plaintext secrets</h2>
+          <p class="mt-2 text-[14.5px] leading-relaxed text-ink-soft">
+            Passwords live in your OS keychain, never in config files. Connect over TLS or built-in pure-Rust SSH tunnels with agent, password, or key file.
+          </p>
         </div>
       </div>
     </section>
 
-    <!-- The real app, captured from a running build -->
-    <section class="mx-auto max-w-7xl px-3 sm:px-5 mt-14 sm:mt-16">
-      <figure>
-        <picture>
-          <source media="(max-width: 640px)" srcset="img/rowlens-grid.png" width="1320" height="760" />
-          <img src="img/rowlens-app.png" width="2560" height="1740"
-             alt="Rowlens showing a SQL query joining orders and customers, the schema explorer, and a results grid with 44,938 rows returned in 82 ms"
-             class="w-full h-auto rounded-xl border border-line shadow-[0_40px_80px_-40px_rgba(10,10,10,0.35)]" />
-        </picture>
-        <figcaption class="mt-4 text-sm text-ink-mute text-center">44,938 rows in 82 ms, on a SQLite file. Filtering, sorting and paging run on the server.</figcaption>
-      </figure>
+    <!-- Core Capabilities Grid -->
+    <section id="features" class="mx-auto max-w-6xl px-5 py-20 sm:py-24">
+      <div class="max-w-2xl">
+        <h2 class="font-bold tracking-[-0.03em] text-3xl sm:text-4xl text-ink">One window for the whole job</h2>
+        <p class="mt-3 text-[17px] leading-relaxed text-ink-soft">
+          Everything you need from connecting to a cluster to shipping a migration, without juggling separate tools or paying per tab.
+        </p>
+      </div>
+
+      <div class="mt-12 grid sm:grid-cols-2 lg:grid-cols-3 border-t border-l border-line">
+        <article class="p-7 border-r border-b border-line flex flex-col justify-between gap-4">
+          <div>
+            <h3 class="font-semibold text-[17px] text-ink">Connect anywhere</h3>
+            <p class="mt-2 text-[14.5px] leading-relaxed text-ink-soft">
+              PostgreSQL, MySQL, MariaDB, and SQLite. Paste a connection URL to fill the form, or launch statelessly with <code class="font-mono text-[12.5px] text-ink bg-surface-subtle px-1.5 py-0.5 rounded border border-line">ROWLENS_DATABASE_URL</code>.
+            </p>
+          </div>
+          <p class="font-mono text-[12px] text-ink-mute">TLS · Pure-Rust SSH · OS Keychain</p>
+        </article>
+
+        <article class="p-7 border-r border-b border-line flex flex-col justify-between gap-4">
+          <div>
+            <h3 class="font-semibold text-[17px] text-ink">Write SQL with context</h3>
+            <p class="mt-2 text-[14.5px] leading-relaxed text-ink-soft">
+              Metadata-aware autocomplete for tables, columns, and aliases. Risky queries are underlined as you type with quick fixes, plus formatting and <code class="font-mono text-[12.5px] text-ink bg-surface-subtle px-1.5 py-0.5 rounded border border-line">EXPLAIN</code> trees.
+            </p>
+          </div>
+          <p class="font-mono text-[12px] text-ink-mute">Session-per-tab · Restored on reopen</p>
+        </article>
+
+        <article class="p-7 border-r border-b border-line flex flex-col justify-between gap-4">
+          <div>
+            <h3 class="font-semibold text-[17px] text-ink">Edit data safely</h3>
+            <p class="mt-2 text-[14.5px] leading-relaxed text-ink-soft">
+              Follow foreign keys in one click, edit cells inline, add or delete rows, preview the exact generated <code class="font-mono text-[12.5px] text-ink bg-surface-subtle px-1.5 py-0.5 rounded border border-line">UPDATE</code>/<code class="font-mono text-[12.5px] text-ink bg-surface-subtle px-1.5 py-0.5 rounded border border-line">INSERT</code> SQL, and commit in one transaction.
+            </p>
+          </div>
+          <p class="font-mono text-[12px] text-ink-mute">Transaction preview · Undo log</p>
+        </article>
+
+        <article class="p-7 border-r border-b border-line flex flex-col justify-between gap-4">
+          <div>
+            <h3 class="font-semibold text-[17px] text-ink">Design &amp; compare</h3>
+            <p class="mt-2 text-[14.5px] leading-relaxed text-ink-soft">
+              Built-in table designer, DDL viewer, ER diagrams, and visual query builder. Compare schemas or table data across servers and generate sync scripts.
+            </p>
+          </div>
+          <p class="font-mono text-[12px] text-ink-mute">Schema diff · Data diff · ER diagrams</p>
+        </article>
+
+        <article class="p-7 border-r border-b border-line flex flex-col justify-between gap-4">
+          <div>
+            <h3 class="font-semibold text-[17px] text-ink">Move data freely</h3>
+            <p class="mt-2 text-[14.5px] leading-relaxed text-ink-soft">
+              Import CSV, Excel, and JSON. Export to CSV, Excel, JSON, SQL, HTML, Markdown, or PDF. Copy tables directly between connections—even MySQL to PostgreSQL.
+            </p>
+          </div>
+          <p class="font-mono text-[12px] text-ink-mute">Cross-engine copy · Server monitor</p>
+        </article>
+
+        <article class="p-7 border-r border-b border-line flex flex-col justify-between gap-4">
+          <div>
+            <h3 class="font-semibold text-[17px] text-ink">Schema-only AI assistant</h3>
+            <p class="mt-2 text-[14.5px] leading-relaxed text-ink-soft">
+              Bring your own key for Claude, Gemini, or any OpenAI-compatible model to write, explain, and fix SQL. Rowlens sends your schema structure—never your table rows.
+            </p>
+          </div>
+          <p class="font-mono text-[12px] text-ink-mute">BYOK · Zero row data sent</p>
+        </article>
+      </div>
     </section>
 
-    <section id="features" class="mx-auto max-w-6xl px-5 py-24">
-      <h2 class="font-bold tracking-tight text-4xl max-w-[22ch]">One window for the whole job</h2>
-      <p class="mt-3 text-lg text-ink-soft max-w-[60ch]">From connecting to a server to shipping a migration, without switching tools.</p>
-      <dl class="mt-12 border-t border-ink">
-        <div class="grid md:grid-cols-[14rem_minmax(0,1fr)] gap-x-10 gap-y-2 py-7 border-b border-line">
-          <dt class="font-semibold text-xl">Connect</dt>
-          <dd class="text-ink-soft leading-relaxed max-w-[65ch]">PostgreSQL, MySQL, MariaDB and SQLite. TLS and built-in SSH tunnels with agent, password or key file. Passwords stay in your OS keychain, never in a file.</dd>
-        </div>
-        <div class="grid md:grid-cols-[14rem_minmax(0,1fr)] gap-x-10 gap-y-2 py-7 border-b border-line">
-          <dt class="font-semibold text-xl">Write SQL</dt>
-          <dd class="text-ink-soft leading-relaxed max-w-[65ch]">Autocomplete that knows your tables, columns and aliases. Risky statements are underlined as you type, with quick fixes. Formatter, query parameters and <code class="font-mono text-[0.9em] text-ink">EXPLAIN</code> plans drawn as a tree.</dd>
-        </div>
-        <div class="grid md:grid-cols-[14rem_minmax(0,1fr)] gap-x-10 gap-y-2 py-7 border-b border-line">
-          <dt class="font-semibold text-xl">Edit data</dt>
-          <dd class="text-ink-soft leading-relaxed max-w-[65ch]">A grid that streams millions of rows. Filter and sort on the server, follow foreign keys in one click, edit cells, preview the SQL, then save it all in one transaction.</dd>
-        </div>
-        <div class="grid md:grid-cols-[14rem_minmax(0,1fr)] gap-x-10 gap-y-2 py-7 border-b border-line">
-          <dt class="font-semibold text-xl">Design and compare</dt>
-          <dd class="text-ink-soft leading-relaxed max-w-[65ch]">Table designer, ER diagrams and a visual query builder. Compare schemas or data between servers and get the sync script.</dd>
-        </div>
-        <div class="grid md:grid-cols-[14rem_minmax(0,1fr)] gap-x-10 gap-y-2 py-7 border-b border-line">
-          <dt class="font-semibold text-xl">Move data</dt>
-          <dd class="text-ink-soft leading-relaxed max-w-[65ch]">Import CSV, Excel and JSON. Export to CSV, Excel, JSON, SQL, HTML or PDF. Copy tables between connections, even from MySQL to PostgreSQL.</dd>
-        </div>
-        <div class="grid md:grid-cols-[14rem_minmax(0,1fr)] gap-x-10 gap-y-2 py-7 border-b border-line">
-          <dt class="font-semibold text-xl">Ask AI</dt>
-          <dd class="text-ink-soft leading-relaxed max-w-[65ch]">Claude, Gemini or any OpenAI-compatible model writes, explains and fixes SQL. It sees your schema, never your rows.</dd>
-        </div>
-      </dl>
-    </section>
-
-    <section id="safety" class="bg-panel border-y border-line">
-      <div class="mx-auto max-w-6xl px-5 py-24 grid lg:grid-cols-2 gap-12 items-center">
-        <div>
-          <h2 class="font-bold tracking-tight text-4xl max-w-[18ch]">You always know which server you're on</h2>
-          <p class="mt-4 text-lg text-ink-soft leading-relaxed max-w-[52ch]">
-            Every connection gets an environment. Production is red everywhere you look, writes there run in a transaction, and Rowlens asks before anything runs.
+    <!-- Interactive Production Safety Showcase -->
+    <section id="safety" class="border-y border-line bg-surface-subtle">
+      <div class="mx-auto max-w-6xl px-5 py-20 sm:py-24 grid lg:grid-cols-12 gap-12 items-center">
+        <div class="lg:col-span-5">
+          <h2 class="font-bold tracking-[-0.03em] text-3xl sm:text-4xl text-ink">
+            Always know which server you're touching
+          </h2>
+          <p class="mt-4 text-[16.5px] leading-relaxed text-ink-soft">
+            Every connection is tagged with an environment. Switch tabs on the right to see how Rowlens adapts its visual border, transaction mode, and confirmation guardrails.
           </p>
-          <ul class="mt-6 space-y-2.5 text-ink-soft list-disc pl-5">
-            <li>Warns on <code class="font-mono text-[0.9em] text-ink">UPDATE</code> or <code class="font-mono text-[0.9em] text-ink">DELETE</code> without <code class="font-mono text-[0.9em] text-ink">WHERE</code>, and on <code class="font-mono text-[0.9em] text-ink">DROP</code> and <code class="font-mono text-[0.9em] text-ink">TRUNCATE</code>.</li>
-            <li>Read-only connections that refuse to write at all.</li>
-            <li>A log of every data change, with the SQL to undo it.</li>
+          <ul class="mt-6 space-y-3 text-[15px] text-ink-soft">
+            <li class="flex items-start gap-2.5">
+              <span class="mt-1.5 size-1.5 rounded-full bg-env-prod shrink-0" aria-hidden="true"></span>
+              <span>Flags <code class="font-mono text-[13px] text-ink">UPDATE</code> or <code class="font-mono text-[13px] text-ink">DELETE</code> without <code class="font-mono text-[13px] text-ink">WHERE</code>, plus <code class="font-mono text-[13px] text-ink">DROP</code> and <code class="font-mono text-[13px] text-ink">TRUNCATE</code>.</span>
+            </li>
+            <li class="flex items-start gap-2.5">
+              <span class="mt-1.5 size-1.5 rounded-full bg-ink shrink-0" aria-hidden="true"></span>
+              <span>Optional Read-only mode refuses every write statement at the client boundary.</span>
+            </li>
+            <li class="flex items-start gap-2.5">
+              <span class="mt-1.5 size-1.5 rounded-full bg-ink shrink-0" aria-hidden="true"></span>
+              <span>Every data edit is recorded in a local change log with the exact SQL to undo it.</span>
+            </li>
           </ul>
         </div>
-        <div class="min-w-0">
-          <div class="flex gap-1.5 text-sm font-semibold" role="list" aria-label="Environments">
-            <span role="listitem" class="rounded-t-md px-3 py-1.5 bg-env-dev text-white">Development</span>
-            <span role="listitem" class="rounded-t-md px-3 py-1.5 bg-env-stage text-ink">Staging</span>
-            <span role="listitem" class="rounded-t-md px-3 py-1.5 bg-env-prod text-white">Production</span>
+
+        <div class="lg:col-span-7 min-w-0">
+          <!-- Interactive Environment Tabs -->
+          <div class="flex flex-wrap gap-1.5" role="tablist" aria-label="Environment preview">
+            <button type="button" role="tab" data-env="dev" aria-selected="false"
+                    class="env-tab rounded-t-md px-3.5 py-2 text-[13px] font-semibold transition-colors cursor-pointer">
+              Development
+            </button>
+            <button type="button" role="tab" data-env="stage" aria-selected="false"
+                    class="env-tab rounded-t-md px-3.5 py-2 text-[13px] font-semibold transition-colors cursor-pointer">
+              Staging
+            </button>
+            <button type="button" role="tab" data-env="prod" aria-selected="true"
+                    class="env-tab rounded-t-md px-3.5 py-2 text-[13px] font-semibold transition-colors cursor-pointer">
+              Production
+            </button>
           </div>
-          <div class="rounded-b-lg rounded-tr-lg border-[3px] border-env-prod bg-white p-6 shadow-[0_24px_48px_-28px_rgba(10,10,10,0.4)]">
-            <p class="font-semibold text-lg">Run 1 statement on Production?</p>
-            <pre class="mt-3 font-mono text-[13px] bg-panel border border-line rounded-md p-3 overflow-x-auto"><code>UPDATE orders
-SET status = 'refunded'
-WHERE id = 35362;</code></pre>
-            <p class="mt-3 text-sm text-ink-mute">Runs inside a transaction. 1 row will change.</p>
-            <div class="mt-5 flex flex-wrap justify-end gap-2">
-              <span class="rounded-md border border-line px-4 py-2 font-medium text-sm">Cancel</span>
-              <span class="rounded-md bg-env-prod text-white px-4 py-2 font-medium text-sm">Run on Production</span>
+
+          <div id="env-card" class="rounded-b-xl rounded-tr-xl border-[3px] border-env-prod bg-surface p-6 shadow-[0_24px_48px_-24px_rgba(9,9,11,0.18)] transition-colors">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <p id="env-title" class="font-semibold text-[17px] text-ink">Confirm write on Production?</p>
+              <span id="env-badge" class="font-mono text-[12px] font-medium px-2.5 py-0.5 rounded-full bg-env-prod/10 text-env-prod">Tx: Manual · Guarded</span>
+            </div>
+
+            <pre class="mt-4 font-mono text-[13px] leading-relaxed bg-surface-subtle border border-line rounded-lg p-3.5 overflow-x-auto text-ink"><code><span class="text-blue-700 font-medium">UPDATE</span> orders
+<span class="text-blue-700 font-medium">SET</span> status = <span class="text-emerald-700">'refunded'</span>
+<span class="text-blue-700 font-medium">WHERE</span> id = <span class="text-amber-700">35362</span>;</code></pre>
+
+            <p id="env-note" class="mt-3.5 text-[13.5px] text-ink-soft">
+              Production writes always run inside an explicit transaction and require confirmation before committing.
+            </p>
+
+            <div class="mt-5 flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-line">
+              <span id="env-host" class="font-mono text-[12px] text-ink-mute">postgres://app@prod-db.internal:5432/orders</span>
+              <div class="flex gap-2">
+                <span class="rounded-md border border-line px-3.5 py-1.5 font-medium text-[13px] text-ink-soft">Cancel</span>
+                <span id="env-cta" class="rounded-md bg-env-prod text-white px-3.5 py-1.5 font-medium text-[13px]">Run on Production</span>
+              </div>
             </div>
           </div>
         </div>
       </div>
     </section>
 
-    <section id="install" class="bg-ink text-white">
-      <div class="mx-auto max-w-6xl px-5 py-24">
-        <h2 class="font-bold tracking-tight text-4xl">Install Rowlens</h2>
-        <div class="mt-8 flex gap-1 border-b border-white/15" role="tablist" aria-label="Operating system">
-          <button role="tab" data-os="unix" class="os-tab px-4 py-2.5 font-semibold border-b-2 -mb-px">macOS and Linux</button>
-          <button role="tab" data-os="win" class="os-tab px-4 py-2.5 font-semibold border-b-2 -mb-px">Windows</button>
-        </div>
+    <!-- Documentation: Getting Started & Keyboard Shortcuts -->
+    <section id="docs" class="mx-auto max-w-6xl px-5 py-20 sm:py-24">
+      <div class="grid lg:grid-cols-12 gap-12">
+        <!-- Quick Start -->
+        <div class="lg:col-span-5">
+          <h2 class="font-bold tracking-[-0.03em] text-3xl text-ink">Quick start</h2>
+          <p class="mt-2.5 text-[15.5px] text-ink-soft leading-relaxed">
+            Connect to your first database in under a minute.
+          </p>
 
-        <div data-panel="unix" class="pt-8 max-w-3xl">
-          <p class="text-white/70">Paste this in a terminal:</p>
-          <div class="mt-3 flex items-stretch rounded-lg bg-white/[0.07] border border-white/10 min-w-0">
-            <code id="cmd" class="font-mono text-[13.5px] px-4 py-3.5 overflow-x-auto whitespace-nowrap min-w-0 flex-1">curl -fsSL https://raw.githubusercontent.com/tyha2404/rowlens/master/scripts/install.sh | sh</code>
-            <button id="copy" class="shrink-0 px-4 font-semibold border-l border-white/10 hover:bg-white/10 rounded-r-lg">Copy</button>
+          <ol class="mt-8 space-y-5">
+            <li class="flex gap-3.5">
+              <span class="font-mono text-[12px] font-semibold size-6 rounded-full border border-line bg-surface-subtle flex items-center justify-center shrink-0 mt-0.5 text-ink">1</span>
+              <div class="text-[14.5px] text-ink-soft leading-relaxed">
+                <strong class="text-ink font-semibold">Open Connections.</strong> Pick PostgreSQL, MySQL/MariaDB, or SQLite—or paste a connection URL and click <strong class="text-ink font-medium">Fill form</strong>.
+              </div>
+            </li>
+            <li class="flex gap-3.5">
+              <span class="font-mono text-[12px] font-semibold size-6 rounded-full border border-line bg-surface-subtle flex items-center justify-center shrink-0 mt-0.5 text-ink">2</span>
+              <div class="text-[14.5px] text-ink-soft leading-relaxed">
+                <strong class="text-ink font-semibold">Test &amp; tag the environment.</strong> Click <strong class="text-ink font-medium">Test Connection</strong>, assign Development, Staging, or Production, then <strong class="text-ink font-medium">Save &amp; Connect</strong>.
+              </div>
+            </li>
+            <li class="flex gap-3.5">
+              <span class="font-mono text-[12px] font-semibold size-6 rounded-full border border-line bg-surface-subtle flex items-center justify-center shrink-0 mt-0.5 text-ink">3</span>
+              <div class="text-[14.5px] text-ink-soft leading-relaxed">
+                <strong class="text-ink font-semibold">Explore or query.</strong> Double-click any table in the explorer to browse rows, or write SQL and press <kbd class="font-mono text-[12px] bg-surface-subtle border border-line rounded px-1.5 py-0.5 text-ink">Ctrl+Enter</kbd>.
+              </div>
+            </li>
+          </ol>
+
+          <div class="mt-7 rounded-lg border border-line bg-surface-subtle p-4">
+            <p class="text-[13px] font-medium text-ink">Ephemeral connection via CLI</p>
+            <code class="mt-1.5 block font-mono text-[12.5px] text-ink-soft overflow-x-auto whitespace-nowrap">ROWLENS_DATABASE_URL=postgres://user:pass@host/db rowlens</code>
           </div>
-          <p id="copy-msg" class="mt-2 text-sm text-white/70 min-h-5" aria-live="polite"></p>
-          <p class="mt-4 text-white/70 leading-relaxed">Or download a <code class="font-mono">.dmg</code>, <code class="font-mono">.deb</code> or <code class="font-mono">.tar.gz</code> from <a class="text-bolt underline underline-offset-4" href="https://github.com/tyha2404/rowlens/releases">Releases</a>. If macOS blocks the app, run <code class="font-mono text-white">xattr -cr /Applications/Rowlens.app</code> once.</p>
         </div>
 
+        <!-- Keyboard Shortcuts Reference -->
+        <div class="lg:col-span-7">
+          <div class="flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <h2 class="font-bold tracking-[-0.03em] text-3xl text-ink">Keyboard shortcuts</h2>
+              <p class="mt-1.5 text-[15px] text-ink-soft">Built for mouse-free SQL workflows.</p>
+            </div>
+            <div class="inline-flex rounded-md border border-line bg-surface-subtle p-0.5 text-[13px] font-medium" role="group" aria-label="Shortcut modifier">
+              <button type="button" data-keymap="mac" class="keymap-btn rounded px-3 py-1 transition-colors cursor-pointer">macOS (Cmd)</button>
+              <button type="button" data-keymap="win" class="keymap-btn rounded px-3 py-1 transition-colors cursor-pointer">Linux / Windows (Ctrl)</button>
+            </div>
+          </div>
+
+          <div class="mt-6 rounded-xl border border-line overflow-hidden">
+            <div class="grid sm:grid-cols-2 divide-y sm:divide-y-0 sm:divide-x divide-line bg-surface">
+              <dl class="divide-y divide-line">
+                <div class="flex items-center justify-between px-4 py-3 text-[13.5px]">
+                  <dt class="text-ink-soft">Run statement at cursor</dt>
+                  <dd><kbd class="kbd-mod font-mono text-[12px] bg-surface-subtle border border-line rounded px-2 py-0.5 text-ink" data-mac="Cmd+Enter" data-win="Ctrl+Enter">Cmd+Enter</kbd></dd>
+                </div>
+                <div class="flex items-center justify-between px-4 py-3 text-[13.5px]">
+                  <dt class="text-ink-soft">Run whole script</dt>
+                  <dd><kbd class="kbd-mod font-mono text-[12px] bg-surface-subtle border border-line rounded px-2 py-0.5 text-ink" data-mac="Cmd+Shift+Enter" data-win="Ctrl+Shift+Enter">Cmd+Shift+Enter</kbd></dd>
+                </div>
+                <div class="flex items-center justify-between px-4 py-3 text-[13.5px]">
+                  <dt class="text-ink-soft">Cancel running query</dt>
+                  <dd><kbd class="kbd-mod font-mono text-[12px] bg-surface-subtle border border-line rounded px-2 py-0.5 text-ink" data-mac="Cmd+." data-win="Ctrl+.">Cmd+.</kbd></dd>
+                </div>
+                <div class="flex items-center justify-between px-4 py-3 text-[13.5px]">
+                  <dt class="text-ink-soft">Autocomplete</dt>
+                  <dd><kbd class="font-mono text-[12px] bg-surface-subtle border border-line rounded px-2 py-0.5 text-ink">Ctrl+Space</kbd></dd>
+                </div>
+                <div class="flex items-center justify-between px-4 py-3 text-[13.5px]">
+                  <dt class="text-ink-soft">New / close tab</dt>
+                  <dd><kbd class="kbd-mod font-mono text-[12px] bg-surface-subtle border border-line rounded px-2 py-0.5 text-ink" data-mac="Cmd+T / W" data-win="Ctrl+T / W">Cmd+T / W</kbd></dd>
+                </div>
+                <div class="flex items-center justify-between px-4 py-3 text-[13.5px]">
+                  <dt class="text-ink-soft">Save grid edits</dt>
+                  <dd><kbd class="kbd-mod font-mono text-[12px] bg-surface-subtle border border-line rounded px-2 py-0.5 text-ink" data-mac="Cmd+S" data-win="Ctrl+S">Cmd+S</kbd></dd>
+                </div>
+              </dl>
+
+              <dl class="divide-y divide-line border-t sm:border-t-0 border-line">
+                <div class="flex items-center justify-between px-4 py-3 text-[13.5px]">
+                  <dt class="text-ink-soft">Format SQL</dt>
+                  <dd><kbd class="kbd-mod font-mono text-[12px] bg-surface-subtle border border-line rounded px-2 py-0.5 text-ink" data-mac="Cmd+Opt+L" data-win="Ctrl+Alt+L">Cmd+Opt+L</kbd></dd>
+                </div>
+                <div class="flex items-center justify-between px-4 py-3 text-[13.5px]">
+                  <dt class="text-ink-soft">Quick fixes</dt>
+                  <dd><kbd class="kbd-mod font-mono text-[12px] bg-surface-subtle border border-line rounded px-2 py-0.5 text-ink" data-mac="Opt+Enter" data-win="Alt+Enter">Opt+Enter</kbd></dd>
+                </div>
+                <div class="flex items-center justify-between px-4 py-3 text-[13.5px]">
+                  <dt class="text-ink-soft">Explain plan</dt>
+                  <dd><kbd class="kbd-mod font-mono text-[12px] bg-surface-subtle border border-line rounded px-2 py-0.5 text-ink" data-mac="Cmd+E" data-win="Ctrl+E">Cmd+E</kbd></dd>
+                </div>
+                <div class="flex items-center justify-between px-4 py-3 text-[13.5px]">
+                  <dt class="text-ink-soft">AI assistant</dt>
+                  <dd><kbd class="kbd-mod font-mono text-[12px] bg-surface-subtle border border-line rounded px-2 py-0.5 text-ink" data-mac="Cmd+I" data-win="Ctrl+I">Cmd+I</kbd></dd>
+                </div>
+                <div class="flex items-center justify-between px-4 py-3 text-[13.5px]">
+                  <dt class="text-ink-soft">Query history</dt>
+                  <dd><kbd class="kbd-mod font-mono text-[12px] bg-surface-subtle border border-line rounded px-2 py-0.5 text-ink" data-mac="Cmd+Opt+E" data-win="Ctrl+Alt+E">Cmd+Opt+E</kbd></dd>
+                </div>
+                <div class="flex items-center justify-between px-4 py-3 text-[13.5px]">
+                  <dt class="text-ink-soft">Settings</dt>
+                  <dd><kbd class="kbd-mod font-mono text-[12px] bg-surface-subtle border border-line rounded px-2 py-0.5 text-ink" data-mac="Cmd+," data-win="Ctrl+,">Cmd+,</kbd></dd>
+                </div>
+              </dl>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Install Section (Dark Anchor Band) -->
+    <section id="install" class="bg-ink text-white">
+      <div class="mx-auto max-w-6xl px-5 py-20 sm:py-24">
+        <div class="max-w-2xl">
+          <h2 class="font-bold tracking-[-0.03em] text-3xl sm:text-4xl">Install Rowlens</h2>
+          <p class="mt-3 text-[16.5px] text-white/70">
+            Free and open source under Apache-2.0. Grab a prebuilt binary or compile from source with Cargo.
+          </p>
+        </div>
+
+        <div class="mt-8 flex flex-wrap gap-1 border-b border-white/15" role="tablist" aria-label="Installation method">
+          <button type="button" role="tab" data-os="unix" class="os-tab px-4 py-2.5 text-[14px] font-semibold border-b-2 -mb-px transition-colors cursor-pointer">macOS &amp; Linux</button>
+          <button type="button" role="tab" data-os="win" class="os-tab px-4 py-2.5 text-[14px] font-semibold border-b-2 -mb-px transition-colors cursor-pointer">Windows</button>
+          <button type="button" role="tab" data-os="source" class="os-tab px-4 py-2.5 text-[14px] font-semibold border-b-2 -mb-px transition-colors cursor-pointer">Build from source</button>
+        </div>
+
+        <!-- macOS & Linux -->
+        <div data-panel="unix" class="pt-8 max-w-3xl">
+          <p class="text-[14px] text-white/70">Quick install via shell:</p>
+          <div class="mt-2.5 flex items-stretch rounded-lg bg-white/[0.06] border border-white/15 min-w-0">
+            <code class="copy-target font-mono text-[13.5px] px-4 py-3.5 overflow-x-auto whitespace-nowrap min-w-0 flex-1 text-white">curl -fsSL https://raw.githubusercontent.com/tyha2404/rowlens/master/scripts/install.sh | sh</code>
+            <button type="button" class="copy-btn shrink-0 px-4 text-[13.5px] font-semibold border-l border-white/15 hover:bg-white/10 rounded-r-lg transition-colors cursor-pointer">Copy</button>
+          </div>
+          <p class="copy-msg mt-2 text-[13px] text-white/70 min-h-5" aria-live="polite"></p>
+          <p class="mt-3 text-[14.5px] text-white/70 leading-relaxed">
+            Or download <code class="font-mono text-white">.dmg</code>, <code class="font-mono text-white">.zip</code>, <code class="font-mono text-white">.deb</code>, or <code class="font-mono text-white">.tar.gz</code> from <a class="text-bolt underline underline-offset-4 hover:opacity-90" href="https://github.com/tyha2404/rowlens/releases">GitHub Releases</a>.
+            If macOS Gatekeeper blocks the unsigned build, run <code class="font-mono text-white">xattr -cr /Applications/Rowlens.app</code> once.
+          </p>
+        </div>
+
+        <!-- Windows -->
         <div data-panel="win" class="pt-8 max-w-3xl" hidden>
-          <p class="text-white/70 leading-relaxed">Download the <code class="font-mono">-setup.exe</code> installer or the portable <code class="font-mono">.zip</code> from Releases.</p>
-          <a href="https://github.com/tyha2404/rowlens/releases" class="mt-5 inline-block rounded-md bg-bolt text-ink font-semibold px-5 py-3 hover:brightness-95">Open Releases</a>
+          <p class="text-[15px] text-white/80 leading-relaxed">
+            Download the <code class="font-mono text-white">-setup.exe</code> installer or the portable <code class="font-mono text-white">.zip</code> archive from GitHub Releases.
+          </p>
+          <a href="https://github.com/tyha2404/rowlens/releases" class="mt-5 inline-flex items-center gap-2 rounded-md bg-bolt text-ink font-semibold px-5 py-2.5 text-[14.5px] hover:brightness-95 transition">
+            Open GitHub Releases
+          </a>
+        </div>
+
+        <!-- Build from source -->
+        <div data-panel="source" class="pt-8 max-w-3xl" hidden>
+          <p class="text-[14px] text-white/70">Requires Rust (version pinned in <code class="font-mono text-white">rust-toolchain.toml</code>):</p>
+          <div class="mt-2.5 flex items-stretch rounded-lg bg-white/[0.06] border border-white/15 min-w-0">
+            <code class="copy-target font-mono text-[13.5px] px-4 py-3.5 overflow-x-auto whitespace-nowrap min-w-0 flex-1 text-white">git clone https://github.com/tyha2404/rowlens.git &amp;&amp; cd rowlens &amp;&amp; cargo run -p rowlens-app</code>
+            <button type="button" class="copy-btn shrink-0 px-4 text-[13.5px] font-semibold border-l border-white/15 hover:bg-white/10 rounded-r-lg transition-colors cursor-pointer">Copy</button>
+          </div>
+          <p class="copy-msg mt-2 text-[13px] text-white/70 min-h-5" aria-live="polite"></p>
+          <p class="mt-3 text-[13.5px] text-white/65 leading-relaxed">
+            On Linux, install GPUI dependencies first: <code class="font-mono text-white/90">libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libfreetype-dev</code>.
+          </p>
         </div>
       </div>
     </section>
   </main>
 
-  <footer class="mx-auto max-w-6xl px-5 py-8 flex flex-wrap justify-between gap-4 text-sm text-ink-mute">
-    <span>Rowlens is open source under Apache-2.0.</span>
-    <span class="flex gap-5">
-      <a class="hover:text-ink" href="https://github.com/tyha2404/rowlens">Source</a>
-      <a class="hover:text-ink" href="https://github.com/tyha2404/rowlens/issues">Report a bug</a>
-    </span>
+  <footer class="border-t border-line bg-surface">
+    <div class="mx-auto max-w-6xl px-5 py-8 flex flex-wrap items-center justify-between gap-4 text-[13.5px] text-ink-mute">
+      <div class="flex items-center gap-2.5">
+        <span class="font-semibold text-ink">Rowlens</span>
+        <span>·</span>
+        <span>Open source under Apache-2.0</span>
+      </div>
+      <nav class="flex flex-wrap gap-6" aria-label="Footer">
+        <a class="hover:text-ink transition-colors" href="https://github.com/tyha2404/rowlens">Source</a>
+        <a class="hover:text-ink transition-colors" href="https://github.com/tyha2404/rowlens/releases">Releases</a>
+        <a class="hover:text-ink transition-colors" href="https://github.com/tyha2404/rowlens/issues">Report a bug</a>
+      </nav>
+    </div>
   </footer>
 
   <script>
+    // Interactive environment safety switcher.
+    (() => {
+      const envs = {
+        dev: {
+          border: "border-env-dev",
+          tabBg: "bg-env-dev text-white",
+          title: "Run statement on Development",
+          badge: "Tx: Auto · Local",
+          badgeClass: "bg-env-dev/10 text-env-dev",
+          note: "Development runs queries immediately without extra confirmation prompts so you can iterate fast.",
+          host: "postgres://postgres@localhost:5432/orders_dev",
+          cta: "Run",
+          ctaClass: "bg-env-dev text-white"
+        },
+        stage: {
+          border: "border-env-stage",
+          tabBg: "bg-env-stage text-ink",
+          title: "Run 1 statement on Staging?",
+          badge: "Tx: Auto · Warn on risky SQL",
+          badgeClass: "bg-env-stage/15 text-amber-800",
+          note: "Staging highlights the window in amber and warns before executing UPDATE/DELETE without WHERE, DROP, or TRUNCATE.",
+          host: "postgres://app@staging-db.internal:5432/orders",
+          cta: "Run on Staging",
+          ctaClass: "bg-env-stage text-ink"
+        },
+        prod: {
+          border: "border-env-prod",
+          tabBg: "bg-env-prod text-white",
+          title: "Confirm write on Production?",
+          badge: "Tx: Manual · Guarded",
+          badgeClass: "bg-env-prod/10 text-env-prod",
+          note: "Production writes always run inside an explicit transaction and require confirmation before committing.",
+          host: "postgres://app@prod-db.internal:5432/orders",
+          cta: "Run on Production",
+          ctaClass: "bg-env-prod text-white"
+        }
+      };
+
+      const tabs = document.querySelectorAll(".env-tab");
+      const card = document.getElementById("env-card");
+      const title = document.getElementById("env-title");
+      const badge = document.getElementById("env-badge");
+      const note = document.getElementById("env-note");
+      const host = document.getElementById("env-host");
+      const cta = document.getElementById("env-cta");
+
+      const selectEnv = (key) => {
+        const cfg = envs[key];
+        tabs.forEach((t) => {
+          const active = t.dataset.env === key;
+          t.setAttribute("aria-selected", active);
+          t.className = `env-tab rounded-t-md px-3.5 py-2 text-[13px] font-semibold transition-colors cursor-pointer ${
+            active ? envs[t.dataset.env].tabBg : "bg-surface border border-b-0 border-line text-ink-soft hover:text-ink"
+          }`;
+        });
+        card.className = `rounded-b-xl rounded-tr-xl border-[3px] ${cfg.border} bg-surface p-6 shadow-[0_24px_48px_-24px_rgba(9,9,11,0.18)] transition-colors`;
+        title.textContent = cfg.title;
+        badge.textContent = cfg.badge;
+        badge.className = `font-mono text-[12px] font-medium px-2.5 py-0.5 rounded-full ${cfg.badgeClass}`;
+        note.textContent = cfg.note;
+        host.textContent = cfg.host;
+        cta.textContent = cfg.cta;
+        cta.className = `rounded-md px-3.5 py-1.5 font-medium text-[13px] ${cfg.ctaClass}`;
+      };
+
+      tabs.forEach((t) => t.addEventListener("click", () => selectEnv(t.dataset.env)));
+      selectEnv("prod");
+    })();
+
+    // Keyboard shortcut OS switcher (macOS Cmd vs Linux/Windows Ctrl).
+    (() => {
+      const buttons = document.querySelectorAll(".keymap-btn");
+      const kbds = document.querySelectorAll(".kbd-mod");
+      const selectKeymap = (os) => {
+        buttons.forEach((b) => {
+          const on = b.dataset.keymap === os;
+          b.setAttribute("aria-pressed", on);
+          b.classList.toggle("bg-surface", on);
+          b.classList.toggle("text-ink", on);
+          b.classList.toggle("shadow-xs", on);
+          b.classList.toggle("text-ink-soft", !on);
+        });
+        kbds.forEach((k) => {
+          k.textContent = k.dataset[os];
+        });
+      };
+      buttons.forEach((b) => b.addEventListener("click", () => selectKeymap(b.dataset.keymap)));
+      selectKeymap(/Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? "mac" : "win");
+    })();
+
     // Install tabs.
     (() => {
       const tabs = document.querySelectorAll(".os-tab");
@@ -196,27 +577,32 @@ WHERE id = 35362;</code></pre>
         const on = t.dataset.os === os;
         t.setAttribute("aria-selected", on);
         t.classList.toggle("border-bolt", on);
+        t.classList.toggle("text-white", on);
         t.classList.toggle("border-transparent", !on);
-        t.classList.toggle("text-white/60", !on);
+        t.classList.toggle("text-white/55", !on);
         document.querySelector(`[data-panel="${t.dataset.os}"]`).hidden = !on;
       });
       tabs.forEach((t) => t.addEventListener("click", () => select(t.dataset.os)));
       select(/Win/.test(navigator.userAgent) ? "win" : "unix");
     })();
 
-    // Copy the install command.
+    // Copy buttons for install commands.
     (() => {
-      const btn = document.getElementById("copy"), msg = document.getElementById("copy-msg");
-      btn.addEventListener("click", async () => {
-        try {
-          await navigator.clipboard.writeText(document.getElementById("cmd").textContent);
-          btn.textContent = "Copied";
-          msg.textContent = "";
-          setTimeout(() => (btn.textContent = "Copy"), 1800);
-        } catch (e) {
-          console.error(e);
-          msg.textContent = "Your browser blocked copying. Select the command and copy it by hand.";
-        }
+      document.querySelectorAll(".copy-btn").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const container = btn.parentElement;
+          const cmd = container.querySelector(".copy-target").textContent;
+          const msg = container.nextElementSibling;
+          try {
+            await navigator.clipboard.writeText(cmd);
+            btn.textContent = "Copied";
+            if (msg) msg.textContent = "";
+            setTimeout(() => (btn.textContent = "Copy"), 1800);
+          } catch (e) {
+            console.error(e);
+            if (msg) msg.textContent = "Your browser blocked copying. Select the command and copy it manually.";
+          }
+        });
       });
     })();
   </script>

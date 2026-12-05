@@ -60,6 +60,14 @@ pub trait Connection: Send + Sync {
         ))
     }
 
+    /// Stream raw bytes from a server-side `COPY ... TO STDOUT` statement
+    /// (PostgreSQL), bypassing row/value decoding for maximum dump throughput.
+    async fn copy_out(&self, _sql: &str) -> Result<ByteStream> {
+        Err(crate::Error::Unsupported(
+            "COPY TO STDOUT streaming is not supported by this driver".to_string(),
+        ))
+    }
+
     /// Handle that can cancel the statement currently running on this
     /// connection, from any task.
     fn cancel_handle(&self) -> Arc<dyn CancelHandle>;
@@ -120,6 +128,9 @@ pub trait CancelHandle: Send + Sync {
 }
 
 pub type QueryStream = BoxStream<'static, Result<QueryEvent>>;
+
+/// Raw byte chunks streamed from a server-side bulk export (`COPY ... TO STDOUT`).
+pub type ByteStream = BoxStream<'static, Result<Vec<u8>>>;
 
 pub type Row = Vec<Value>;
 

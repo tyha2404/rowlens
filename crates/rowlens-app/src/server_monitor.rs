@@ -16,11 +16,10 @@ use std::time::Duration;
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::ButtonVariant;
-use gpui_kit::component::notification::Notification;
 use rowlens_core::{Connection, DriverKind, QueryEvent, Value};
 use rowlens_drivers::admin::{
-    BlockingRow, ProcessInfo, blocking_pairs_sql, blocking_tree, build_backup_command,
-    kill_connection_sql, kill_query_sql, list_processes_sql, parse_process_id,
+    BlockingRow, ProcessInfo, blocking_pairs_sql, blocking_tree, kill_connection_sql,
+    kill_query_sql, list_processes_sql, parse_process_id,
 };
 
 use crate::tools::{ToolContext, ToolEvent};
@@ -206,59 +205,6 @@ impl ServerMonitorPanel {
         cx.notify();
     }
 
-    /// Dump the database with the server's own tool (pg_dump / mysqldump /
-    /// sqlite3) into a file the user picks.
-    fn backup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let config: rowlens_core::ConnectionConfig = (*self.ctx.source).clone();
-        if config.ssh.is_some() {
-            window.push_notification(
-                Notification::warning("Backup through an SSH tunnel is not supported yet."),
-                cx,
-            );
-            return;
-        }
-        let base = config.database.clone().unwrap_or_else(|| "backup".into());
-        let base = std::path::Path::new(&base)
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or(base);
-        let dir = dirs::home_dir().unwrap_or_else(|| ".".into());
-        let picked = cx.prompt_for_new_path(&dir, Some(&format!("{base}.sql")));
-        cx.spawn_in(window, async move |_, cx| {
-            let Ok(Ok(Some(path))) = picked.await else {
-                return;
-            };
-            let target = path.display().to_string();
-            let result = crate::runtime::blocking(move || -> Result<(), String> {
-                let cmd = build_backup_command(&config, &target).map_err(|e| e.to_string())?;
-                let out = std::process::Command::new(cmd.program)
-                    .args(&cmd.args)
-                    .envs(cmd.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-                    .output()
-                    .map_err(|e| format!("cannot run {} (is it installed?): {e}", cmd.program))?;
-                if !out.status.success() {
-                    return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned());
-                }
-                // pg_dump / mysqldump write to stdout; sqlite3 writes the file itself.
-                if !out.stdout.is_empty() {
-                    std::fs::write(&target, &out.stdout).map_err(|e| e.to_string())?;
-                }
-                Ok(())
-            })
-            .await;
-            let note = match result {
-                Ok(Ok(())) => {
-                    Notification::success(format!("Backup written to {}", path.display()))
-                }
-                Ok(Err(e)) => Notification::error(format!("Backup failed: {e}")),
-                Err(e) => Notification::error(format!("Backup failed: {e}")),
-            };
-            cx.update(|window, cx| window.push_notification(note, cx))
-                .ok();
-        })
-        .detach();
-    }
-
     fn run_kill(&mut self, sql: String, window: &mut Window, cx: &mut Context<Self>) {
         let ctx = self.ctx.clone();
         let session = self.session.clone();
@@ -436,16 +382,7 @@ impl Render for ServerMonitorPanel {
                                 format!("{count} sessions")
                             }),
                     )
-                    .child(div().flex_1())
-                    .child(
-                        Button::new("mon-backup")
-                            .small()
-                            .ghost()
-                            .icon(IconName::Download)
-                            .label("Backup…")
-                            .tooltip("Dump with pg_dump / mysqldump / sqlite3 (external tools)")
-                            .on_click(cx.listener(|this, _, window, cx| this.backup(window, cx))),
-                    ),
+                    .child(div().flex_1()),
             )
             .when_some(self.blocking_note.clone(), |this, note| {
                 this.child(

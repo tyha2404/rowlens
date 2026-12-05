@@ -389,6 +389,89 @@ pub fn generate_table_ddl(dialect: Dialect, schema: Option<&str>, table: &Table)
     out
 }
 
+/// `tables` ordered so a table comes after the tables its foreign keys
+/// reference (within the set; references to other tables are ignored).
+/// Tables in a reference cycle keep their relative order at the end.
+pub fn dependency_order<'a>(tables: &[&'a Table]) -> Vec<&'a Table> {
+    let names: std::collections::BTreeSet<&str> = tables.iter().map(|t| t.name.as_str()).collect();
+    let deps = |t: &Table| -> Vec<String> {
+        t.constraints
+            .iter()
+            .filter_map(|c| match &c.kind {
+                ConstraintKind::ForeignKey { ref_table, .. }
+                    if ref_table != &t.name && names.contains(ref_table.as_str()) =>
+                {
+                    Some(ref_table.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let mut done: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut out = Vec::with_capacity(tables.len());
+    let mut left: Vec<&Table> = tables.to_vec();
+    while !left.is_empty() {
+        let (ready, wait): (Vec<_>, Vec<_>) = left
+            .into_iter()
+            .partition(|t| deps(t).iter().all(|d| done.contains(d)));
+        if ready.is_empty() {
+            out.extend(wait);
+            break;
+        }
+        for t in ready {
+            done.insert(t.name.clone());
+            out.push(t);
+        }
+        left = wait;
+    }
+    out
+}
+
+/// DDL for a dump script, split so the script restores in any table order:
+/// `header` holds the `CREATE TABLE`s without foreign keys, `footer` the
+/// foreign keys (`ALTER TABLE ... ADD`) and, when `with_data` is set on
+/// PostgreSQL, a `setval` per auto-increment column so the next insert does
+/// not collide with the restored ids. SQLite cannot add constraints later, so
+/// its foreign keys stay inline (SQLite does not check them at `CREATE` time).
+pub fn generate_dump_ddl(
+    dialect: Dialect,
+    schema: Option<&str>,
+    tables: &[&Table],
+    with_data: bool,
+) -> (String, String) {
+    let mut header = String::new();
+    let mut footer = String::new();
+    for table in dependency_order(tables) {
+        let mut t = table.clone();
+        if dialect != Dialect::Sqlite {
+            let (fks, rest): (Vec<_>, Vec<_>) = t
+                .constraints
+                .into_iter()
+                .partition(|c| matches!(c.kind, ConstraintKind::ForeignKey { .. }));
+            t.constraints = rest;
+            for fk in &fks {
+                footer.push_str(&generate_add_constraint_ddl(dialect, schema, &t.name, fk));
+                footer.push('\n');
+            }
+        }
+        header.push_str(&generate_table_ddl(dialect, schema, &t));
+        header.push_str("\n\n");
+
+        if with_data && dialect == Dialect::Postgres {
+            let target = qual_name(dialect, schema, &t.name);
+            for col in t.columns.iter().filter(|c| c.auto_increment) {
+                let c = quote_ident(dialect, &col.name);
+                footer.push_str(&format!(
+                    "SELECT setval(pg_get_serial_sequence({}, {}), COALESCE(MAX({c}), 1), MAX({c}) IS NOT NULL) FROM {target};\n",
+                    quote_str(dialect, &target),
+                    quote_str(dialect, &col.name),
+                ));
+            }
+        }
+    }
+    (header, footer)
+}
+
 /// `DROP TABLE` with dialect-correct quoting.
 pub fn generate_drop_table_ddl(dialect: Dialect, schema: Option<&str>, table: &str) -> String {
     format!("DROP TABLE {};", qual_name(dialect, schema, table))

@@ -329,3 +329,286 @@ async fn query_source_with_params() {
     }
     assert_eq!(total, 25);
 }
+
+#[tokio::test]
+async fn postgres_fast_copy_dump_50k_rows() {
+    let Some(pg) = connect_env("ROWLENS_TEST_PG_URL").await else {
+        return;
+    };
+    let table = "rowlens_fast_dump_test";
+    exec(&*pg, &format!("DROP TABLE IF EXISTS {table}")).await;
+    exec(
+        &*pg,
+        &format!("CREATE TABLE {table} (id INT PRIMARY KEY, payload TEXT NOT NULL)"),
+    )
+    .await;
+    exec(
+        &*pg,
+        &format!("INSERT INTO {table} SELECT g, 'payload-' || g FROM generate_series(1, 50000) g"),
+    )
+    .await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let out_path = dir.path().join("dump.csv.gz");
+    let opts = rowlens_transfer::DumpOptions {
+        format: rowlens_transfer::DumpFormat::FastCsv,
+        gzip: true,
+        ..Default::default()
+    };
+    let started = std::time::Instant::now();
+    let stats =
+        rowlens_transfer::dump_table_fast(pg.clone(), None, table, &out_path, &opts, None, None)
+            .await
+            .unwrap();
+    let elapsed = started.elapsed();
+
+    assert!(stats.used_copy_out);
+    assert!(stats.bytes_written > 500_000);
+
+    // Verify the gzipped CSV has header + 50,000 rows.
+    let file = std::fs::File::open(&out_path).unwrap();
+    let mut decoder = flate2::read::GzDecoder::new(file);
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut decoder, &mut text).unwrap();
+    assert_eq!(text.lines().count(), 50_001);
+    eprintln!(
+        "postgres_fast_copy_dump_50k_rows: {} raw bytes in {:?}",
+        stats.bytes_written, elapsed
+    );
+
+    exec(&*pg, &format!("DROP TABLE {table}")).await;
+}
+
+/// Dump two FK-linked tables the way the Dump screen does (DDL from
+/// introspection, parallel INSERT parts, merged into one gzip file), drop
+/// them, restore the file, and check rows, the backslash value and that the
+/// identity sequence was moved past the restored ids.
+async fn dump_restore_roundtrip(
+    conn: Arc<dyn Connection>,
+    schema: &str,
+    opener_url: Option<String>,
+) {
+    let kind = conn.kind();
+    let dialect = match kind {
+        DriverKind::Postgres => rowlens_sql::Dialect::Postgres,
+        DriverKind::MySql => rowlens_sql::Dialect::MySql,
+        DriverKind::Sqlite => rowlens_sql::Dialect::Sqlite,
+    };
+    let auto = match kind {
+        DriverKind::Postgres => "SERIAL PRIMARY KEY",
+        DriverKind::MySql => "INT AUTO_INCREMENT PRIMARY KEY",
+        DriverKind::Sqlite => "INTEGER PRIMARY KEY AUTOINCREMENT",
+    };
+    // Names sort child-first, so a naive dump order would break the FK.
+    exec(&*conn, "DROP TABLE IF EXISTS rl_a_child").await;
+    exec(&*conn, "DROP TABLE IF EXISTS rl_b_parent").await;
+    exec(
+        &*conn,
+        &format!("CREATE TABLE rl_b_parent (id {auto}, path VARCHAR(100))"),
+    )
+    .await;
+    exec(
+        &*conn,
+        "CREATE TABLE rl_a_child (id INT PRIMARY KEY, parent_id INT REFERENCES rl_b_parent(id))",
+    )
+    .await;
+    let backslash = if kind == DriverKind::MySql {
+        r"'C:\\dir\\'"
+    } else {
+        r"'C:\dir\'"
+    };
+    exec(
+        &*conn,
+        &format!("INSERT INTO rl_b_parent (path) VALUES ({backslash}), ('it''s; ok')"),
+    )
+    .await;
+    exec(&*conn, "INSERT INTO rl_a_child VALUES (1, 1), (2, 2)").await;
+
+    let catalog = rowlens_introspect::introspect_schema(&*conn, schema)
+        .await
+        .unwrap();
+    let tables = vec!["rl_a_child".to_string(), "rl_b_parent".to_string()];
+    let picked: Vec<_> = catalog
+        .tables
+        .iter()
+        .filter(|t| tables.contains(&t.name))
+        .collect();
+    assert_eq!(picked.len(), 2);
+    let schema_opt = (!schema.is_empty()).then_some(schema);
+    let (header, footer) = rowlens_meta::generate_dump_ddl(dialect, schema_opt, &picked, true);
+
+    let dir = tempfile::tempdir().unwrap();
+    let shared = conn.clone();
+    let opener: rowlens_transfer::ConnectionOpener = Arc::new(move || {
+        let url = opener_url.clone();
+        let shared = shared.clone();
+        Box::pin(async move {
+            Ok(match url {
+                Some(u) => connect(&ConnectionConfig::from_url(&u).unwrap()).await,
+                None => shared,
+            })
+        })
+    });
+    let opts = rowlens_transfer::DumpOptions {
+        format: rowlens_transfer::DumpFormat::SqlInsert,
+        gzip: false,
+        batch_size: 1000,
+        jobs: 2,
+    };
+    let summary = rowlens_transfer::dump_schema_parallel(
+        opener,
+        schema_opt.map(str::to_owned),
+        tables.clone(),
+        dir.path(),
+        opts,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(summary.failed.is_empty(), "{:?}", summary.failed);
+    let parts: Vec<_> = rowlens_meta::dependency_order(&picked)
+        .iter()
+        .map(|t| dir.path().join(format!("{}.sql", t.name)))
+        .collect();
+    let out = dir.path().join("dump.sql.gz");
+    rowlens_transfer::merge_sql_files(&out, &header, &parts, &footer, true).unwrap();
+
+    exec(&*conn, "DROP TABLE rl_a_child").await;
+    exec(&*conn, "DROP TABLE rl_b_parent").await;
+
+    let stats = rowlens_transfer::restore_sql_file(
+        conn.clone(),
+        &out,
+        &rowlens_transfer::RestoreOptions::default(),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(
+        stats.failed_statements.is_empty(),
+        "{:?}",
+        stats.failed_statements
+    );
+
+    let rows = exec(&*conn, "SELECT path FROM rl_b_parent ORDER BY id").await;
+    assert_eq!(rows[0][0], Value::Text(r"C:\dir\".into()), "{kind:?}");
+    assert_eq!(rows[1][0], Value::Text("it's; ok".into()));
+    assert_eq!(exec(&*conn, "SELECT id FROM rl_a_child").await.len(), 2);
+    // The next generated id must not collide with the restored ones.
+    exec(&*conn, "INSERT INTO rl_b_parent (path) VALUES ('new')").await;
+    let max = exec(&*conn, "SELECT MAX(id) FROM rl_b_parent").await;
+    assert!(
+        matches!(max[0][0], Value::Int(3)),
+        "{kind:?}: {:?}",
+        max[0][0]
+    );
+
+    exec(&*conn, "DROP TABLE rl_a_child").await;
+    exec(&*conn, "DROP TABLE rl_b_parent").await;
+}
+
+#[tokio::test]
+async fn sqlite_dump_restore_roundtrip() {
+    let dir = tempfile::tempdir().unwrap();
+    let conn = sqlite(&dir.path().join("rt.sqlite")).await;
+    dump_restore_roundtrip(conn, "main", None).await;
+}
+
+#[tokio::test]
+async fn postgres_dump_restore_roundtrip() {
+    let Some(pg) = connect_env("ROWLENS_TEST_PG_URL").await else {
+        return;
+    };
+    dump_restore_roundtrip(pg, "public", std::env::var("ROWLENS_TEST_PG_URL").ok()).await;
+}
+
+#[tokio::test]
+async fn mysql_dump_restore_roundtrip() {
+    let Some(my) = connect_env("ROWLENS_TEST_MYSQL_URL").await else {
+        return;
+    };
+    let db = exec(&*my, "SELECT DATABASE()").await;
+    let Value::Text(db) = db[0][0].clone() else {
+        panic!("no current database");
+    };
+    dump_restore_roundtrip(my, &db, std::env::var("ROWLENS_TEST_MYSQL_URL").ok()).await;
+}
+
+/// "Continue on error" inside a transaction keeps the good statements on
+/// PostgreSQL, where one failure would otherwise abort the transaction.
+#[tokio::test]
+async fn postgres_restore_continue_on_error_in_transaction() {
+    let Some(pg) = connect_env("ROWLENS_TEST_PG_URL").await else {
+        return;
+    };
+    exec(&*pg, "DROP TABLE IF EXISTS rl_restore_cont").await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("x.sql");
+    std::fs::write(
+        &file,
+        "CREATE TABLE rl_restore_cont (id INT PRIMARY KEY);\n\
+         INSERT INTO rl_restore_cont VALUES (1);\n\
+         INSERT INTO no_such_table VALUES (1);\n\
+         INSERT INTO rl_restore_cont VALUES (2);\n",
+    )
+    .unwrap();
+    let stats = rowlens_transfer::restore_sql_file(
+        pg.clone(),
+        &file,
+        &rowlens_transfer::RestoreOptions {
+            transactional: true,
+            stop_on_error: false,
+        },
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(stats.statements_executed, 3);
+    assert_eq!(stats.failed_statements.len(), 1);
+    assert_eq!(exec(&*pg, "SELECT id FROM rl_restore_cont").await.len(), 2);
+    exec(&*pg, "DROP TABLE rl_restore_cont").await;
+}
+
+/// A cancelled dump reports `Cancelled` and leaves no per-table file behind.
+#[tokio::test]
+async fn cancelled_dump_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let conn = sqlite(&dir.path().join("c.sqlite")).await;
+    exec(&*conn, "CREATE TABLE big (id INTEGER PRIMARY KEY)").await;
+    exec(
+        &*conn,
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000) \
+         INSERT INTO big SELECT i FROM n",
+    )
+    .await;
+    let out = dir.path().join("parts");
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let shared = conn.clone();
+    let opener: rowlens_transfer::ConnectionOpener = Arc::new(move || {
+        let c = shared.clone();
+        Box::pin(async move { Ok(c) })
+    });
+    let result = rowlens_transfer::dump_schema_parallel(
+        opener,
+        None,
+        vec!["big".into()],
+        &out,
+        rowlens_transfer::DumpOptions {
+            format: rowlens_transfer::DumpFormat::SqlInsert,
+            gzip: false,
+            batch_size: 100,
+            jobs: 1,
+        },
+        None,
+        Some(cancel),
+    )
+    .await;
+    assert!(
+        matches!(result, Err(rowlens_core::Error::Cancelled)),
+        "{result:?}"
+    );
+    assert!(!out.join("big.sql").exists());
+}

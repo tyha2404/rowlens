@@ -31,6 +31,60 @@ impl ProcessInfo {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum BackupFormat {
+    /// PostgreSQL custom archive (`--format=custom`), MySQL SQL file, or SQLite `.backup`.
+    #[default]
+    Custom,
+    /// PostgreSQL directory format (`--format=directory`, required for `--jobs`),
+    /// or `mydumper` directory output for MySQL when `prefer_mydumper` is set.
+    Directory,
+    /// Plain SQL script (`--format=plain` on PostgreSQL, `.sql` on MySQL).
+    PlainSql,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DumpContent {
+    #[default]
+    StructureAndData,
+    StructureOnly,
+    DataOnly,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BackupOptions {
+    pub format: BackupFormat,
+    /// What to include in the dump (structure+data, structure only, or data only).
+    pub content: DumpContent,
+    /// Parallel worker count (`pg_dump --jobs=N` in `Directory` format,
+    /// `mydumper --threads=N`). `0` or `1` runs single-threaded.
+    pub jobs: u16,
+    /// Enable compression (`pg_dump --compress=zstd`, `mysqldump --compress`,
+    /// `mydumper --compress`).
+    pub compress: bool,
+    /// If non-empty, dump only these tables (`schema.table` or `table`).
+    pub include_tables: Vec<String>,
+    /// Tables to exclude (`schema.table` or `table`).
+    pub exclude_tables: Vec<String>,
+    /// Use `mydumper` instead of `mysqldump` when dumping MySQL in `Directory` mode.
+    pub prefer_mydumper: bool,
+}
+
+impl BackupOptions {
+    /// Preset for large databases: directory format, parallel jobs and compression.
+    pub fn fast_parallel(jobs: u16) -> Self {
+        Self {
+            format: BackupFormat::Directory,
+            content: DumpContent::StructureAndData,
+            jobs: jobs.max(1),
+            compress: true,
+            include_tables: Vec::new(),
+            exclude_tables: Vec::new(),
+            prefer_mydumper: true,
+        }
+    }
+}
+
 /// An external program invocation: run it with
 /// `Command::new(program).args(&args).envs(env.iter().cloned())`, never
 /// through a shell.
@@ -233,22 +287,35 @@ pub fn kill_connection_sql(kind: DriverKind, process_id: u64) -> Option<String> 
 }
 
 /// Build the command that backs up the database of `config` into
-/// `output_path`:
+/// `output_path` with default options.
 ///
-/// * PostgreSQL: `pg_dump --format=custom --file=OUT --host=H --port=P
+/// See [`build_backup_command_with_options`] for parallel directory dumps,
+/// compression and table exclusions.
+pub fn build_backup_command(config: &ConnectionConfig, output_path: &str) -> Result<BackupCommand> {
+    build_backup_command_with_options(config, output_path, &BackupOptions::default())
+}
+
+/// Build the command that backs up the database of `config` into
+/// `output_path` using `options`.
+///
+/// * PostgreSQL: `pg_dump --format=custom|directory|plain [--jobs=N]
+///   [--compress=zstd] [--exclude-table=T] --file=OUT --host=H --port=P
 ///   --username=U --no-password --dbname=dbname='DB'` with `PGPASSWORD` (and
-///   `PGSSLMODE`) in the environment. The database name is passed as a quoted
-///   conninfo value, so a name such as `host=evil` is just a name.
-/// * MySQL: `mysqldump --single-transaction --no-tablespaces --result-file=OUT --host=H
-///   --port=P --user=U --protocol=TCP -- DB` with `MYSQL_PWD` in the
-///   environment; `--` ends option parsing so a name like `--foo` is a name.
-/// * SQLite: `sqlite3 DB_PATH '.backup "OUT"'` with the output path
-///   double-quoted and backslash-escaped for the sqlite3 shell; a database
-///   path starting with `-` gets a `./` prefix so it is not read as an option.
+///   `PGSSLMODE`) in the environment.
+/// * MySQL:
+///   - `mysqldump --single-transaction --quick --hex-blob --no-tablespaces
+///     [--compress] [--ignore-table=db.T] --result-file=OUT ...` with `MYSQL_PWD`;
+///   - or `mydumper` when `options.format == BackupFormat::Directory &&
+///     options.prefer_mydumper` (supports `--threads=N` and `--compress`).
+/// * SQLite: `sqlite3 DB_PATH '.backup "OUT"'`.
 ///
 /// Through an SSH tunnel (`socket_override`), host and port point at the
 /// local end of the tunnel.
-pub fn build_backup_command(config: &ConnectionConfig, output_path: &str) -> Result<BackupCommand> {
+pub fn build_backup_command_with_options(
+    config: &ConnectionConfig,
+    output_path: &str,
+    options: &BackupOptions,
+) -> Result<BackupCommand> {
     let database = config
         .database
         .as_deref()
@@ -259,6 +326,12 @@ pub fn build_backup_command(config: &ConnectionConfig, output_path: &str) -> Res
     }
     reject_control_chars("database name", database)?;
     reject_control_chars("output path", output_path)?;
+    for table in &options.include_tables {
+        reject_control_chars("include table", table)?;
+    }
+    for table in &options.exclude_tables {
+        reject_control_chars("exclude table", table)?;
+    }
 
     let (host, port) = match config.socket_override {
         Some(addr) => (Some(addr.ip().to_string()), Some(addr.port())),
@@ -272,10 +345,33 @@ pub fn build_backup_command(config: &ConnectionConfig, output_path: &str) -> Res
 
     match config.kind {
         DriverKind::Postgres => {
-            let mut args = vec![
-                "--format=custom".to_string(),
-                format!("--file={output_path}"),
-            ];
+            let fmt_flag = match options.format {
+                BackupFormat::Custom => "--format=custom",
+                BackupFormat::Directory => "--format=directory",
+                BackupFormat::PlainSql => "--format=plain",
+            };
+            let mut args = vec![fmt_flag.to_string(), format!("--file={output_path}")];
+            match options.content {
+                DumpContent::StructureAndData => {}
+                DumpContent::StructureOnly => args.push("--schema-only".to_string()),
+                DumpContent::DataOnly => args.push("--data-only".to_string()),
+            }
+            if options.format == BackupFormat::Directory && options.jobs > 1 {
+                args.push(format!("--jobs={}", options.jobs));
+            }
+            if options.compress {
+                args.push("--compress=zstd".to_string());
+            }
+            for table in &options.include_tables {
+                if !table.is_empty() {
+                    args.push(format!("--table={table}"));
+                }
+            }
+            for table in &options.exclude_tables {
+                if !table.is_empty() {
+                    args.push(format!("--exclude-table={table}"));
+                }
+            }
             if let Some(host) = host {
                 args.push(format!("--host={host}"));
             }
@@ -303,12 +399,85 @@ pub fn build_backup_command(config: &ConnectionConfig, output_path: &str) -> Res
             })
         }
         DriverKind::MySql => {
+            let env = password
+                .map(|p| vec![("MYSQL_PWD".to_string(), p)])
+                .unwrap_or_default();
+            if options.format == BackupFormat::Directory && options.prefer_mydumper {
+                let mut args = vec![
+                    format!("--database={database}"),
+                    format!("--outputdir={output_path}"),
+                ];
+                match options.content {
+                    DumpContent::StructureAndData => {}
+                    DumpContent::StructureOnly => args.push("--no-data".to_string()),
+                    DumpContent::DataOnly => args.push("--no-schemas".to_string()),
+                }
+                if options.jobs > 1 {
+                    args.push(format!("--threads={}", options.jobs));
+                }
+                if options.compress {
+                    args.push("--compress".to_string());
+                }
+                if !options.include_tables.is_empty() {
+                    let list: Vec<String> = options
+                        .include_tables
+                        .iter()
+                        .filter(|t| !t.is_empty())
+                        .map(|t| {
+                            if t.contains('.') {
+                                t.clone()
+                            } else {
+                                format!("{database}.{t}")
+                            }
+                        })
+                        .collect();
+                    if !list.is_empty() {
+                        args.push(format!("--tables-list={}", list.join(",")));
+                    }
+                }
+                if let Some(host) = host {
+                    args.push(format!("--host={host}"));
+                }
+                if let Some(port) = port {
+                    args.push(format!("--port={port}"));
+                }
+                if let Some(user) = user {
+                    args.push(format!("--user={user}"));
+                }
+                return Ok(BackupCommand {
+                    program: "mydumper",
+                    args,
+                    env,
+                });
+            }
+
             let mut args = vec![
                 "--single-transaction".to_string(),
+                // Stream rows instead of buffering the entire table in memory.
+                "--quick".to_string(),
+                "--hex-blob".to_string(),
                 // Tablespace info needs the PROCESS privilege most users lack.
                 "--no-tablespaces".to_string(),
                 format!("--result-file={output_path}"),
             ];
+            match options.content {
+                DumpContent::StructureAndData => {}
+                DumpContent::StructureOnly => args.push("--no-data".to_string()),
+                DumpContent::DataOnly => args.push("--no-create-info".to_string()),
+            }
+            if options.compress {
+                args.push("--compress".to_string());
+            }
+            for table in &options.exclude_tables {
+                if !table.is_empty() {
+                    let qualified = if table.contains('.') {
+                        table.clone()
+                    } else {
+                        format!("{database}.{table}")
+                    };
+                    args.push(format!("--ignore-table={qualified}"));
+                }
+            }
             if let Some(host) = host {
                 args.push(format!("--host={host}"));
             }
@@ -321,9 +490,12 @@ pub fn build_backup_command(config: &ConnectionConfig, output_path: &str) -> Res
             args.push("--protocol=TCP".to_string());
             args.push("--".to_string());
             args.push(database.to_string());
-            let env = password
-                .map(|p| vec![("MYSQL_PWD".to_string(), p)])
-                .unwrap_or_default();
+            for table in &options.include_tables {
+                if !table.is_empty() {
+                    let bare = table.rsplit('.').next().unwrap_or(table);
+                    args.push(bare.to_string());
+                }
+            }
             Ok(BackupCommand {
                 program: "mysqldump",
                 args,
@@ -516,6 +688,8 @@ mod tests {
             cmd.args,
             [
                 "--single-transaction",
+                "--quick",
+                "--hex-blob",
                 "--no-tablespaces",
                 "--result-file=/tmp/o",
                 "--host=127.0.0.1",
@@ -549,5 +723,73 @@ mod tests {
         let cmd = build_backup_command(&c, "/tmp/o").unwrap();
         assert!(cmd.args.contains(&"--host=127.0.0.1".to_string()));
         assert!(cmd.args.contains(&"--port=40001".to_string()));
+    }
+
+    #[test]
+    fn fast_parallel_options_configure_directory_jobs_and_compression() {
+        let opts = BackupOptions {
+            exclude_tables: vec!["audit_log".into()],
+            ..BackupOptions::fast_parallel(4)
+        };
+        let pg = build_backup_command_with_options(
+            &config("postgres://u@localhost/app"),
+            "/tmp/pg_dir",
+            &opts,
+        )
+        .unwrap();
+        assert_eq!(pg.program, "pg_dump");
+        assert!(pg.args.contains(&"--format=directory".to_string()));
+        assert!(pg.args.contains(&"--jobs=4".to_string()));
+        assert!(pg.args.contains(&"--compress=zstd".to_string()));
+        assert!(pg.args.contains(&"--exclude-table=audit_log".to_string()));
+
+        let my = build_backup_command_with_options(
+            &config("mysql://u@localhost/app"),
+            "/tmp/my_dir",
+            &opts,
+        )
+        .unwrap();
+        assert_eq!(my.program, "mydumper");
+        assert!(my.args.contains(&"--threads=4".to_string()));
+        assert!(my.args.contains(&"--compress".to_string()));
+        assert!(my.args.contains(&"--outputdir=/tmp/my_dir".to_string()));
+
+        let my_dump = build_backup_command_with_options(
+            &config("mysql://u@localhost/app"),
+            "/tmp/my.sql",
+            &BackupOptions {
+                format: BackupFormat::PlainSql,
+                content: DumpContent::DataOnly,
+                jobs: 4,
+                compress: true,
+                include_tables: vec!["orders".into()],
+                exclude_tables: vec!["audit_log".into()],
+                prefer_mydumper: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(my_dump.program, "mysqldump");
+        assert!(my_dump.args.contains(&"--quick".to_string()));
+        assert!(my_dump.args.contains(&"--no-create-info".to_string()));
+        assert!(my_dump.args.contains(&"--compress".to_string()));
+        assert!(
+            my_dump
+                .args
+                .contains(&"--ignore-table=app.audit_log".to_string())
+        );
+        assert_eq!(my_dump.args.last().map(String::as_str), Some("orders"));
+
+        let bad = BackupOptions {
+            exclude_tables: vec!["bad\ntable".into()],
+            ..Default::default()
+        };
+        assert!(
+            build_backup_command_with_options(
+                &config("postgres://u@localhost/app"),
+                "/tmp/o",
+                &bad
+            )
+            .is_err()
+        );
     }
 }

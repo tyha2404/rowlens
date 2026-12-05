@@ -43,7 +43,7 @@ pub use refactor::{
 };
 pub use rewrite::{
     ColumnFilterSpec, FilterOp, SortDirection, SortSpec, build_count_query, build_table_query,
-    rewrite_query, rewrite_query_keyset, split_json_filter, table_view_query,
+    rewrite_query, rewrite_query_keyset, rewrite_query_stable, split_json_filter, table_view_query,
 };
 pub use selection::partial_selection_warnings;
 pub use split::{Statement, split, statement_at};
