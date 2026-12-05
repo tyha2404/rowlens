@@ -21,7 +21,7 @@ jobs:
   linux:
     runs-on: ubuntu-22.04 # older glibc: the binary runs on more distributions
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install GPUI system libraries and packaging tools
         run: |
           sudo apt-get update
@@ -40,7 +40,7 @@ jobs:
           "$bin" --version
           sudo apt-get install -y ./dist/*.deb
           /usr/bin/rowlens --version
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: linux
           path: |
@@ -50,7 +50,7 @@ jobs:
   macos:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # `secrets` is not allowed in `if:` or job-level `env`; detect it in a step.
       - name: Check for signing secrets
         id: signing
@@ -112,7 +112,7 @@ jobs:
         run: |
           security delete-keychain "$RUNNER_TEMP/app-signing.keychain-db" 2>/dev/null || true
           rm -f "$RUNNER_TEMP/certificate.p12" "$RUNNER_TEMP/AuthKey.p8"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: macos
           path: |
@@ -122,7 +122,7 @@ jobs:
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
       - name: Ensure Inno Setup is installed
         shell: pwsh
@@ -142,7 +142,7 @@ jobs:
           $exe = Get-ChildItem $dir -Recurse -Filter rowlens.exe | Select-Object -First 1
           $p = Start-Process $exe.FullName -ArgumentList "--version" -Wait -PassThru -NoNewWindow
           if ($p.ExitCode -ne 0) { throw "rowlens.exe --version exited with $($p.ExitCode)" }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows
           path: |
@@ -154,8 +154,8 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
