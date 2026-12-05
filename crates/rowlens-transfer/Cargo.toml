@@ -7,7 +7,9 @@ license.workspace = true
 [dependencies]
 rowlens-core = { workspace = true }
 rowlens-export = { workspace = true }
+rowlens-sql = { workspace = true }
 async-trait.workspace = true
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 futures.workspace = true
 tracing.workspace = true
 calamine = "0.39"
@@ -15,6 +17,8 @@ serde_json = "1"
 serde = "1"
 
 [dev-dependencies]
+rowlens-meta = { workspace = true }
+rowlens-introspect = { workspace = true }
 rowlens-drivers = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
 tempfile = "3"

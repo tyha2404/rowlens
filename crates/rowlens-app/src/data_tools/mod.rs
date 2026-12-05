@@ -156,11 +156,6 @@ impl Workspace {
         });
     }
 
-    /// "Export Data…" from the Tools menu: the active console's statement.
-    pub fn open_export_tool(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_export(String::new(), None, None, window, cx);
-    }
-
     /// Export every row of `sql` (on `database`) to a file.
     pub fn open_export(
         &mut self,

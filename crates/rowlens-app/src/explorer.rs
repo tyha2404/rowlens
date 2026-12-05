@@ -239,7 +239,7 @@ impl Explorer {
             search,
             db_select,
             follow: None,
-            show_all: false,
+            show_all: true,
             picker_dirty: true,
             hit: None,
             _subscriptions: subscriptions,
@@ -253,18 +253,17 @@ impl Explorer {
         self.auto_opened.clear();
         self.watched.clear();
         self.auto_expanded = false;
-        self.show_all = false;
+        self.show_all = true;
         self.picker_dirty = true;
         self.rebuild(cx);
     }
 
     /// Follow the active console's database (`None`: the default).
     pub fn follow_console(&mut self, database: Option<String>, cx: &mut Context<Self>) {
-        if database == self.follow && !self.show_all {
+        if database == self.follow {
             return;
         }
         self.follow = database;
-        self.show_all = false;
         self.picker_dirty = true;
         self.rebuild(cx);
     }
@@ -952,9 +951,104 @@ fn object_menu(
         }));
 
     match (tag, kind) {
+        ("d", _) => {
+            // A database node is `d␟db`.
+            let target_db = (!db.is_empty()).then(|| db.clone());
+            menu.item(
+                PopupMenuItem::new("New Console")
+                    .icon(IconName::Terminal)
+                    .on_click(emit(ObjectAction::Sql {
+                        database: target_db.clone(),
+                        title: db.clone(),
+                        sql: String::new(),
+                    })),
+            )
+            // An empty schema: the table goes to the database's default schema.
+            .item(new_table)
+            .item(
+                PopupMenuItem::new("ER Diagram")
+                    .icon(IconName::Network)
+                    .on_click(emit(ObjectAction::Diagram {
+                        database: target_db.clone(),
+                    })),
+            )
+            .item(
+                PopupMenuItem::new("Query Builder")
+                    .icon(IconName::Code)
+                    .on_click(emit(ObjectAction::QueryBuilder {
+                        database: target_db.clone(),
+                    })),
+            )
+            .separator()
+            .item(
+                PopupMenuItem::new("Dump / Backup…")
+                    .icon(IconName::Download)
+                    .on_click(emit(ObjectAction::Dump {
+                        database: target_db.clone(),
+                        schema: None,
+                        tables: Vec::new(),
+                    })),
+            )
+            .item(
+                PopupMenuItem::new("Restore…")
+                    .icon(IconName::Upload)
+                    .on_click(emit(ObjectAction::Restore {
+                        database: target_db.clone(),
+                    })),
+            )
+            .item(
+                PopupMenuItem::new("Import Data…")
+                    .icon(IconName::Upload)
+                    .on_click(emit(ObjectAction::ImportData {
+                        database: target_db.clone(),
+                    })),
+            )
+            .separator()
+            .item(refresh)
+        }
         ("s", _) => {
             // A schema node is `s␟db␟schema`.
-            menu.item(new_table).separator().item(refresh)
+            menu.item(new_table)
+                .item(
+                    PopupMenuItem::new("ER Diagram")
+                        .icon(IconName::Network)
+                        .on_click(emit(ObjectAction::Diagram {
+                            database: database.clone(),
+                        })),
+                )
+                .item(
+                    PopupMenuItem::new("Query Builder")
+                        .icon(IconName::Code)
+                        .on_click(emit(ObjectAction::QueryBuilder {
+                            database: database.clone(),
+                        })),
+                )
+                .separator()
+                .item(
+                    PopupMenuItem::new("Dump / Backup…")
+                        .icon(IconName::Download)
+                        .on_click(emit(ObjectAction::Dump {
+                            database: database.clone(),
+                            schema: Some(schema.clone()),
+                            tables: Vec::new(),
+                        })),
+                )
+                .item(
+                    PopupMenuItem::new("Restore…")
+                        .icon(IconName::Upload)
+                        .on_click(emit(ObjectAction::Restore {
+                            database: database.clone(),
+                        })),
+                )
+                .item(
+                    PopupMenuItem::new("Import Data…")
+                        .icon(IconName::Upload)
+                        .on_click(emit(ObjectAction::ImportData {
+                            database: database.clone(),
+                        })),
+                )
+                .separator()
+                .item(refresh)
         }
         ("g", _) => {
             if name == ObjectKind::Table.key() {
@@ -1036,6 +1130,25 @@ fn object_menu(
                         .icon(IconName::Download)
                         .on_click(emit(ObjectAction::Export(target.clone()))),
                 );
+                if kind == ObjectKind::Table {
+                    menu = menu
+                        .item(
+                            PopupMenuItem::new("Import Data…")
+                                .icon(IconName::Upload)
+                                .on_click(emit(ObjectAction::ImportData {
+                                    database: database.clone(),
+                                })),
+                        )
+                        .item(
+                            PopupMenuItem::new("Dump Table…")
+                                .icon(IconName::Download)
+                                .on_click(emit(ObjectAction::Dump {
+                                    database: database.clone(),
+                                    schema: Some(schema.clone()),
+                                    tables: vec![name.clone()],
+                                })),
+                        );
+                }
             }
             menu = menu.separator().item(copy(name.clone()));
             if kind == ObjectKind::Table {

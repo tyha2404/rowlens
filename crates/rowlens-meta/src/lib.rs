@@ -5,9 +5,9 @@ mod diff;
 mod types;
 
 pub use ddl::{
-    generate_add_constraint_ddl, generate_dml_templates, generate_drop_constraint_ddl,
-    generate_drop_table_ddl, generate_table_ddl, generate_view_ddl, primary_key_columns, qual_name,
-    quote_ident,
+    dependency_order, generate_add_constraint_ddl, generate_dml_templates,
+    generate_drop_constraint_ddl, generate_drop_table_ddl, generate_dump_ddl, generate_table_ddl,
+    generate_view_ddl, primary_key_columns, qual_name, quote_ident,
 };
 pub use diff::diff_table;
 pub use types::map_type;
@@ -122,6 +122,52 @@ pub struct DmlTemplates {
 mod tests {
     use super::*;
     use rowlens_sql::Dialect;
+
+    #[test]
+    fn dump_ddl_moves_foreign_keys_after_the_data() {
+        let col = |name: &str, auto: bool| Column {
+            name: name.into(),
+            type_name: "integer".into(),
+            nullable: false,
+            default: None,
+            primary_key: name == "id",
+            auto_increment: auto,
+            comment: None,
+        };
+        let child = Table {
+            name: "child".into(),
+            columns: vec![col("id", true), col("parent_id", false)],
+            indexes: vec![],
+            constraints: vec![Constraint {
+                name: "child_parent_fk".into(),
+                kind: ConstraintKind::ForeignKey {
+                    columns: vec!["parent_id".into()],
+                    ref_schema: Some("public".into()),
+                    ref_table: "parent".into(),
+                    ref_columns: vec!["id".into()],
+                },
+            }],
+            comment: None,
+        };
+        let (header, footer) =
+            generate_dump_ddl(Dialect::Postgres, Some("public"), &[&child], true);
+        assert!(!header.contains("FOREIGN KEY"), "{header}");
+        assert!(
+            footer.contains(
+                "ALTER TABLE \"public\".\"child\" ADD CONSTRAINT \"child_parent_fk\" FOREIGN KEY"
+            ),
+            "{footer}"
+        );
+        assert!(
+            footer.contains("pg_get_serial_sequence('\"public\".\"child\"', 'id')"),
+            "{footer}"
+        );
+
+        // SQLite keeps foreign keys inline and needs no sequence reset.
+        let (header, footer) = generate_dump_ddl(Dialect::Sqlite, None, &[&child], true);
+        assert!(header.contains("FOREIGN KEY"), "{header}");
+        assert!(footer.is_empty(), "{footer}");
+    }
 
     #[test]
     fn generates_table_ddl_and_dml_for_dialects() {

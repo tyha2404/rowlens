@@ -85,6 +85,7 @@ impl EventEmitter<ToolEvent> for DdlViewerPanel {}
 
 impl DdlViewerPanel {
     /// A viewer on the default database, starting at its current schema.
+    #[expect(dead_code)]
     pub fn new(ctx: ToolContext, window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self::for_object(ctx, None, window, cx)
     }

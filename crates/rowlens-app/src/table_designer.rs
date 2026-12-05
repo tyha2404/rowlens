@@ -403,6 +403,7 @@ pub fn open_designer(
 static NEW_TABLES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
 
 /// Tools menu: a new table in the current schema.
+#[expect(dead_code)]
 pub fn open_new_table(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let Some(ctx) = ws.tool_context() else {
         window.push_notification(Notification::warning("Connect to a database first."), cx);

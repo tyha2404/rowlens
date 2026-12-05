@@ -446,6 +446,12 @@ impl Connection for Tunneled {
         Ok(watch_tunnel(stream, self._tunnel.clone()))
     }
 
+    async fn copy_out(&self, sql: &str) -> Result<rowlens_core::ByteStream> {
+        self.check_tunnel()?;
+        let stream = self.inner.copy_out(sql).await?;
+        Ok(watch_tunnel(stream, self._tunnel.clone()))
+    }
+
     fn cancel_handle(&self) -> Arc<dyn CancelHandle> {
         self.inner.cancel_handle()
     }
@@ -513,7 +519,10 @@ const TUNNEL_CHECK: Duration = Duration::from_secs(2);
 /// Tokio), so the periodic check runs as a task on the Tokio runtime the
 /// statement was started from and reports through a runtime-agnostic
 /// channel. Without a runtime the stream is passed through unwatched.
-fn watch_tunnel(stream: QueryStream, tunnel: Arc<Tunnel>) -> QueryStream {
+fn watch_tunnel<T: Send + 'static>(
+    stream: futures::stream::BoxStream<'static, Result<T>>,
+    tunnel: Arc<Tunnel>,
+) -> futures::stream::BoxStream<'static, Result<T>> {
     use futures::StreamExt;
     use futures::channel::oneshot;
     use futures::future::{Either, select};

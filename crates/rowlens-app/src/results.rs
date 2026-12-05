@@ -13,13 +13,14 @@ use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputSt
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::popover::Popover;
+use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::table::{
     Column as TableColumn, ColumnSort, DataTable, TableDelegate, TableEvent, TableSelection,
     TableState,
 };
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, StyledExt as _,
-    WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, IndexPath, Selectable as _, Sizable as _,
+    StyledExt as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -29,6 +30,7 @@ use rowlens_export::{Format, Options};
 use rowlens_sql::Dialect;
 
 use crate::column_filter::ColumnFilterEditor;
+use crate::connection_manager::Choice;
 use crate::edit::{Change, ChangeKind, EditTarget, PendingEdits, Resolve, edit_text};
 use crate::grid::{ColumnFilter, FilterOp, ResultData};
 use crate::metadata::{MetaStatus, Metadata};
@@ -543,6 +545,7 @@ struct ResultSet {
     title: SharedString,
     table: Entity<TableState<ResultDelegate>>,
     filter: Entity<InputState>,
+    page_size_select: Entity<SelectState<Vec<Choice<usize>>>>,
     /// Table the rows came from, as the default INSERT target.
     source_table: Option<String>,
     summary: Option<SharedString>,
@@ -561,9 +564,6 @@ struct ResultSet {
     edit: Editability,
     _subscriptions: Vec<Subscription>,
 }
-
-/// Rows per page in server mode.
-const SERVER_PAGE_SIZE: usize = 500;
 
 /// Server-side paging state of a result set. It survives the re-query: the
 /// panel hands it to the set created for the page.
@@ -1005,7 +1005,43 @@ impl ResultsPanel {
             && rowlens_sql::extract_params(&base_sql, self.dialect).is_empty();
         let filter =
             cx.new(|cx| InputState::new(window, cx).placeholder("Filter rows…  (or column: text)"));
+        let page_choices = vec![
+            Choice::new(100usize, "100 / page"),
+            Choice::new(500usize, "500 / page"),
+            Choice::new(1000usize, "1,000 / page"),
+            Choice::new(5000usize, "5,000 / page"),
+            Choice::new(0usize, "All rows"),
+        ];
+        let initial_page_ix = match server.as_ref().map(|s| s.page_size) {
+            Some(100) => 0,
+            Some(500) => 1,
+            Some(1000) => 2,
+            Some(5000) => 3,
+            Some(n) => {
+                // Custom size from settings: fallback to closest or 500.
+                let _ = n;
+                1
+            }
+            None => 4,
+        };
+        let page_size_select = cx.new(|cx| {
+            SelectState::new(
+                page_choices,
+                Some(IndexPath::new(initial_page_ix)),
+                window,
+                cx,
+            )
+        });
         let subscriptions = vec![
+            cx.subscribe_in(
+                &page_size_select,
+                window,
+                move |this, _, event: &SelectEvent<Vec<Choice<usize>>>, _, cx| {
+                    if let SelectEvent::Confirm(Some(size)) = event {
+                        this.set_page_size(set_ix, *size, cx);
+                    }
+                },
+            ),
             // Filter counts and chips live in the panel.
             cx.observe(&table, |_, _, cx| cx.notify()),
             cx.subscribe_in(
@@ -1072,6 +1108,7 @@ impl ResultsPanel {
             title: format!("Result {}", set_ix + 1).into(),
             table,
             filter,
+            page_size_select,
             source_table: rowlens_sql::source_table(&base_sql, self.dialect),
             summary: None,
             sql: self.current_sql.clone(),
@@ -2716,23 +2753,6 @@ impl ResultsPanel {
                     .text_color(cx.theme().muted_foreground)
                     .child(count),
             )
-            .when(set.is_query, |el| {
-                el.child(
-                    Button::new(("server-mode", set_ix))
-                        .small()
-                        .ghost()
-                        .label("Server paging")
-                        .selected(set.server.is_some())
-                        .tooltip(if set.server.is_some() {
-                            "Pages, filters and sorts run on the server — click to load every row"
-                        } else {
-                            "Fetch one page at a time; filters and sorts run on the server"
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.toggle_server_mode(set_ix, cx);
-                        })),
-                )
-            })
             .when_some(set.server.as_ref(), |el, state| {
                 let page = state.page;
                 let pages = state.pages();
@@ -2763,21 +2783,6 @@ impl ResultsPanel {
                         .whitespace_nowrap()
                         .child(label),
                 )
-                .when(state.total_rows.is_none(), |el| {
-                    el.child(
-                        Button::new(("count-rows", set_ix))
-                            .small()
-                            .ghost()
-                            .label("Count")
-                            .tooltip(
-                                "Count every matching row (COUNT(*)). On a large table this \
-                                 scans it all",
-                            )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.count_rows(set_ix, cx);
-                            })),
-                    )
-                })
                 .child(
                     Button::new(("next-page", set_ix))
                         .small()
@@ -2787,6 +2792,13 @@ impl ResultsPanel {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.set_page(set_ix, page + 1, cx);
                         })),
+                )
+            })
+            .when(set.is_query, |el| {
+                el.child(
+                    div()
+                        .w(px(125.))
+                        .child(Select::new(&set.page_size_select).small()),
                 )
             })
             .when(set.plan.is_some(), |el| {
@@ -2878,22 +2890,113 @@ impl ResultsPanel {
             )
     }
 
-    /// Switch a result between loading every row (client) and paging,
-    /// filtering and sorting on the server.
-    fn toggle_server_mode(&mut self, set_ix: usize, cx: &mut Context<Self>) {
+    /// Return the effective SQL behind the active result set (including server
+    /// filters, sorting and pagination, plus any client search note).
+    pub fn active_effective_sql(&self, cx: &App) -> Option<String> {
+        let set_ix = self
+            .active
+            .checked_sub(1)
+            .filter(|&i| i < self.sets.len())
+            .or(self.current_set)
+            .or_else(|| (!self.sets.is_empty()).then_some(0))?;
+        let set = self.sets.get(set_ix)?;
+        let raw = set.sql.trim();
+        if raw.is_empty() {
+            return None;
+        }
+        let mut sql = clean_display_sql(raw, self.dialect);
+        if !sql.ends_with(';') {
+            sql.push(';');
+        }
+        let search = set.filter.read(cx).value().trim().to_string();
+        if !search.is_empty() {
+            sql.push_str(&format!("\n-- Grid search filter: {search}"));
+        }
+        Some(sql)
+    }
+
+    /// Open a query directly in server-paging mode (always paginated with real row count).
+    ///
+    /// `table` (schema, name) names the table behind `base_sql`, when there is
+    /// one: its primary key (from the cached metadata) orders the pages so
+    /// `LIMIT`/`OFFSET` never repeats or skips rows.
+    pub fn start_server_paging(
+        &mut self,
+        base_sql: String,
+        page_size: usize,
+        count: bool,
+        table: Option<(&str, &str)>,
+        cx: &mut Context<Self>,
+    ) {
+        // A query that orders its own rows keeps that order (keyset paging
+        // would replace it with the key order).
+        let own_order = base_sql.to_ascii_uppercase().contains("ORDER BY");
+        let key_columns = table.filter(|_| !own_order).and_then(|(schema, name)| {
+            let catalog = self.metadata.read(cx).catalog();
+            let keys: Vec<String> = catalog
+                .schema(schema)?
+                .tables
+                .as_ref()?
+                .iter()
+                .find(|t| t.name == name)?
+                .columns
+                .iter()
+                .filter(|c| c.primary_key)
+                .map(|c| c.name.clone())
+                .collect();
+            (!keys.is_empty()).then_some(keys)
+        });
+        let state = ServerPaging {
+            base_sql: base_sql.clone(),
+            page: 0,
+            page_size: page_size.max(1),
+            total_rows: None,
+            sort: None,
+            filters: BTreeMap::new(),
+            key_columns,
+            cursors: Vec::new(),
+        };
+        let sql = rowlens_sql::rewrite_query_stable(
+            self.dialect,
+            &base_sql,
+            &[],
+            None,
+            state.key_columns.as_deref().unwrap_or_default(),
+            Some(state.page_size),
+            Some(0),
+        );
+        let count_sql = count.then(|| rowlens_sql::build_count_query(self.dialect, &base_sql, &[]));
+        self.count_sql = count_sql.clone();
+        self.next_server = Some(state);
+        cx.emit(ResultsEvent::ReloadServer { sql, count_sql });
+        cx.notify();
+    }
+
+    fn set_page_size(&mut self, set_ix: usize, size: usize, cx: &mut Context<Self>) {
         let Some(set) = self.sets.get(set_ix) else {
             return;
         };
         if self.counting || self.next_server.is_some() {
-            return; // a re-query is already on its way
+            return;
         }
-        match &set.server {
-            Some(state) => {
+        if size == 0 {
+            if let Some(state) = &set.server {
                 let sql = state.base_sql.clone();
                 cx.emit(ResultsEvent::ReloadServer {
                     sql,
                     count_sql: None,
                 });
+            }
+            return;
+        }
+        match &set.server {
+            Some(existing) => {
+                let mut state = existing.clone();
+                state.page_size = size;
+                state.page = 0;
+                state.cursors.clear();
+                let need_count = state.total_rows.is_none();
+                self.request_page(set_ix, state, need_count, cx);
             }
             None => {
                 let data = &set.table.read(cx).delegate().data;
@@ -2908,25 +3011,16 @@ impl ResultsPanel {
                 let state = ServerPaging {
                     base_sql: set.sql.clone(),
                     page: 0,
-                    page_size: SERVER_PAGE_SIZE,
+                    page_size: size,
                     total_rows: None,
                     sort: data.sort(),
                     filters: data.column_filters().clone(),
                     key_columns,
                     cursors: Vec::new(),
                 };
-                let count = crate::settings::settings(cx).query.auto_count_rows;
-                self.request_page(set_ix, state, count, cx);
+                self.request_page(set_ix, state, true, cx);
             }
         }
-    }
-
-    /// Reload the current page together with the row count.
-    fn count_rows(&mut self, set_ix: usize, cx: &mut Context<Self>) {
-        let Some(state) = self.sets.get(set_ix).and_then(|s| s.server.clone()) else {
-            return;
-        };
-        self.request_page(set_ix, state, true, cx);
     }
 
     fn set_page(&mut self, set_ix: usize, page: usize, cx: &mut Context<Self>) {
@@ -2958,7 +3052,8 @@ impl ResultsPanel {
             }
         }
         state.page = page;
-        self.request_page(set_ix, state, false, cx);
+        let need_count = state.total_rows.is_none();
+        self.request_page(set_ix, state, need_count, cx);
     }
 
     /// The sort or the column filters of a grid changed: a server-mode
@@ -2978,8 +3073,7 @@ impl ResultsPanel {
         state.page = 0;
         state.total_rows = None;
         state.cursors.clear();
-        let count = crate::settings::settings(cx).query.auto_count_rows;
-        self.request_page(set_ix, state, count, cx);
+        self.request_page(set_ix, state, true, cx);
     }
 
     /// Ask the console to run one page of `state`, and the row count when
@@ -3023,11 +3117,12 @@ impl ResultsPanel {
                 after,
                 state.page_size,
             ),
-            _ => rowlens_sql::rewrite_query(
+            _ => rowlens_sql::rewrite_query_stable(
                 self.dialect,
                 &state.base_sql,
                 &filters,
                 sort.as_ref(),
+                state.key_columns.as_deref().unwrap_or_default(),
                 Some(state.page_size),
                 Some(state.page * state.page_size),
             ),
@@ -3614,8 +3709,73 @@ impl Render for ResultsPanel {
     }
 }
 
+/// Unwrap trivial `SELECT * FROM (SELECT * FROM t) _rowlens_q ...` wrappers
+/// and format the SQL cleanly for display in the editor.
+pub fn clean_display_sql(sql: &str, dialect: Dialect) -> String {
+    let trimmed = sql.trim();
+    let unwrapped = if let Some(after_open) = trimmed.strip_prefix("SELECT * FROM (")
+        && let Some((inner, rest)) = after_open.split_once(") _rowlens_q")
+    {
+        let inner = inner.trim();
+        let upper = inner.to_ascii_uppercase();
+        let rest_upper = rest.trim_start().to_ascii_uppercase();
+        let is_simple = upper.starts_with("SELECT * FROM ")
+            && !upper.contains(" GROUP BY ")
+            && !upper.contains(" HAVING ")
+            && !upper.contains(" LIMIT ")
+            && !upper.contains(" JOIN ")
+            && !upper.contains(" UNION ");
+        let inner_where = upper.contains(" WHERE ");
+        let inner_order = upper.contains(" ORDER BY ");
+        let rest_where = rest_upper.starts_with("WHERE ");
+        let rest_order = rest_upper.contains("ORDER BY ");
+        // The outer clauses can be appended as-is when they don't repeat a
+        // clause the inner query already has.
+        let mergeable = is_simple
+            && !(inner_where && rest_where)
+            && !(inner_order && (rest_where || rest_order));
+        if mergeable {
+            format!("{inner}{rest}")
+        } else {
+            trimmed.to_string()
+        }
+    } else {
+        trimmed.to_string()
+    };
+    rowlens_sql::format_sql(&unwrapped, dialect, &rowlens_sql::FormatOptions::default())
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn clean_display_sql_unwraps_and_formats_plain_table_queries() {
+        let raw = "SELECT * FROM (\nSELECT * FROM \"public\".\"articles\"\n) _rowlens_q WHERE \"source_id\" IN ('2') LIMIT 500";
+        let out = super::clean_display_sql(raw, rowlens_sql::Dialect::Postgres);
+        assert!(!out.contains("_rowlens_q"));
+        assert!(out.contains("SELECT *"));
+        assert!(out.contains("FROM \"public\".\"articles\""));
+        assert!(out.contains("WHERE \"source_id\" IN ('2')"));
+        assert!(out.contains("LIMIT 500"));
+    }
+
+    #[test]
+    fn clean_display_sql_unwraps_where_bar_filters() {
+        let raw = "SELECT * FROM (SELECT * FROM \"public\".\"orders\" WHERE customer_id = 5) _rowlens_q LIMIT 500";
+        let out = super::clean_display_sql(raw, rowlens_sql::Dialect::Postgres);
+        assert!(!out.contains("_rowlens_q"), "{out}");
+        assert!(out.contains("WHERE customer_id = 5"), "{out}");
+        assert!(out.contains("LIMIT 500"), "{out}");
+
+        let raw = "SELECT * FROM (SELECT * FROM t WHERE a = 1 ORDER BY id DESC) _rowlens_q LIMIT 100 OFFSET 200";
+        let out = super::clean_display_sql(raw, rowlens_sql::Dialect::Postgres);
+        assert!(!out.contains("_rowlens_q"), "{out}");
+
+        // Both levels filter: keep the wrapper rather than produce two WHEREs.
+        let raw =
+            "SELECT * FROM (SELECT * FROM t WHERE a = 1) _rowlens_q WHERE \"b\" = 2 LIMIT 500";
+        let out = super::clean_display_sql(raw, rowlens_sql::Dialect::Postgres);
+        assert!(out.contains("_rowlens_q"), "{out}");
+    }
     use rowlens_core::Value;
 
     use super::{hex_dump, preview, raw_text, viewer_text, with_location};

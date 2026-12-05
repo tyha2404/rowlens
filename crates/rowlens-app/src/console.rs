@@ -119,6 +119,8 @@ pub struct ConsoleTab {
     databases: Entity<Databases>,
     /// Database this console works in; `None` = the connection's default.
     database: Option<String>,
+    /// Lock the database selector when opened for a specific DB (e.g. right-click New Console).
+    db_pinned: bool,
     db_select: Entity<SelectState<Vec<Choice<String>>>>,
     completion: Rc<RefCell<CompletionTarget>>,
     session: Option<Arc<dyn Connection>>,
@@ -249,6 +251,12 @@ impl ConsoleTab {
                     }
                     ResultsEvent::ReloadServer { sql, count_sql } => {
                         let dialect = this.dialect();
+                        if this.table_view.as_ref().is_some_and(|v| v.show_sql) {
+                            let formatted = crate::results::clean_display_sql(sql, dialect);
+                            let text = format!("{};\n", formatted.trim_end_matches(';'));
+                            this.editor
+                                .update(cx, |e, cx| e.set_value(text, window, cx));
+                        }
                         let plan = std::iter::once(sql.clone())
                             .chain(count_sql.clone())
                             .map(|sql| Planned {
@@ -288,6 +296,7 @@ impl ConsoleTab {
             history,
             databases,
             database,
+            db_pinned: false,
             db_select,
             completion,
             session: None,
@@ -315,6 +324,12 @@ impl ConsoleTab {
         // notification: fill the picker now.
         this.sync_database_picker(window, cx);
         this
+    }
+
+    /// Pin this console to its current database (disables switching DB).
+    pub fn pin_database(&mut self, cx: &mut Context<Self>) {
+        self.db_pinned = true;
+        cx.notify();
     }
 
     /// Show this tab as the data view of `schema.table`, filtered by
@@ -386,7 +401,8 @@ impl ConsoleTab {
         })
     }
 
-    /// The query behind the data view.
+    /// The query behind the data view (unbounded so server-side paging
+    /// counts and pages through every row in the table).
     fn table_sql(&self, cx: &App) -> Option<String> {
         let v = self.table_view.as_ref()?;
         Some(rowlens_sql::table_view_query(
@@ -395,11 +411,30 @@ impl ConsoleTab {
             &v.table,
             v.condition.read(cx).value().as_ref(),
             v.order.read(cx).value().as_ref(),
-            Some(settings(cx).query.open_table_limit as usize),
+            None,
         ))
     }
 
-    /// Reload the data view with its current condition and order.
+    /// Effective SQL currently shown in the grid (including column filters,
+    /// sorting, pagination, and any quick search note).
+    fn effective_table_sql(&self, cx: &App) -> Option<String> {
+        self.results
+            .read(cx)
+            .active_effective_sql(cx)
+            .or_else(|| self.table_sql(cx))
+    }
+
+    fn sync_table_sql_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(sql) = self.effective_table_sql(cx) {
+            let text = format!("{sql}\n");
+            self.editor
+                .update(cx, |e, cx| e.set_value(text, window, cx));
+        }
+    }
+
+    /// Reload the data view with its current condition and order in
+    /// server-paging mode so pagination is always visible and reflects the
+    /// real row count.
     pub fn refresh_table(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(sql) = self.table_sql(cx) else {
             return;
@@ -409,7 +444,15 @@ impl ConsoleTab {
             .update(cx, |e, cx| e.set_value(text, window, cx));
         self.stamp_connection(cx);
         self.awaiting_reload = false;
-        self.run_sql(sql, window, cx);
+        let page_size = (settings(cx).query.open_table_limit as usize).max(100);
+        let table = self
+            .table_view
+            .as_ref()
+            .map(|v| (v.schema.clone(), v.table.clone()));
+        self.results.update(cx, |r, cx| {
+            let table = table.as_ref().map(|(s, t)| (s.as_str(), t.as_str()));
+            r.start_server_paging(sql, page_size, true, table, cx)
+        });
     }
 
     /// Whether a restored data view may reload by itself on the connection
@@ -1751,7 +1794,7 @@ impl ConsoleTab {
                         .child(Input::new(&v.order).small().cleanable(true)),
                 )
             })
-            .when(view.is_none() && switchable, |this| {
+            .when(view.is_none() && switchable && !self.db_pinned, |this| {
                 this.child(
                     div().w(px(180.)).mr_1().child(
                         Select::new(&self.db_select)
@@ -1761,6 +1804,20 @@ impl ConsoleTab {
                             .disabled(locked),
                     ),
                 )
+            })
+            .when(view.is_none() && self.db_pinned, |this| {
+                this.when_some(self.database.clone(), |this, db| {
+                    this.child(
+                        h_flex()
+                            .gap_1()
+                            .items_center()
+                            .mr_2()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(gpui_kit::component::Icon::new(IconName::Database).small())
+                            .child(db),
+                    )
+                })
             })
             .when(view.is_none(), |this| {
                 this.child(
@@ -1877,9 +1934,15 @@ impl ConsoleTab {
                             .label("SQL")
                             .selected(show_sql)
                             .tooltip("Show the query behind this view")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(v) = this.table_view.as_mut() {
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                let now_shown = if let Some(v) = this.table_view.as_mut() {
                                     v.show_sql = !v.show_sql;
+                                    v.show_sql
+                                } else {
+                                    false
+                                };
+                                if now_shown {
+                                    this.sync_table_sql_editor(window, cx);
                                 }
                                 cx.notify();
                             })),
@@ -1892,7 +1955,7 @@ impl ConsoleTab {
                             .label("To console")
                             .tooltip("Write your own query from this view in a new console")
                             .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(sql) = this.table_sql(cx) {
+                                if let Some(sql) = this.effective_table_sql(cx) {
                                     cx.emit(ConsoleEvent::OpenInConsole {
                                         sql,
                                         database: this.database.clone(),

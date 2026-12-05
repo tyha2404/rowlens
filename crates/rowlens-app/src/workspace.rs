@@ -30,10 +30,11 @@ use crate::connection_manager::{Choice, ConnectionManager, ManagerEvent};
 use crate::connections::{self, Connections, Source, environment_color};
 use crate::console::{ConsoleEvent, ConsoleTab};
 use crate::databases::Databases;
-use crate::ddl_viewer::DdlViewerPanel;
 use crate::diagram_view::DiagramPanel;
+use crate::dump_view::{DumpPanel, DumpRequest};
 use crate::explorer::{Explorer, ExplorerEvent};
 use crate::history::{HistoryEvent, HistoryPanel, QueryHistory};
+use crate::restore_view::{RestorePanel, RestoreRequest};
 use crate::server_monitor::ServerMonitorPanel;
 use crate::settings::{self, SettingsEvent, SettingsPanel, settings};
 use crate::tools::{ToolContext, ToolEvent, ToolTab};
@@ -701,7 +702,12 @@ impl Workspace {
     /// Work in `database`: a plain console switches to it; a console opened
     /// for a table keeps its database (its SQL names that table), so another
     /// console of `database` is shown, or a new one is opened.
-    fn focus_database(&mut self, database: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn focus_database(
+        &mut self,
+        database: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let database = Some(database);
         let console = self.active_console().clone();
         if console.read(cx).table.is_none() {
@@ -749,23 +755,17 @@ impl Workspace {
         self.sql_to_console(None, sql, run, window, cx);
     }
 
-    /// DDL & DML viewer backed by the metadata catalog.
-    pub fn open_ddl_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ctx) = self.require_tool_context(window, cx) else {
-            return;
-        };
-        self.open_tool("ddl-viewer", "DDL Viewer", window, cx, move |window, cx| {
-            cx.new(|cx| DdlViewerPanel::new(ctx, window, cx))
-        });
-    }
-
-    /// ER Diagram reverse-engineered from the active schema.
-    pub fn open_diagram(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// ER Diagram reverse-engineered from `database` (or the default one).
+    pub fn open_diagram_for(
+        &mut self,
+        database: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(ctx) = self.require_tool_context(window, cx) else {
             return;
         };
         // One diagram tab per database (each keeps its own layout).
-        let database = self.explorer.read(cx).focus(cx);
         let default = self.databases.read(cx).default_name().map(str::to_owned);
         let database = database.filter(|d| Some(d) != default.as_ref());
         let (key, title) = match &database {
@@ -789,6 +789,31 @@ impl Workspace {
             cx,
             move |window, cx| cx.new(|cx| ServerMonitorPanel::new(ctx, window, cx)),
         );
+    }
+
+    pub fn open_dump(&mut self, req: DumpRequest, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ctx) = self.require_tool_context(window, cx) else {
+            return;
+        };
+        let key = format!("dump:{}", req.database.as_deref().unwrap_or("default"));
+        self.open_tool(key, "Dump / Backup", window, cx, move |window, cx| {
+            cx.new(|cx| DumpPanel::new(ctx, req, window, cx))
+        });
+    }
+
+    pub fn open_restore(
+        &mut self,
+        req: RestoreRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ctx) = self.require_tool_context(window, cx) else {
+            return;
+        };
+        let key = format!("restore:{}", req.database.as_deref().unwrap_or("default"));
+        self.open_tool(key, "Restore", window, cx, move |window, cx| {
+            cx.new(|cx| RestorePanel::new(ctx, req, window, cx))
+        });
     }
 
     /// SQL from a tool: into a new console named `title`, or the active one.
@@ -1542,22 +1567,14 @@ impl Workspace {
 
 type OpenTool = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
 
-/// Entries of the toolbar's Tools menu.
+/// Entries of the toolbar's Tools menu (server-wide, global, and cross-DB tools).
+/// DB/Schema/Table-scoped tools live in the Explorer right-click menu.
 const TOOL_ENTRIES: &[(&str, OpenTool)] = &[
-    ("DDL Viewer", Workspace::open_ddl_viewer),
-    ("Table Designer", crate::table_designer::open_new_table),
-    ("ER Diagram", Workspace::open_diagram),
-    (
-        "Query Builder",
-        crate::query_builder_view::open_query_builder,
-    ),
     ("Server Monitor", Workspace::open_server_monitor),
+    ("SQL Diff", Workspace::open_sql_diff),
     ("Bookmarks", Workspace::open_bookmarks),
     ("Schema Compare", Workspace::open_schema_compare),
     ("Data Compare", Workspace::open_data_compare),
-    ("SQL Diff", Workspace::open_sql_diff),
-    ("Import Data…", Workspace::open_import),
-    ("Export Data…", Workspace::open_export_tool),
     ("Data Transfer", Workspace::open_data_transfer),
 ];
 

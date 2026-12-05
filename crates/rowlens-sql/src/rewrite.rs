@@ -365,6 +365,38 @@ pub fn rewrite_query(
     )
 }
 
+/// Like [`rewrite_query`], but when no `sort` is given it orders by
+/// `default_order` (normally the primary key), so `LIMIT`/`OFFSET` pages are
+/// stable: without an `ORDER BY` the server may return rows in any order and
+/// pages can repeat or skip rows. The default is skipped when `base_sql`
+/// already orders its rows.
+pub fn rewrite_query_stable(
+    dialect: Dialect,
+    base_sql: &str,
+    filters: &[ColumnFilterSpec],
+    sort: Option<&SortSpec>,
+    default_order: &[String],
+    limit: Option<usize>,
+    offset: Option<usize>,
+) -> String {
+    let base_orders = base_sql.to_ascii_uppercase().contains("ORDER BY");
+    let order = if sort.is_none() && !default_order.is_empty() && !base_orders {
+        let keys: Vec<String> = default_order
+            .iter()
+            .map(|c| quote_ident(dialect, c))
+            .collect();
+        format!(" ORDER BY {}", keys.join(", "))
+    } else {
+        order_clause(dialect, sort)
+    };
+    format!(
+        "SELECT * FROM ({}) _rowlens_q{}{order}{}",
+        subquery_body(dialect, base_sql),
+        where_clause(dialect, filters),
+        limit_offset_clause(dialect, limit, offset)
+    )
+}
+
 /// One page of `base_sql` by keyset ("seek") pagination: ordered by the
 /// key columns and starting after the key of the previous page's last row.
 /// Unlike `OFFSET`, the server does not read and throw away every row of the
@@ -489,6 +521,31 @@ pub fn build_count_query(dialect: Dialect, base_sql: &str, filters: &[ColumnFilt
 #[cfg(test)]
 mod table_view_tests {
     use super::*;
+
+    #[test]
+    fn stable_paging_orders_by_key_unless_sorted() {
+        let keys = vec!["id".to_string()];
+        let q = rewrite_query_stable(
+            Dialect::Postgres,
+            "SELECT * FROM t",
+            &[],
+            None,
+            &keys,
+            Some(100),
+            Some(200),
+        );
+        assert!(q.ends_with(r#"ORDER BY "id" LIMIT 100 OFFSET 200"#), "{q}");
+        let q = rewrite_query_stable(
+            Dialect::Postgres,
+            "SELECT * FROM t ORDER BY name",
+            &[],
+            None,
+            &keys,
+            Some(100),
+            None,
+        );
+        assert!(q.ends_with("_rowlens_q LIMIT 100"), "{q}");
+    }
 
     #[test]
     fn data_view_query_takes_typed_condition_and_order() {
