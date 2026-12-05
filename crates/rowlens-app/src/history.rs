@@ -1,6 +1,7 @@
 //! Query history: the app-wide model (persisted in the background, in
 //! order) and the "Query History" dialog to search and reuse statements.
 
+use crate::pointer::PointerExt as _;
 use std::ops::Range;
 
 use chrono::{Local, TimeZone as _};
@@ -397,6 +398,7 @@ impl HistoryPanel {
                                     crate::results::format_ms(entry.elapsed_ms)
                                 )),
                         )
+                        .cursor_pointer()
                         .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                             this.select(Some(row), window, cx);
                             if event.click_count() >= 2 {
@@ -441,7 +443,7 @@ impl Render for HistoryPanel {
                 h_flex()
                     .gap_1()
                     .child(
-                        Button::new("history-queries")
+                        Button::new("history-queries").cursor_pointer()
                             .small()
                             .ghost()
                             .label("Queries")
@@ -451,7 +453,7 @@ impl Render for HistoryPanel {
                             })),
                     )
                     .child(
-                        Button::new("history-changes")
+                        Button::new("history-changes").cursor_pointer()
                             .small()
                             .ghost()
                             .label("Data changes")
@@ -479,7 +481,7 @@ impl Render for HistoryPanel {
                     .child(div().flex_1().child(Input::new(&self.search).small()))
                     .when(self.connection_id.is_some(), |this| {
                         this.child(
-                            Checkbox::new("only-connection")
+                            Checkbox::new("only-connection").cursor_pointer()
                                 .small()
                                 .label("This connection only")
                                 .checked(self.only_connection)
@@ -552,12 +554,12 @@ impl Render for HistoryPanel {
                 h_flex()
                     .gap_2()
                     .child(
-                        Button::new("clear-history")
+                        Button::new("clear-history").cursor_pointer()
                             .small()
                             .ghost()
                             .icon(IconName::Trash)
                             .label(if changes_mode { "Clear change log" } else { "Clear history" })
-                            .disabled(total == 0)
+                            .disabled(total == 0).pointer_if(!(total == 0))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 let history = this.history.clone();
                                 window.open_alert_dialog(cx, move |alert, _, _| {
@@ -586,11 +588,11 @@ impl Render for HistoryPanel {
                     )
                     .child(div().flex_1())
                     .child(
-                        Button::new("copy-history")
+                        Button::new("copy-history").cursor_pointer()
                             .small()
                             .icon(IconName::Copy)
                             .label("Copy")
-                            .disabled(!has_selection)
+                            .disabled(!has_selection).pointer_if(has_selection)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let text = this.selected_entry(cx).map(|e| match &e.change {
                                     Some(_) => change_text(e),
@@ -603,12 +605,12 @@ impl Render for HistoryPanel {
                     )
                     .when(changes_mode, |this| {
                         this.child(
-                            Button::new("undo-change")
+                            Button::new("undo-change").cursor_pointer()
                                 .small()
                                 .primary()
                                 .icon(IconName::Undo2)
                                 .label("Open undo SQL in console")
-                                .disabled(!has_undo)
+                                .disabled(!has_undo).pointer_if(has_undo)
                                 .on_click(
                                     cx.listener(|this, _, _, cx| this.insert_selected(false, cx)),
                                 ),
@@ -616,22 +618,23 @@ impl Render for HistoryPanel {
                     })
                     .when(!changes_mode, |this| {
                         this.child(
-                            Button::new("insert-history")
+                            Button::new("insert-history").cursor_pointer()
                                 .small()
+                                .icon(crate::icons::TO_CONSOLE)
                                 .label("Insert into console")
-                                .disabled(!has_selection)
+                                .disabled(!has_selection).pointer_if(has_selection)
                                 .on_click(
                                     cx.listener(|this, _, _, cx| this.insert_selected(false, cx)),
                                 ),
                         )
                     })
                     .when(!changes_mode, |this| this.child(
-                        Button::new("run-history")
+                        Button::new("run-history").cursor_pointer()
                             .small()
                             .primary()
                             .icon(IconName::Play)
                             .label("Insert & Run")
-                            .disabled(!has_selection)
+                            .disabled(!has_selection).pointer_if(has_selection)
                             .on_click(cx.listener(|this, _, _, cx| this.insert_selected(true, cx))),
                     )),
             )

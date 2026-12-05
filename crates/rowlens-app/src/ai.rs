@@ -12,6 +12,7 @@
 //! goes to a console of the same database when the user clicks Insert or
 //! Run.
 
+use crate::pointer::PointerExt as _;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -762,15 +763,18 @@ impl Render for AiChat {
                     .child(div().flex_1())
                     .child(
                         Button::new("ai-clear")
+                            .cursor_pointer()
                             .xsmall()
                             .ghost()
                             .icon(IconName::Delete)
                             .tooltip("Clear this conversation")
                             .disabled(!has_turns)
+                            .pointer_if(has_turns)
                             .on_click(cx.listener(|this, _, _, cx| this.clear(cx))),
                     )
                     .child(
                         Button::new("ai-close")
+                            .cursor_pointer()
                             .xsmall()
                             .ghost()
                             .icon(IconName::Close)
@@ -808,7 +812,9 @@ impl Render for AiChat {
                 "The assistant is off. Turn it on and add an API key in Settings → AI Assistant.",
                 Some(
                     Button::new("ai-settings")
+                        .cursor_pointer()
                         .small()
+                        .icon(crate::icons::SETTINGS)
                         .label("Open Settings")
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(AiChatEvent::OpenSettings))),
                 ),
@@ -862,19 +868,24 @@ impl Render for AiChat {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(Select::new(&self.mode).small()),
+                            .child(Select::new(&self.mode).cursor_pointer().small()),
                     )
                     .child(if running {
                         Button::new("ai-stop")
+                            .cursor_pointer()
                             .small()
+                            .icon(crate::icons::STOP)
                             .label("Stop")
                             .on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
                     } else {
                         Button::new("ai-send")
+                            .cursor_pointer()
                             .small()
                             .primary()
+                            .icon(crate::icons::SEND)
                             .label("Send")
                             .disabled(!can_send)
+                            .pointer_if(can_send)
                             .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
                     }),
             )
@@ -996,7 +1007,9 @@ fn render_turn(
             .child(div().flex_1())
             .child(
                 Button::new(("ai-insert", ix))
+                    .cursor_pointer()
                     .small()
+                    .icon(crate::icons::INSERT)
                     .label("Insert")
                     .tooltip("Put the SQL in a console of this database")
                     .on_click(
@@ -1005,7 +1018,9 @@ fn render_turn(
             )
             .child(
                 Button::new(("ai-run", ix))
+                    .cursor_pointer()
                     .small()
+                    .icon(crate::icons::RUN)
                     .label("Run")
                     .tooltip("Insert and run; the usual confirmations still apply")
                     .on_click(
@@ -1028,9 +1043,12 @@ fn render_turn(
             )
             .child(
                 Button::new(("ai-retry", ix))
+                    .cursor_pointer()
                     .small()
+                    .icon(crate::icons::RETRY)
                     .label("Retry")
                     .disabled(busy)
+                    .pointer_if(!busy)
                     .on_click(cx.listener(move |this, _, window, cx| this.retry(ix, window, cx))),
             )
     });

@@ -409,6 +409,7 @@ impl SettingsPanel {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         Checkbox::new(id)
+            .cursor_pointer()
             .small()
             .label(label)
             .checked(checked)
@@ -479,7 +480,10 @@ impl Render for SettingsPanel {
                             .child(section("APPEARANCE"))
                             .child(field(
                                 "Theme",
-                                Select::new(&self.theme).small().into_any_element(),
+                                Select::new(&self.theme)
+                                    .cursor_pointer()
+                                    .small()
+                                    .into_any_element(),
                             ))
                             .child(field(
                                 "UI font size",
@@ -655,7 +659,7 @@ impl Render for SettingsPanel {
                                 "Provider",
                                 div()
                                     .w(px(240.))
-                                    .child(Select::new(&self.ai_provider).small())
+                                    .child(Select::new(&self.ai_provider).cursor_pointer().small())
                                     .into_any_element(),
                             ))
                             .child(field(
@@ -666,7 +670,7 @@ impl Render for SettingsPanel {
                                 "Effort",
                                 div()
                                     .w(px(140.))
-                                    .child(Select::new(&self.ai_effort).small())
+                                    .child(Select::new(&self.ai_effort).cursor_pointer().small())
                                     .into_any_element(),
                             ))
                             .child(field(
@@ -680,7 +684,9 @@ impl Render for SettingsPanel {
                                     .child(div().flex_1().child(Input::new(&self.ai_key).small()))
                                     .child(
                                         Button::new("save-ai-key")
+                                            .cursor_pointer()
                                             .small()
+                                            .icon(crate::icons::KEY)
                                             .label("Save key")
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.save_ai_key(window, cx)
@@ -717,15 +723,19 @@ impl Render for SettingsPanel {
                     .child(div().flex_1().text_sm().text_color(color).child(status))
                     .child(
                         Button::new("reset-settings")
+                            .cursor_pointer()
                             .small()
                             .ghost()
+                            .icon(crate::icons::RESET)
                             .label("Reset to defaults")
                             .on_click(cx.listener(|this, _, window, cx| this.reset(window, cx))),
                     )
                     .child(
                         Button::new("save-settings")
+                            .cursor_pointer()
                             .small()
                             .primary()
+                            .icon(crate::icons::SAVE)
                             .label("Save")
                             .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
                     ),

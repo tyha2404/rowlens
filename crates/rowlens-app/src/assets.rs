@@ -6,49 +6,90 @@ use gpui_kit::component::Icon;
 use gpui_kit::{AssetSource, Hsla, Result, SharedString, Styled as _, rgb};
 use rowlens_core::DriverKind;
 
+// Every icon the app uses (the test below keeps this list complete).
 gpui_kit::assets::icon_assets!(
     ExtraIcons,
     [
+        Activity,
+        ArchiveRestore,
+        ArrowDown,
+        ArrowLeftRight,
+        ArrowRightLeft,
+        ArrowUp,
+        ArrowUpRight,
+        Blocks,
+        Bookmark,
+        Boxes,
+        Camera,
+        ChartLine,
         Check,
+        ChevronDown,
+        ChevronLeft,
+        ChevronRight,
+        CircleStop,
         Clock,
         Close,
+        Code,
         Columns3,
         Copy,
+        CornerDownLeft,
         Crosshair,
-        Funnel,
-        Search,
-        X,
         Database,
-        Download,
-        Upload,
+        Delete,
+        Diff,
+        Eraser,
         Eye,
+        FileCode,
+        FileInput,
+        FileOutput,
+        FileText,
+        FolderClosed,
+        FolderOpen,
+        Funnel,
+        FunnelX,
+        GitCompareArrows,
+        HardDriveDownload,
+        Inbox,
         KeyRound,
+        Layers,
+        LayoutGrid,
+        ListChecks,
+        ListOrdered,
+        ListTree,
         ListVideo,
+        ListX,
+        Minimize2,
+        Minus,
         Network,
+        OctagonX,
         PanelRight,
+        Pencil,
+        PencilLine,
         Play,
         Plug,
+        PlugZap,
         Plus,
+        Radio,
         RefreshCw,
-        Server,
+        RotateCcw,
+        Rows3,
+        Save,
+        Scan,
+        ScanText,
+        Search,
+        SendHorizontal,
         Settings,
+        Sparkles,
         Square,
+        SquareFunction,
+        SquareTerminal,
         Table,
         Trash,
         Undo2,
         Unplug,
-        Braces,
-        Hash,
-        Layers,
-        Pencil,
-        Zap,
-        Code,
-        SquareTerminal,
-        Terminal,
-        ArrowUpRight,
-        ChevronDown,
-        ChevronRight,
-        Sparkles
+        WandSparkles,
+        Wrench,
+        Zap
     ]
 );
 
@@ -139,5 +180,46 @@ mod tests {
             let bytes = AppAssets.load(driver_icon_path(kind)).unwrap().unwrap();
             assert!(std::str::from_utf8(&bytes).unwrap().contains("<svg"));
         }
+    }
+
+    /// Every icon name (`IconName::` + variant) written anywhere in the app's sources loads: an
+    /// icon missing from [`ExtraIcons`] (and not bundled by gpui-kit) would
+    /// otherwise render as an empty box and flood the log.
+    #[test]
+    fn every_icon_used_in_the_sources_is_bundled() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = vec![src];
+        let mut names = std::collections::BTreeSet::new();
+        while let Some(path) = files.pop() {
+            if path.is_dir() {
+                files.extend(std::fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()));
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                let text = std::fs::read_to_string(&path).unwrap();
+                for (ix, _) in text.match_indices("IconName::") {
+                    let name: String = text[ix + "IconName::".len()..]
+                        .chars()
+                        .take_while(char::is_ascii_alphanumeric)
+                        .collect();
+                    if name.starts_with(|c: char| c.is_ascii_uppercase()) && name != "ALL" {
+                        names.insert(name);
+                    }
+                }
+            }
+        }
+        assert!(names.len() > 20, "found only {names:?}");
+        let mut missing = Vec::new();
+        for name in &names {
+            let icon = gpui_kit::assets::IconName::ALL
+                .iter()
+                .find(|i| format!("{i:?}") == *name)
+                .unwrap_or_else(|| panic!("IconName::{name} does not exist"));
+            if !matches!(AppAssets.load(&icon.path()), Ok(Some(_))) {
+                missing.push(name.clone());
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "add these to ExtraIcons in assets.rs: {missing:?}"
+        );
     }
 }

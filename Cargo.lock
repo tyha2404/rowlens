@@ -6966,7 +6966,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens-ai"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "futures",
  "reqwest",
@@ -6979,7 +6979,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -7012,7 +7012,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens-compare"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "futures",
  "rowlens-core",
@@ -7024,7 +7024,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens-config"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dirs 7.0.0",
  "keyring",
@@ -7040,7 +7040,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "futures",
@@ -7052,7 +7052,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens-diagram"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rowlens-core",
  "rowlens-meta",
@@ -7063,7 +7063,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens-drivers"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -7091,7 +7091,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens-export"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "flate2",
  "futures",
@@ -7107,7 +7107,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens-introspect"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "futures",
  "rowlens-core",
@@ -7120,7 +7120,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens-meta"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rowlens-sql",
  "serde",
@@ -7128,7 +7128,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens-report"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "printpdf",
  "rowlens-core",
@@ -7138,11 +7138,11 @@ dependencies = [
 
 [[package]]
 name = "rowlens-sql"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "rowlens-transfer"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "calamine",

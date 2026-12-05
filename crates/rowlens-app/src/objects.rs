@@ -135,6 +135,10 @@ pub enum ObjectAction {
     Diagram {
         database: Option<String>,
     },
+    /// Open Dashboard scoped to `database`.
+    Dashboard {
+        database: Option<String>,
+    },
     /// Open Visual Query Builder (optionally focusing `database`).
     QueryBuilder {
         database: Option<String>,
@@ -592,6 +596,9 @@ pub fn handle(
         }
         ObjectAction::Diagram { database } => {
             ws.open_diagram_for(database, window, cx);
+        }
+        ObjectAction::Dashboard { database } => {
+            ws.open_dashboard_for(database, window, cx);
         }
         ObjectAction::QueryBuilder { database } => {
             if let Some(db) = database {

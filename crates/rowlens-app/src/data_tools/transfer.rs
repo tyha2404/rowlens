@@ -6,6 +6,7 @@
 //! is verified. Configurations can be saved as presets and re-run.
 
 use crate::pick;
+use crate::pointer::PointerExt as _;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -522,6 +523,7 @@ impl Render for TransferPanel {
                 .child(
                     div().w(px(170.)).flex_none().child(
                         Checkbox::new(SharedString::from(format!("tr-t-{i}")))
+                            .cursor_pointer()
                             .small()
                             .label(name.clone())
                             .checked(*on)
@@ -621,9 +623,12 @@ impl Render for TransferPanel {
                             ))
                             .child(
                                 Button::new("tr-load")
+                                    .cursor_pointer()
                                     .small()
+                                    .icon(crate::icons::REFRESH)
                                     .label("Load tables")
                                     .disabled(busy)
+                                    .pointer_if(!busy)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.load_tables(window, cx)
                                     })),
@@ -636,6 +641,7 @@ impl Render for TransferPanel {
                             .child(div().w(px(56.)))
                             .child(
                                 Checkbox::new("tr-create")
+                                    .cursor_pointer()
                                     .small()
                                     .label("Create missing tables")
                                     .checked(self.create)
@@ -646,6 +652,7 @@ impl Render for TransferPanel {
                             )
                             .child(
                                 Checkbox::new("tr-fks")
+                                    .cursor_pointer()
                                     .small()
                                     .label("Add foreign keys after")
                                     .checked(self.foreign_keys)
@@ -656,6 +663,7 @@ impl Render for TransferPanel {
                             )
                             .child(
                                 Checkbox::new("tr-truncate")
+                                    .cursor_pointer()
                                     .small()
                                     .label("Empty existing tables first")
                                     .checked(self.truncate)
@@ -687,28 +695,37 @@ impl Render for TransferPanel {
                             .child(div().w(px(56.)))
                             .child(
                                 Button::new("tr-plan")
+                                    .cursor_pointer()
                                     .small()
+                                    .icon(crate::icons::PREVIEW)
                                     .label("Preview plan")
                                     .disabled(busy)
+                                    .pointer_if(!busy)
                                     .on_click(
                                         cx.listener(|this, _, window, cx| this.preview(window, cx)),
                                     ),
                             )
                             .child(
                                 Button::new("tr-run")
+                                    .cursor_pointer()
                                     .small()
                                     .primary()
+                                    .icon(crate::icons::TRANSFER)
                                     .label("Run transfer")
                                     .disabled(busy)
+                                    .pointer_if(!busy)
                                     .on_click(
                                         cx.listener(|this, _, window, cx| this.start(window, cx)),
                                     ),
                             )
                             .child(
                                 Button::new("tr-cancel")
+                                    .cursor_pointer()
                                     .small()
+                                    .icon(crate::icons::STOP)
                                     .label("Cancel")
                                     .disabled(!busy || self.run.is_none())
+                                    .pointer_if(!(!busy || self.run.is_none()))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         if let Some(r) = &this.run {
                                             r.cancel.store(true, Ordering::Relaxed);
@@ -725,27 +742,39 @@ impl Render for TransferPanel {
                             )
                             .child(
                                 Button::new("tr-preset-save")
+                                    .cursor_pointer()
                                     .small()
+                                    .icon(crate::icons::SAVE)
                                     .label("Save")
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.save_preset(window, cx)
                                     })),
                             )
-                            .child(div().w(px(150.)).child(Select::new(&self.preset).small()))
+                            .child(
+                                div()
+                                    .w(px(150.))
+                                    .child(Select::new(&self.preset).cursor_pointer().small()),
+                            )
                             .child(
                                 Button::new("tr-preset-load")
+                                    .cursor_pointer()
                                     .small()
+                                    .icon(crate::icons::OPEN_FILE)
                                     .label("Load")
                                     .disabled(busy)
+                                    .pointer_if(!busy)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.load_preset(false, window, cx)
                                     })),
                             )
                             .child(
                                 Button::new("tr-preset-run")
+                                    .cursor_pointer()
                                     .small()
+                                    .icon(crate::icons::RUN)
                                     .label("Run preset")
                                     .disabled(busy)
+                                    .pointer_if(!busy)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.load_preset(true, window, cx)
                                     })),
@@ -773,6 +802,7 @@ impl Render for TransferPanel {
                                     )))
                                     .child(
                                         Button::new("tr-all")
+                                            .cursor_pointer()
                                             .small()
                                             .ghost()
                                             .label("All")
@@ -783,6 +813,7 @@ impl Render for TransferPanel {
                                     )
                                     .child(
                                         Button::new("tr-none")
+                                            .cursor_pointer()
                                             .small()
                                             .ghost()
                                             .label("None")

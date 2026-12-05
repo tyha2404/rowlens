@@ -2,6 +2,7 @@
 //! differences per object (tables, views, materialized views, sequences,
 //! functions / procedures, triggers), and generate / apply a migration script.
 
+use crate::pointer::PointerExt as _;
 use std::path::PathBuf;
 
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
@@ -384,6 +385,7 @@ impl SchemaComparePanel {
                             .when(selected, |d| d.bg(theme.accent))
                             .child(
                                 Checkbox::new(("sc-check", ix))
+                                    .cursor_pointer()
                                     .small()
                                     .checked(c.checked[ix])
                                     .on_click(cx.listener(
@@ -416,6 +418,7 @@ impl SchemaComparePanel {
                             .when(loss, |d| {
                                 d.child(div().text_xs().text_color(theme.danger).child("data loss"))
                             })
+                            .cursor_pointer()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.selected = Some(ix);
                                 cx.notify();
@@ -622,20 +625,22 @@ impl Render for SchemaComparePanel {
                         h_flex()
                             .gap_2()
                             .child(
-                                Button::new("sc-compare")
+                                Button::new("sc-compare").cursor_pointer()
                                     .small()
                                     .primary()
+                                    .icon(crate::icons::COMPARE)
                                     .label("Compare")
-                                    .disabled(busy)
+                                    .disabled(busy).pointer_if(!busy)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.compare(window, cx)
                                     })),
                             )
                             .child(
-                                Button::new("sc-snapshot")
+                                Button::new("sc-snapshot").cursor_pointer()
                                     .small()
+                                    .icon(crate::icons::SNAPSHOT)
                                     .label("Save snapshot…")
-                                    .disabled(busy)
+                                    .disabled(busy).pointer_if(!busy)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.save_snapshot(window, cx)
                                     })),
@@ -677,29 +682,32 @@ impl Render for SchemaComparePanel {
                             })
                             .child(div().flex_1())
                             .child(
-                                Button::new("sc-save")
+                                Button::new("sc-save").cursor_pointer()
                                     .small()
+                                    .icon(crate::icons::SAVE_SCRIPT)
                                     .label("Save script…")
-                                    .disabled(!has_result)
+                                    .disabled(!has_result).pointer_if(has_result)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.save_script(window, cx)
                                     })),
                             )
                             .child(
-                                Button::new("sc-console")
+                                Button::new("sc-console").cursor_pointer()
                                     .small()
+                                    .icon(crate::icons::TO_CONSOLE)
                                     .label("Open in console")
-                                    .disabled(!has_result)
+                                    .disabled(!has_result).pointer_if(has_result)
                                     .on_click(
                                         cx.listener(|this, _, _, cx| this.open_in_console(cx)),
                                     ),
                             )
                             .child(
-                                Button::new("sc-apply")
+                                Button::new("sc-apply").cursor_pointer()
                                     .small()
                                     .danger()
+                                    .icon(crate::icons::APPLY)
                                     .label("Apply")
-                                    .disabled(!can_apply || busy)
+                                    .disabled(!can_apply || busy).pointer_if(!(!can_apply || busy))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.confirm_apply(window, cx)
                                     })),

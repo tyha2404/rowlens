@@ -6,6 +6,7 @@
 //! The toolbar zooms, fits, re-runs the automatic layout, toggles column
 //! types, exports SVG and saves / opens `.rowlens-diagram` layouts.
 
+use crate::pointer::PointerExt as _;
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -668,6 +669,7 @@ fn path_dialog(
             .footer(
                 h_flex().w_full().justify_end().child(
                     Button::new("path-ok")
+                        .cursor_pointer()
                         .small()
                         .primary()
                         .label(title)
@@ -1007,7 +1009,7 @@ impl Render for DiagramPanel {
                     if dragging {
                         CursorStyle::ClosedHand
                     } else {
-                        CursorStyle::Arrow
+                        CursorStyle::OpenHand
                     },
                     &hitbox,
                 );
@@ -1063,10 +1065,10 @@ impl Render for DiagramPanel {
                         this.child(
                             div()
                                 .w(px(170.))
-                                .child(Select::new(&self.db_select).small().placeholder("Database")),
+                                .child(Select::new(&self.db_select).cursor_pointer().small().placeholder("Database")),
                         )
                     })
-                    .child(div().w(px(170.)).child(Select::new(&self.schema_select).small()))
+                    .child(div().w(px(170.)).child(Select::new(&self.schema_select).cursor_pointer().small()))
                     .child(div().w(px(260.)).child(match self.schema(cx) {
                         // Tick tables to draw just those; patterns like s11_* still work.
                         Some(schema) => crate::pick::input_multi(
@@ -1078,16 +1080,16 @@ impl Render for DiagramPanel {
                         None => Input::new(&self.filter).small(),
                     }))
                     .child(
-                        Button::new("er-load")
+                        Button::new("er-load").cursor_pointer()
                             .small()
                             .icon(IconName::RefreshCw)
                             .label(if self.loading { "Loading…" } else { "Load" })
-                            .disabled(self.loading)
+                            .disabled(self.loading).pointer_if(!self.loading)
                             .on_click(cx.listener(|this, _, window, cx| this.load(None, window, cx))),
                     )
                     .child(div().w(px(1.)).h(px(18.)).bg(theme.border))
                     .child(
-                        Button::new("er-zoom-out")
+                        Button::new("er-zoom-out").cursor_pointer()
                             .small()
                             .ghost()
                             .icon(IconName::Minus)
@@ -1103,7 +1105,7 @@ impl Render for DiagramPanel {
                             .child(zoom_label),
                     )
                     .child(
-                        Button::new("er-zoom-in")
+                        Button::new("er-zoom-in").cursor_pointer()
                             .small()
                             .ghost()
                             .icon(IconName::Plus)
@@ -1111,26 +1113,28 @@ impl Render for DiagramPanel {
                             .on_click(cx.listener(|this, _, _, cx| this.zoom_center(1.25, cx))),
                     )
                     .child(
-                        Button::new("er-fit")
+                        Button::new("er-fit").cursor_pointer()
                             .small()
                             .ghost()
+                            .icon(crate::icons::FIT)
                             .label("Fit")
-                            .disabled(!has)
+                            .disabled(!has).pointer_if(has)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.fit();
                                 cx.notify();
                             })),
                     )
                     .child(
-                        Button::new("er-auto-layout")
+                        Button::new("er-auto-layout").cursor_pointer()
                             .small()
                             .ghost()
+                            .icon(crate::icons::AUTO_LAYOUT)
                             .label("Auto layout")
-                            .disabled(!has)
+                            .disabled(!has).pointer_if(has)
                             .on_click(cx.listener(|this, _, _, cx| this.relayout(cx))),
                     )
                     .child(
-                        Checkbox::new("er-types")
+                        Checkbox::new("er-types").cursor_pointer()
                             .small()
                             .label("Types")
                             .checked(self.show_types)
@@ -1143,9 +1147,9 @@ impl Render for DiagramPanel {
                         // File actions share one menu, so the toolbar fits on one line.
                         let view = cx.entity().downgrade();
                         let loading = self.loading;
-                        Button::new("er-file-menu")
+                        Button::new("er-file-menu").cursor_pointer()
                             .small()
-                            .icon(IconName::Download)
+                            .icon(crate::icons::EXPORT)
                             .label("File")
                             .dropdown_menu(move |menu, _, _| {
                                 let item = |label: &'static str,

@@ -6,6 +6,7 @@
 //! savable as CSV). Configurations can be saved as presets and re-run.
 
 use crate::pick;
+use crate::pointer::PointerExt as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -893,7 +894,9 @@ impl Render for ImportPanel {
                             .child(div().flex_1())
                             .child(
                                 Button::new("imp-gen")
+                                    .cursor_pointer()
                                     .small()
+                                    .icon(crate::icons::GENERATE)
                                     .label("Generate CREATE TABLE")
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.generate_ddl(window, cx)
@@ -919,9 +922,12 @@ impl Render for ImportPanel {
                     .child(div().flex_1())
                     .child(
                         Button::new("imp-load")
+                            .cursor_pointer()
                             .small()
+                            .icon(crate::icons::COLUMNS)
                             .label("Load table columns")
                             .disabled(busy)
+                            .pointer_if(!busy)
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.load_columns(window, cx)),
                             ),
@@ -936,8 +942,16 @@ impl Render for ImportPanel {
                         .gap_2()
                         .child(div().w(px(140.)).text_sm().truncate().child(f.clone()))
                         .child(div().text_sm().child("→"))
-                        .child(div().w(px(170.)).child(Select::new(sel).small()))
-                        .child(div().w(px(120.)).child(Select::new(conv).small()))
+                        .child(
+                            div()
+                                .w(px(170.))
+                                .child(Select::new(sel).cursor_pointer().small()),
+                        )
+                        .child(
+                            div()
+                                .w(px(120.))
+                                .child(Select::new(conv).cursor_pointer().small()),
+                        )
                 });
             right = right.child(
                 div()
@@ -967,6 +981,7 @@ impl Render for ImportPanel {
 
         let mode_button = |id: &'static str, text: &'static str, mode: Mode, current: Mode| {
             Checkbox::new(id)
+                .cursor_pointer()
                 .small()
                 .label(text)
                 .checked(current == mode)
@@ -992,22 +1007,24 @@ impl Render for ImportPanel {
                             .child(label("File"))
                             .child(div().w(px(380.)).child(Input::new(&self.path).small()))
                             .child(
-                                Button::new("imp-browse")
+                                Button::new("imp-browse").cursor_pointer()
                                     .small()
                                     .ghost()
+                                    .icon(crate::icons::BROWSE)
                                     .label("Browse…")
                                     .on_click(move |_, window, cx| pick_file_into(path.clone(), window, cx)),
                             )
-                            .child(div().w(px(160.)).child(Select::new(&self.kind).small()))
+                            .child(div().w(px(160.)).child(Select::new(&self.kind).cursor_pointer().small()))
                             .when(is_excel, |this| {
                                 this.child(label("Sheet"))
-                                    .child(div().w(px(130.)).child(Select::new(&self.sheet).small()))
+                                    .child(div().w(px(130.)).child(Select::new(&self.sheet).cursor_pointer().small()))
                             })
                             .child(
-                                Button::new("imp-preview")
+                                Button::new("imp-preview").cursor_pointer()
                                     .small()
+                                    .icon(crate::icons::PREVIEW)
                                     .label("Preview")
-                                    .disabled(busy)
+                                    .disabled(busy).pointer_if(!busy)
                                     .on_click(cx.listener(|this, _, window, cx| this.preview(window, cx))),
                             ),
                     )
@@ -1031,7 +1048,7 @@ impl Render for ImportPanel {
                                 pick::tables(&self.ctx, Some(self.database.clone()), self.schema.clone()),
                             ))
                             .child(
-                                Checkbox::new("imp-create").small()
+                                Checkbox::new("imp-create").cursor_pointer().small()
                                     .label("Create new table")
                                     .checked(self.create)
                                     .on_click(cx.listener(|this, v: &bool, window, cx| {
@@ -1068,7 +1085,7 @@ impl Render for ImportPanel {
                             .child(div().w(px(12.)))
                             .child(label("On error"))
                             .child(
-                                Checkbox::new("imp-stop").small()
+                                Checkbox::new("imp-stop").cursor_pointer().small()
                                     .label("Stop (all or nothing)")
                                     .checked(!self.skip_bad)
                                     .on_click(cx.listener(|this, _: &bool, _, cx| {
@@ -1077,7 +1094,7 @@ impl Render for ImportPanel {
                                     })),
                             )
                             .child(
-                                Checkbox::new("imp-skip").small()
+                                Checkbox::new("imp-skip").cursor_pointer().small()
                                     .label("Skip bad rows")
                                     .checked(self.skip_bad)
                                     .on_click(cx.listener(|this, _: &bool, _, cx| {
@@ -1090,18 +1107,20 @@ impl Render for ImportPanel {
                         h_flex()
                             .gap_2()
                             .child(
-                                Button::new("imp-run")
+                                Button::new("imp-run").cursor_pointer()
                                     .small()
                                     .primary()
+                                    .icon(crate::icons::IMPORT)
                                     .label("Run import")
-                                    .disabled(busy)
+                                    .disabled(busy).pointer_if(!busy)
                                     .on_click(cx.listener(|this, _, window, cx| this.run(window, cx))),
                             )
                             .child(
-                                Button::new("imp-cancel")
+                                Button::new("imp-cancel").cursor_pointer()
                                     .small()
+                                    .icon(crate::icons::STOP)
                                     .label("Cancel")
-                                    .disabled(!busy || self.progress.is_none())
+                                    .disabled(!busy || self.progress.is_none()).pointer_if(!(!busy || self.progress.is_none()))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         if let Some(p) = &this.progress {
                                             p.cancel();
@@ -1113,24 +1132,27 @@ impl Render for ImportPanel {
                             .child(label("Preset"))
                             .child(div().w(px(150.)).child(Input::new(&self.preset_name).small()))
                             .child(
-                                Button::new("imp-preset-save")
+                                Button::new("imp-preset-save").cursor_pointer()
                                     .small()
+                                    .icon(crate::icons::SAVE)
                                     .label("Save")
                                     .on_click(cx.listener(|this, _, window, cx| this.save_preset(window, cx))),
                             )
-                            .child(div().w(px(150.)).child(Select::new(&self.preset).small()))
+                            .child(div().w(px(150.)).child(Select::new(&self.preset).cursor_pointer().small()))
                             .child(
-                                Button::new("imp-preset-load")
+                                Button::new("imp-preset-load").cursor_pointer()
                                     .small()
+                                    .icon(crate::icons::OPEN_FILE)
                                     .label("Load")
-                                    .disabled(busy)
+                                    .disabled(busy).pointer_if(!busy)
                                     .on_click(cx.listener(|this, _, window, cx| this.load_preset(false, window, cx))),
                             )
                             .child(
-                                Button::new("imp-preset-run")
+                                Button::new("imp-preset-run").cursor_pointer()
                                     .small()
+                                    .icon(crate::icons::RUN)
                                     .label("Run preset")
-                                    .disabled(busy)
+                                    .disabled(busy).pointer_if(!busy)
                                     .on_click(cx.listener(|this, _, window, cx| this.load_preset(true, window, cx))),
                             ),
                     )
@@ -1197,8 +1219,9 @@ impl Render for ImportPanel {
                                         ))
                                         .child(div().flex_1())
                                         .child(
-                                            Button::new("imp-save-failures")
+                                            Button::new("imp-save-failures").cursor_pointer()
                                                 .small()
+                                                .icon(crate::icons::EXPORT)
                                                 .label("Save as CSV")
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     this.save_failures(window, cx)

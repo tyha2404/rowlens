@@ -10,6 +10,7 @@
 
 mod design;
 
+use crate::pointer::PointerExt as _;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -833,6 +834,7 @@ impl QueryBuilderPanel {
                             .child(label)
                             .child(
                                 Button::new(("qb-rm-table", i))
+                                    .cursor_pointer()
                                     .xsmall()
                                     .ghost()
                                     .icon(IconName::Close)
@@ -882,6 +884,7 @@ impl QueryBuilderPanel {
                     )))
                     .child(
                         Button::new(("qb-rm-join", i))
+                            .cursor_pointer()
                             .xsmall()
                             .ghost()
                             .icon(IconName::Close)
@@ -902,6 +905,7 @@ impl QueryBuilderPanel {
                     .child(div().font_family("monospace").child(j.on.clone()))
                     .child(
                         Button::new(("qb-rm-raw-join", i))
+                            .cursor_pointer()
                             .xsmall()
                             .ghost()
                             .icon(IconName::Close)
@@ -933,6 +937,7 @@ impl QueryBuilderPanel {
                     .child(div().flex_1())
                     .child(
                         Checkbox::new("qb-auto-group")
+                            .cursor_pointer()
                             .small()
                             .label("Group automatically when aggregating")
                             .checked(self.auto_group)
@@ -1044,6 +1049,7 @@ impl QueryBuilderPanel {
                     .child(
                         div().w(px(44.)).child(
                             Checkbox::new(("qb-visible", i))
+                                .cursor_pointer()
                                 .small()
                                 .checked(r.data.visible)
                                 .on_click(cx.listener(move |this, checked: &bool, window, cx| {
@@ -1055,9 +1061,11 @@ impl QueryBuilderPanel {
                     .child(
                         div().w(px(44.)).child(
                             Checkbox::new(("qb-group", i))
+                                .cursor_pointer()
                                 .small()
                                 .checked(grouped)
                                 .disabled(self.auto_group)
+                                .pointer_if(!self.auto_group)
                                 .on_click(cx.listener(move |this, checked: &bool, window, cx| {
                                     let v = *checked;
                                     this.edit_row(i, window, cx, |r| r.group_by = v)
@@ -1066,6 +1074,7 @@ impl QueryBuilderPanel {
                     )
                     .child(
                         Button::new(("qb-rm-col", i))
+                            .cursor_pointer()
                             .xsmall()
                             .ghost()
                             .icon(IconName::Close)
@@ -1081,10 +1090,12 @@ impl QueryBuilderPanel {
             .child(
                 h_flex().child(
                     Button::new("qb-add-col")
+                        .cursor_pointer()
                         .small()
                         .icon(IconName::Plus)
                         .label("Add column")
                         .disabled(self.tables.is_empty())
+                        .pointer_if(!(self.tables.is_empty()))
                         .dropdown_caret(true)
                         .dropdown_menu(move |mut menu, _, _| {
                             menu = menu.scrollable(true).max_h(px(360.));
@@ -1128,6 +1139,7 @@ impl QueryBuilderPanel {
             let remove = {
                 let p = p.clone();
                 Button::new(id(format!("qb-rm-cond-{ikey}")))
+                    .cursor_pointer()
                     .xsmall()
                     .ghost()
                     .icon(IconName::Close)
@@ -1147,6 +1159,7 @@ impl QueryBuilderPanel {
                             div().w(px(200.)).child(
                                 Input::new(left).small().suffix(
                                     Button::new(id(format!("qb-cond-col-{ikey}")))
+                                        .cursor_pointer()
                                         .xsmall()
                                         .ghost()
                                         .icon(IconName::ChevronDown)
@@ -1236,6 +1249,7 @@ impl QueryBuilderPanel {
                     .items_center()
                     .child(
                         Button::new(id(format!("qb-op-{key}")))
+                            .cursor_pointer()
                             .small()
                             .label(format!(
                                 "Match {}",
@@ -1252,6 +1266,7 @@ impl QueryBuilderPanel {
                     )
                     .child(
                         Button::new(id(format!("qb-add-cond-{key}")))
+                            .cursor_pointer()
                             .small()
                             .ghost()
                             .icon(IconName::Plus)
@@ -1262,6 +1277,7 @@ impl QueryBuilderPanel {
                     )
                     .child(
                         Button::new(id(format!("qb-add-group-{key}")))
+                            .cursor_pointer()
                             .small()
                             .ghost()
                             .icon(IconName::Plus)
@@ -1272,6 +1288,7 @@ impl QueryBuilderPanel {
                     )
                     .child(
                         Button::new(id(format!("qb-add-raw-{key}")))
+                            .cursor_pointer()
                             .small()
                             .ghost()
                             .icon(IconName::Plus)
@@ -1394,21 +1411,24 @@ impl Render for QueryBuilderPanel {
                     .child(
                         div()
                             .w(px(170.))
-                            .child(Select::new(&self.schema_select).small()),
+                            .child(Select::new(&self.schema_select).cursor_pointer().small()),
                     )
                     .child(
                         Button::new("qb-reload")
+                            .cursor_pointer()
                             .small()
                             .ghost()
                             .icon(IconName::RefreshCw)
                             .tooltip("Re-read the schema")
                             .disabled(self.loading)
+                            .pointer_if(!self.loading)
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.load_schema(window, cx)),
                             ),
                     )
                     .child(
                         Checkbox::new("qb-distinct")
+                            .cursor_pointer()
                             .small()
                             .label("DISTINCT")
                             .checked(self.distinct)
@@ -1427,8 +1447,10 @@ impl Render for QueryBuilderPanel {
                     ))
                     .child(
                         Button::new("qb-clear")
+                            .cursor_pointer()
                             .small()
                             .ghost()
+                            .icon(crate::icons::CLEAR)
                             .label("Clear")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.apply_design(Design::default(), window, cx);
@@ -1449,16 +1471,20 @@ impl Render for QueryBuilderPanel {
                     .child(div().flex_1())
                     .child(
                         Button::new("qb-preview-btn")
+                            .cursor_pointer()
                             .small()
                             .primary()
                             .icon(IconName::Play)
                             .label("Preview")
                             .disabled(!has_tables || matches!(self.preview, Preview::Running))
+                            .pointer_if(!(!has_tables || matches!(self.preview, Preview::Running)))
                             .on_click(cx.listener(|this, _, window, cx| this.preview(window, cx))),
                     )
                     .child(
                         Button::new("qb-to-console")
+                            .cursor_pointer()
                             .small()
+                            .icon(crate::icons::TO_CONSOLE)
                             .label("Send to console")
                             .on_click(cx.listener(|this, _, _, cx| this.send_to_console(cx))),
                     ),
@@ -1515,7 +1541,9 @@ impl Render for QueryBuilderPanel {
                                     .child(div().flex_1())
                                     .child(
                                         Button::new("qb-parse")
+                                            .cursor_pointer()
                                             .small()
+                                            .icon(crate::icons::PARSE)
                                             .label("Parse")
                                             .tooltip("Rebuild the builder from this SQL")
                                             .on_click(cx.listener(|this, _, window, cx| {

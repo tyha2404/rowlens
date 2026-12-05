@@ -3,6 +3,7 @@
 //! Data-only, per-table selection, Native Parallel (COPY TO STDOUT / batched
 //! streaming, SSH-ready) and External CLI (`pg_dump` / `mysqldump` / `sqlite3`).
 
+use crate::pointer::PointerExt as _;
 use std::collections::BTreeSet;
 use std::fs;
 use std::io;
@@ -11,7 +12,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use gpui_kit::assets::IconName;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -580,8 +580,10 @@ impl Render for DumpPanel {
                                 )
                                 .child(
                                     Button::new("dump-cancel")
+                                        .cursor_pointer()
                                         .small()
                                         .ghost()
+                                        .icon(crate::icons::STOP)
                                         .label("Cancel")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.cancel_dump(cx);
@@ -591,11 +593,13 @@ impl Render for DumpPanel {
                     })
                     .child(
                         Button::new("dump-start")
+                            .cursor_pointer()
                             .small()
                             .primary()
-                            .icon(IconName::Download)
+                            .icon(crate::icons::DUMP)
                             .label("Start Dump")
                             .disabled(busy)
+                            .pointer_if(!busy)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.start_dump(window, cx);
                             })),
@@ -608,19 +612,19 @@ impl Render for DumpPanel {
                     .child(
                         div()
                             .w(px(180.))
-                            .child(Select::new(&self.db_select).small()),
+                            .child(Select::new(&self.db_select).cursor_pointer().small()),
                     )
                     .when(self.ctx.kind() == DriverKind::Postgres, |this| {
                         this.child(
                             div()
                                 .w(px(150.))
-                                .child(Select::new(&self.schema_select).small()),
+                                .child(Select::new(&self.schema_select).cursor_pointer().small()),
                         )
                     })
                     .child(
                         div()
                             .w(px(190.))
-                            .child(Select::new(&self.content_select).small()),
+                            .child(Select::new(&self.content_select).cursor_pointer().small()),
                     ),
             )
             .child(
@@ -630,10 +634,12 @@ impl Render for DumpPanel {
                     .child(div().flex_1().child(Input::new(&self.output_input).small()))
                     .child(
                         Checkbox::new("dump-gzip")
+                            .cursor_pointer()
                             .small()
                             .label("gzip (.gz)")
                             .checked(self.gzip)
                             .disabled(busy)
+                            .pointer_if(!busy)
                             .on_click(cx.listener(|this, v: &bool, window, cx| {
                                 this.gzip = *v;
                                 this.sync_default_extension(window, cx);
@@ -642,10 +648,13 @@ impl Render for DumpPanel {
                     )
                     .child(
                         Button::new("dump-browse")
+                            .cursor_pointer()
                             .small()
                             .ghost()
+                            .icon(crate::icons::BROWSE)
                             .label("Browse…")
                             .disabled(busy)
+                            .pointer_if(!busy)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.browse_output(window, cx);
                             })),
@@ -662,8 +671,10 @@ impl Render for DumpPanel {
                     )))
                     .child(
                         Button::new("dump-sel-all")
+                            .cursor_pointer()
                             .xsmall()
                             .ghost()
+                            .icon(crate::icons::SELECT_ALL)
                             .label("Select all")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.selected_tables =
@@ -673,8 +684,10 @@ impl Render for DumpPanel {
                     )
                     .child(
                         Button::new("dump-sel-none")
+                            .cursor_pointer()
                             .xsmall()
                             .ghost()
+                            .icon(crate::icons::SELECT_NONE)
                             .label("Clear")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.selected_tables.clear();
@@ -706,6 +719,7 @@ impl Render for DumpPanel {
             let table_name = name.clone();
             list = list.child(
                 Checkbox::new(("dump-tbl", ix))
+                    .cursor_pointer()
                     .small()
                     .label(name.clone())
                     .checked(checked)

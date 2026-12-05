@@ -4,6 +4,7 @@
 //! views, routines, triggers and sequences. Read-only, with Copy and
 //! "Open in console".
 
+use crate::pointer::PointerExt as _;
 use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
@@ -333,15 +334,16 @@ impl Render for DdlViewerPanel {
                     .child(
                         div()
                             .w(px(180.))
-                            .child(Select::new(&self.schema_select).small()),
+                            .child(Select::new(&self.schema_select).cursor_pointer().small()),
                     )
                     .child(
                         div()
                             .w(px(320.))
-                            .child(Select::new(&self.object_select).small()),
+                            .child(Select::new(&self.object_select).cursor_pointer().small()),
                     )
                     .child(
                         Button::new("ddl-refresh")
+                            .cursor_pointer()
                             .small()
                             .ghost()
                             .icon(IconName::RefreshCw)
@@ -356,10 +358,12 @@ impl Render for DdlViewerPanel {
                     .child(div().flex_1())
                     .child(
                         Button::new("ddl-copy")
+                            .cursor_pointer()
                             .small()
                             .icon(IconName::Copy)
                             .label("Copy")
                             .disabled(!has_sql)
+                            .pointer_if(has_sql)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(
                                     this.current_sql.clone(),
@@ -368,11 +372,13 @@ impl Render for DdlViewerPanel {
                     )
                     .child(
                         Button::new("ddl-console")
+                            .cursor_pointer()
                             .small()
                             .primary()
                             .icon(IconName::SquareTerminal)
                             .label("Open in console")
                             .disabled(!has_sql)
+                            .pointer_if(has_sql)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let title = this
                                     .object_select

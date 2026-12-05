@@ -481,3 +481,38 @@ async fn blocking_pairs_query_is_valid() {
         Err(e) => assert!(!e.to_string().contains("syntax"), "{e}"),
     }
 }
+
+/// Every Dashboard query runs on a real MySQL server.
+#[tokio::test]
+async fn dashboard_queries_run() {
+    use rowlens_core::DriverKind;
+    use rowlens_drivers::dashboard::*;
+    let Some(conn) = connect().await else {
+        return;
+    };
+    let k = DriverKind::MySql;
+    let mut sqls = vec![
+        server_stats_sql_for(k, Some("x")),
+        mysql_global_status_sql().to_owned(),
+        list_processes_sql_for(k, Some(r"we'ird\db")),
+        list_processes_sql_for(k, None),
+        configuration_sql(k).unwrap().to_owned(),
+    ];
+    // performance_schema may be off on some servers; the Locks tab then
+    // shows a note instead, so only check the query when it is available.
+    if run(
+        &*conn,
+        "SELECT 1 FROM performance_schema.data_locks LIMIT 1",
+        10,
+    )
+    .await
+    .is_ok()
+    {
+        sqls.push(locks_sql_for(k, Some("x")).unwrap());
+    }
+    for sql in sqls {
+        run(&*conn, &sql, 100)
+            .await
+            .unwrap_or_else(|e| panic!("{sql}: {e}"));
+    }
+}
