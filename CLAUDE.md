@@ -26,9 +26,11 @@ cargo test -p rowlens-config -- --ignored   # tests against the real OS keychain
 
 If `ROWLENS_TEST_PG_URL` / `ROWLENS_TEST_MYSQL_URL` are unset, those tests print "skipping" and pass. Shared test helpers are in `crates/*/tests/common/mod.rs`.
 
+CI runs the PG/MySQL integration tests against these TLS-enabled databases. Before pushing, run fmt check, clippy and `cargo test --workspace` with `scripts/test-db.sh up` active, so those tests actually run and are not skipped.
+
 Linux builds need `libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libfreetype-dev`. The Rust toolchain is pinned to 1.100 in `rust-toolchain.toml`, with edition 2024. In the dev profile, dependencies are built at `opt-level = 2` because GPUI is too slow in pure debug builds.
 
-Packaging: `scripts/package.sh` builds Linux/macOS packages into `dist/`, `scripts/package-macos.sh --universal` builds universal macOS packages, and `scripts/package-windows.ps1` builds Windows packages. `.github/workflows/release.yml` builds releases on `v*` tags. `scripts/install.sh` downloads assets from GitHub Releases.
+Packaging: `scripts/package.sh` builds Linux/macOS packages into `dist/`, `scripts/package-macos.sh --universal` builds universal macOS packages, and `scripts/package-windows.ps1` builds Windows packages. `.github/workflows/release.yml` builds releases on `v*` tags. `scripts/generate-manifests.sh [version]` generates Homebrew Cask, Scoop and Winget manifests from `dist/SHA256SUMS`, so run it after packaging. `scripts/install.sh` downloads assets from GitHub Releases.
 
 Runtime env vars: `ROWLENS_DATABASE_URL` connects at startup without saving the connection; `ROWLENS_CONFIG_DIR` overrides the config directory.
 
@@ -79,4 +81,4 @@ Every write the app performs must produce SQL that the user can preview. It must
 - README usage and shortcuts are updated;
 - each report states what was and was not manually verified in the running UI.
 
-`docs/index.html` is the GitHub Pages landing site.
+`docs/index.html` is the GitHub Pages landing site. `docs/LAUNCH_KIT.md`, written in Vietnamese, holds go-to-market and launch material such as the demo script and post copy. It does not describe the code.
