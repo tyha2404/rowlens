@@ -1,0 +1,27 @@
+{
+  "version": "@VERSION@",
+  "description": "Fast, native database IDE written in Rust (GPUI)",
+  "homepage": "https://github.com/tyha2404/rowlens",
+  "license": "Apache-2.0",
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/tyha2404/rowlens/releases/download/v@VERSION@/rowlens-@VERSION@-windows-x86_64.zip",
+      "hash": "@WINDOWS_ZIP_SHA256@"
+    }
+  },
+  "bin": "rowlens.exe",
+  "shortcuts": [
+    [
+      "rowlens.exe",
+      "Rowlens"
+    ]
+  ],
+  "checkver": "github",
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/tyha2404/rowlens/releases/download/v$version/rowlens-$version-windows-x86_64.zip"
+      }
+    }
+  }
+}

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Build macOS release packages into dist/:
-#   Tabula.app
-#   tabula-<version>-macos-<arch>.zip
-#   tabula-<version>-macos-<arch>.dmg
+#   Rowlens.app
+#   rowlens-<version>-macos-<arch>.zip
+#   rowlens-<version>-macos-<arch>.dmg
 #   SHA256SUMS
 #
 # Usage: scripts/package-macos.sh [--no-build] [--universal]
@@ -25,7 +25,7 @@ for arg in "$@"; do
 done
 
 DIST=$ROOT/dist
-APP_BUNDLE=$DIST/Tabula.app
+APP_BUNDLE=$DIST/Rowlens.app
 APP=$APP_BUNDLE/Contents
 rm -rf "$APP_BUNDLE"
 mkdir -p "$APP/MacOS" "$APP/Resources"
@@ -33,14 +33,14 @@ mkdir -p "$APP/MacOS" "$APP/Resources"
 if [ "$UNIVERSAL" -eq 1 ]; then
   ARCH=universal
   if [ "$NO_BUILD" -eq 0 ]; then
-    "$CARGO" build --release --target aarch64-apple-darwin -p tabula-app
-    "$CARGO" build --release --target x86_64-apple-darwin -p tabula-app
+    "$CARGO" build --release --target aarch64-apple-darwin -p rowlens-app
+    "$CARGO" build --release --target x86_64-apple-darwin -p rowlens-app
   fi
-  ARM_BIN=$ROOT/target/aarch64-apple-darwin/release/tabula
-  X64_BIN=$ROOT/target/x86_64-apple-darwin/release/tabula
+  ARM_BIN=$ROOT/target/aarch64-apple-darwin/release/rowlens
+  X64_BIN=$ROOT/target/x86_64-apple-darwin/release/rowlens
   [ -x "$ARM_BIN" ] || { echo "missing $ARM_BIN" >&2; exit 1; }
   [ -x "$X64_BIN" ] || { echo "missing $X64_BIN" >&2; exit 1; }
-  lipo -create "$ARM_BIN" "$X64_BIN" -output "$APP/MacOS/tabula"
+  lipo -create "$ARM_BIN" "$X64_BIN" -output "$APP/MacOS/rowlens"
 else
   HOST_ARCH=$(uname -m)
   case "$HOST_ARCH" in
@@ -49,26 +49,26 @@ else
     *) ARCH=$HOST_ARCH ;;
   esac
   if [ "$NO_BUILD" -eq 0 ]; then
-    "$CARGO" build --release -p tabula-app
+    "$CARGO" build --release -p rowlens-app
   fi
-  BIN=$ROOT/target/release/tabula
+  BIN=$ROOT/target/release/rowlens
   [ -x "$BIN" ] || { echo "missing $BIN (build first)" >&2; exit 1; }
-  cp "$BIN" "$APP/MacOS/tabula"
+  cp "$BIN" "$APP/MacOS/rowlens"
 fi
 
-chmod +x "$APP/MacOS/tabula"
+chmod +x "$APP/MacOS/rowlens"
 sed "s/@VERSION@/$VERSION/g" packaging/macos/Info.plist > "$APP/Info.plist"
 
-# Generate Tabula.icns from packaging/icons/tabula.svg if a renderer + iconutil exist.
+# Generate Rowlens.icns from packaging/icons/rowlens.svg if a renderer + iconutil exist.
 if command -v iconutil >/dev/null; then
-  ICONSET=$(mktemp -d)/Tabula.iconset
+  ICONSET=$(mktemp -d)/Rowlens.iconset
   mkdir -p "$ICONSET"
   render_png() {
     local size=$1 out=$2
     if command -v rsvg-convert >/dev/null; then
-      rsvg-convert -w "$size" -h "$size" packaging/icons/tabula.svg -o "$out"
+      rsvg-convert -w "$size" -h "$size" packaging/icons/rowlens.svg -o "$out"
     elif command -v magick >/dev/null; then
-      magick -background none packaging/icons/tabula.svg -resize "${size}x${size}" "$out"
+      magick -background none packaging/icons/rowlens.svg -resize "${size}x${size}" "$out"
     else
       return 1
     fi
@@ -78,21 +78,21 @@ if command -v iconutil >/dev/null; then
       set -- $pair
       sips -z "$1" "$1" "$ICONSET/icon_512x512@2x.png" --out "$ICONSET/icon_${2}.png" >/dev/null
     done
-    iconutil -c icns "$ICONSET" -o "$APP/Resources/Tabula.icns"
+    iconutil -c icns "$ICONSET" -o "$APP/Resources/Rowlens.icns"
   fi
   rm -rf "$(dirname "$ICONSET")"
 fi
 
 # Optional code signing when APPLE_SIGNING_IDENTITY is provided.
 if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
-  echo "Signing Tabula.app with identity: $APPLE_SIGNING_IDENTITY"
+  echo "Signing Rowlens.app with identity: $APPLE_SIGNING_IDENTITY"
   codesign --force --deep --options runtime --timestamp \
     --sign "$APPLE_SIGNING_IDENTITY" "$APP_BUNDLE"
   codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
 fi
 
-ZIP_NAME="tabula-$VERSION-macos-$ARCH.zip"
-(cd "$DIST" && ditto -c -k --keepParent Tabula.app "$ZIP_NAME")
+ZIP_NAME="rowlens-$VERSION-macos-$ARCH.zip"
+(cd "$DIST" && ditto -c -k --keepParent Rowlens.app "$ZIP_NAME")
 echo "built $DIST/$ZIP_NAME"
 
 # Optional notarization when App Store Connect API credentials are provided.
@@ -101,7 +101,7 @@ if [ -n "${APPLE_SIGNING_IDENTITY:-}" ] \
   && [ -n "${APPLE_NOTARY_KEY_PATH:-}" ] \
   && [ -n "${APPLE_NOTARY_KEY_ID:-}" ] \
   && [ -n "${APPLE_NOTARY_ISSUER_ID:-}" ]; then
-  echo "Notarizing Tabula.app..."
+  echo "Notarizing Rowlens.app..."
   xcrun notarytool submit "$DIST/$ZIP_NAME" \
     --key "$APPLE_NOTARY_KEY_PATH" \
     --key-id "$APPLE_NOTARY_KEY_ID" \
@@ -110,16 +110,16 @@ if [ -n "${APPLE_SIGNING_IDENTITY:-}" ] \
   xcrun stapler staple "$APP_BUNDLE"
   # Re-zip so the distributed archive includes the stapled ticket.
   rm -f "$DIST/$ZIP_NAME"
-  (cd "$DIST" && ditto -c -k --keepParent Tabula.app "$ZIP_NAME")
+  (cd "$DIST" && ditto -c -k --keepParent Rowlens.app "$ZIP_NAME")
   NOTARIZED=1
 fi
 
 if command -v hdiutil >/dev/null; then
-  DMG_NAME="tabula-$VERSION-macos-$ARCH.dmg"
+  DMG_NAME="rowlens-$VERSION-macos-$ARCH.dmg"
   DMG_STAGE=$(mktemp -d)
   cp -R "$APP_BUNDLE" "$DMG_STAGE/"
   ln -s /Applications "$DMG_STAGE/Applications"
-  hdiutil create -volname "Tabula" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DIST/$DMG_NAME" >/dev/null
+  hdiutil create -volname "Rowlens" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DIST/$DMG_NAME" >/dev/null
   rm -rf "$DMG_STAGE"
   if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
     codesign --force --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$DIST/$DMG_NAME"

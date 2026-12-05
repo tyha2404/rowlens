@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Rowlens
+GenericName=Database IDE
+Comment=Query and manage PostgreSQL, MySQL and SQLite databases
+Exec=rowlens
+Icon=rowlens
+Terminal=false
+Categories=Development;Database;IDE;
+Keywords=sql;database;postgres;postgresql;mysql;mariadb;sqlite;query;
+StartupWMClass=rowlens
+StartupNotify=true

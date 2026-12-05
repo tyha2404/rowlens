@@ -1,0 +1,20 @@
+cask "rowlens" do
+  version "@VERSION@"
+  sha256 "@MACOS_DMG_SHA256@"
+
+  url "https://github.com/tyha2404/rowlens/releases/download/v#{version}/rowlens-#{version}-macos-universal.dmg"
+  name "Rowlens"
+  desc "Fast, native database IDE written in Rust (GPUI)"
+  homepage "https://github.com/tyha2404/rowlens"
+
+  depends_on macos: ">= :big_sur"
+
+  app "Rowlens.app"
+
+  zap trash: [
+    "~/Library/Application Support/rowlens",
+    "~/Library/Caches/rowlens",
+    "~/Library/Preferences/app.rowlens.Rowlens.plist",
+    "~/Library/Saved Application State/app.rowlens.Rowlens.savedState",
+  ]
+end
