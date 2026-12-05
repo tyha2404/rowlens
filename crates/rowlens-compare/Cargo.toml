@@ -1,0 +1,16 @@
+[package]
+name = "rowlens-compare"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rowlens-core = { workspace = true }
+rowlens-meta = { path = "../rowlens-meta" }
+rowlens-sql = { workspace = true }
+futures = { workspace = true }
+
+[dev-dependencies]
+# Used only by the env-gated integration tests that apply generated DDL to real databases.
+rowlens-drivers = { workspace = true }
+tokio = { workspace = true }

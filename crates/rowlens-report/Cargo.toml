@@ -1,0 +1,11 @@
+[package]
+name = "rowlens-report"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+printpdf = "0.7"
+serde = { version = "1", features = ["derive"] }
+rowlens-core = { workspace = true }
+ttf-parser = "0.19"

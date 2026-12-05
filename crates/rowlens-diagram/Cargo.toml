@@ -1,0 +1,12 @@
+[package]
+name = "rowlens-diagram"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+rowlens-meta = { path = "../rowlens-meta" }
+rowlens-core = { path = "../rowlens-core" }
+rowlens-sql = { path = "../rowlens-sql" }
+serde_json = "1"

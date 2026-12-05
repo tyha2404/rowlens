@@ -35,11 +35,11 @@ jobs:
           set -eu
           mkdir -p "$RUNNER_TEMP/smoke"
           tar -xzf dist/*.tar.gz -C "$RUNNER_TEMP/smoke"
-          bin=$(ls "$RUNNER_TEMP"/smoke/*/bin/tabula)
+          bin=$(ls "$RUNNER_TEMP"/smoke/*/bin/rowlens)
           ldd "$bin" | (! grep "not found")
           "$bin" --version
           sudo apt-get install -y ./dist/*.deb
-          /usr/bin/tabula --version
+          /usr/bin/rowlens --version
       - uses: actions/upload-artifact@v4
         with:
           name: linux
@@ -91,7 +91,7 @@ jobs:
             printf '%s' "$APPLE_NOTARY_KEY_P8" | base64 --decode > "$NOTARY_KEY_PATH"
             echo "APPLE_NOTARY_KEY_PATH=$NOTARY_KEY_PATH" >> "$GITHUB_ENV"
           fi
-      - name: Build Universal Tabula.app, zip, and dmg
+      - name: Build Universal Rowlens.app, zip, and dmg
         env:
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
@@ -102,7 +102,7 @@ jobs:
           set -eu
           mkdir -p "$RUNNER_TEMP/smoke"
           ditto -x -k dist/*.zip "$RUNNER_TEMP/smoke"
-          bin="$RUNNER_TEMP/smoke/Tabula.app/Contents/MacOS/tabula"
+          bin="$RUNNER_TEMP/smoke/Rowlens.app/Contents/MacOS/rowlens"
           lipo -archs "$bin" | grep -q x86_64
           lipo -archs "$bin" | grep -q arm64
           "$bin" --version
@@ -139,9 +139,9 @@ jobs:
           $zip = Get-ChildItem dist/*.zip | Select-Object -First 1
           $dir = Join-Path $env:RUNNER_TEMP "smoke"
           Expand-Archive $zip.FullName -DestinationPath $dir -Force
-          $exe = Get-ChildItem $dir -Recurse -Filter tabula.exe | Select-Object -First 1
+          $exe = Get-ChildItem $dir -Recurse -Filter rowlens.exe | Select-Object -First 1
           $p = Start-Process $exe.FullName -ArgumentList "--version" -Wait -PassThru -NoNewWindow
-          if ($p.ExitCode -ne 0) { throw "tabula.exe --version exited with $($p.ExitCode)" }
+          if ($p.ExitCode -ne 0) { throw "rowlens.exe --version exited with $($p.ExitCode)" }
       - uses: actions/upload-artifact@v4
         with:
           name: windows
@@ -175,6 +175,6 @@ jobs:
             dist/*.dmg
             dist/*-setup.exe
             dist/SHA256SUMS
-            dist/manifests/homebrew/Casks/tabula.rb
-            dist/manifests/scoop/tabula.json
-            dist/manifests/winget/Tabula.Tabula.yaml
+            dist/manifests/homebrew/Casks/rowlens.rb
+            dist/manifests/scoop/rowlens.json
+            dist/manifests/winget/Rowlens.Rowlens.yaml

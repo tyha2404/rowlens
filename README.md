@@ -1,10 +1,10 @@
-# Tabula
+# Rowlens
 
 **A fast, native database editor for PostgreSQL, MySQL / MariaDB and SQLite.**
 
-Tabula is a desktop SQL client written 100% in Rust. It has no Electron and no JVM, starts quickly, stays light on memory, and runs on macOS, Linux and Windows.
+Rowlens is a desktop SQL client written 100% in Rust. It has no Electron and no JVM, starts quickly, stays light on memory, and runs on macOS, Linux and Windows.
 
-[Download](https://github.com/tyha2404/tabula/releases) · [Website](https://tyha2404.github.io/tabula/) · [Report a bug](https://github.com/tyha2404/tabula/issues)
+[Download](https://github.com/tyha2404/rowlens/releases) · [Website](https://tyha2404.github.io/rowlens/) · [Report a bug](https://github.com/tyha2404/rowlens/issues)
 
 ---
 
@@ -50,10 +50,10 @@ Light and dark themes are included.
 **macOS / Linux**, quick install:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/tyha2404/tabula/master/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/tyha2404/rowlens/master/scripts/install.sh | sh
 ```
 
-Or download a package from [Releases](https://github.com/tyha2404/tabula/releases):
+Or download a package from [Releases](https://github.com/tyha2404/rowlens/releases):
 
 | Platform | Package |
 | --- | --- |
@@ -62,19 +62,19 @@ Or download a package from [Releases](https://github.com/tyha2404/tabula/release
 | Windows | `-setup.exe` installer, portable `.zip` |
 
 > **macOS:** if the app is blocked as coming from an unidentified developer, run
-> `xattr -cr /Applications/Tabula.app` once.
+> `xattr -cr /Applications/Rowlens.app` once.
 
 ---
 
 ## Getting started
 
-1. Open Tabula and click **Connections**.
+1. Open Rowlens and click **Connections**.
 2. Pick the database type, fill in the host and user (or paste a connection URL and click **Fill form**).
 3. Click **Test Connection**, then **Save & Connect**.
 4. Double-click a table in the explorer to see its data, or type SQL in the console and press `Ctrl+Enter`.
 
-To connect without saving anything, start Tabula with
-`TABULA_DATABASE_URL=postgres://user:pass@host/db`.
+To connect without saving anything, start Rowlens with
+`ROWLENS_DATABASE_URL=postgres://user:pass@host/db`.
 
 ---
 
@@ -104,9 +104,9 @@ On macOS use `Cmd` instead of `Ctrl` (except `Ctrl+Space`).
 You need [Rust](https://rustup.rs) (the version is pinned in `rust-toolchain.toml`).
 
 ```sh
-git clone https://github.com/tyha2404/tabula.git
-cd tabula
-cargo run -p tabula-app
+git clone https://github.com/tyha2404/rowlens.git
+cd rowlens
+cargo run -p rowlens-app
 ```
 
 On Linux, install these libraries first:
@@ -137,7 +137,7 @@ cargo test --workspace
 scripts/test-db.sh down
 ```
 
-The code is a Cargo workspace in `crates/`. Database drivers are in `tabula-drivers`, SQL tooling in `tabula-sql`, and the desktop UI (built with [GPUI](https://www.gpui.rs)) in `tabula-app`. See [CLAUDE.md](CLAUDE.md) for an architecture overview.
+The code is a Cargo workspace in `crates/`. Database drivers are in `rowlens-drivers`, SQL tooling in `rowlens-sql`, and the desktop UI (built with [GPUI](https://www.gpui.rs)) in `rowlens-app`. See [CLAUDE.md](CLAUDE.md) for an architecture overview.
 
 ---
 

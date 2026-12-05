@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Tabula — Fast, Native Database IDE in Rust</title>
+  <title>Rowlens — Fast, Native Database IDE in Rust</title>
   <meta name="description" content="A fast, native database IDE written 100% in Rust (GPUI) for PostgreSQL, MySQL/MariaDB, and SQLite. Production safety, streaming result grid, inline editing, SSH tunnels, and AI assistant." />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256' width='256' height='256'%3E %3Crect x='16' y='16' width='224' height='224' rx='52' fill='%2318181b'/%3E %3Crect x='52' y='60' width='152' height='136' rx='16' fill='none' stroke='%2352525b' stroke-width='10'/%3E %3Cpath d='M52 104h152M104 60v136M156 60v136' stroke='%2352525b' stroke-width='10'/%3E %3Cpath d='M146 36 82 140h44l-16 80 66-108h-46Z' fill='%23facc15' stroke='%2318181b' stroke-width='12' stroke-linejoin='round' paint-order='stroke'/%3E %3C/svg%3E" />
   <style>
@@ -346,13 +346,13 @@
           <path d="M52 104h152M104 60v136M156 60v136" stroke="#52525b" stroke-width="10"/>
           <path d="M146 36 82 140h44l-16 80 66-108h-46Z" fill="#facc15" stroke="#18181b" stroke-width="12" stroke-linejoin="round" paint-order="stroke"/>
         </svg>
-        <span>Tabula</span>
+        <span>Rowlens</span>
       </a>
       <nav class="nav-links">
         <a href="#features">Features</a>
         <a href="#why-rust">Why Rust</a>
-        <a href="https://github.com/tyha2404/tabula/releases">Releases</a>
-        <a class="btn" href="https://github.com/tyha2404/tabula">GitHub</a>
+        <a href="https://github.com/tyha2404/rowlens/releases">Releases</a>
+        <a class="btn" href="https://github.com/tyha2404/rowlens">GitHub</a>
       </nav>
     </div>
   </header>
@@ -366,8 +366,8 @@
         Instant startup, streaming result grids, inline editing, SSH tunnels, Production safety prompts, and an AI assistant.
       </p>
       <div class="hero-actions">
-        <a class="btn btn-primary" href="https://github.com/tyha2404/tabula/releases">Download Latest Release</a>
-        <a class="btn" href="https://github.com/tyha2404/tabula">Star on GitHub</a>
+        <a class="btn btn-primary" href="https://github.com/tyha2404/rowlens/releases">Download Latest Release</a>
+        <a class="btn" href="https://github.com/tyha2404/rowlens">Star on GitHub</a>
       </div>
 
       <div class="install-box">
@@ -378,7 +378,7 @@
           <button class="tab-btn" data-os="cargo">Cargo</button>
         </div>
         <div class="install-body">
-          <code class="install-cmd" id="install-cmd">curl -fsSL https://raw.githubusercontent.com/tyha2404/tabula/master/scripts/install.sh | sh</code>
+          <code class="install-cmd" id="install-cmd">curl -fsSL https://raw.githubusercontent.com/tyha2404/rowlens/master/scripts/install.sh | sh</code>
           <button class="copy-btn" id="copy-btn">Copy</button>
         </div>
         <div class="install-note" id="install-note">
@@ -386,7 +386,7 @@
         </div>
       </div>
 
-      <div class="mockup" aria-label="Tabula IDE preview">
+      <div class="mockup" aria-label="Rowlens IDE preview">
         <div class="mockup-bar">
           <div class="dots"><span class="dot"></span><span class="dot"></span><span class="dot"></span></div>
           <span>prod-postgres (us-east-1) &middot; Tx: Manual</span>
@@ -415,7 +415,7 @@
               <tbody>
                 <tr><td>1042</td><td>alice@acme.dev</td><td>pro</td><td>active</td></tr>
                 <tr><td>1041</td><td>bob@startup.io</td><td class="edited-cell">enterprise (staged)</td><td>active</td></tr>
-                <tr><td>1040</td><td>minh@tabula.dev</td><td>pro</td><td>trialing</td></tr>
+                <tr><td>1040</td><td>minh@rowlens.dev</td><td>pro</td><td>trialing</td></tr>
               </tbody>
             </table>
           </div>
@@ -426,7 +426,7 @@
     <section id="why-rust">
       <div class="section-title">
         <h2>Built for Speed, Safety, and Trust</h2>
-        <p>Why developers switch from heavy JVM or Electron SQL clients to Tabula.</p>
+        <p>Why developers switch from heavy JVM or Electron SQL clients to Rowlens.</p>
       </div>
       <div class="cards-3">
         <div class="card">
@@ -471,11 +471,11 @@
 
   <footer>
     <div class="container footer-inner">
-      <div>Tabula &middot; Apache-2.0 License</div>
+      <div>Rowlens &middot; Apache-2.0 License</div>
       <div class="footer-links">
-        <a href="https://github.com/tyha2404/tabula">GitHub</a>
-        <a href="https://github.com/tyha2404/tabula/releases">Downloads</a>
-        <a href="https://github.com/tyha2404/tabula/issues">Issues</a>
+        <a href="https://github.com/tyha2404/rowlens">GitHub</a>
+        <a href="https://github.com/tyha2404/rowlens/releases">Downloads</a>
+        <a href="https://github.com/tyha2404/rowlens/issues">Issues</a>
       </div>
     </div>
   </footer>
@@ -483,19 +483,19 @@
   <script>
     const commands = {
       macos: {
-        cmd: "curl -fsSL https://raw.githubusercontent.com/tyha2404/tabula/master/scripts/install.sh | sh",
+        cmd: "curl -fsSL https://raw.githubusercontent.com/tyha2404/rowlens/master/scripts/install.sh | sh",
         note: "Installs the Universal macOS app or Linux portable bundle. No Java or Electron runtime required."
       },
       brew: {
-        cmd: "brew install --cask tyha2404/tabula/tabula",
-        note: "Requires your Homebrew tap (homebrew-tabula) populated with the generated tabula.rb Cask."
+        cmd: "brew install --cask tyha2404/rowlens/rowlens",
+        note: "Requires your Homebrew tap (homebrew-rowlens) populated with the generated rowlens.rb Cask."
       },
       windows: {
-        cmd: "winget install Tabula.Tabula",
-        note: "Or download tabula-*-windows-x86_64-setup.exe / .zip directly from GitHub Releases."
+        cmd: "winget install Rowlens.Rowlens",
+        note: "Or download rowlens-*-windows-x86_64-setup.exe / .zip directly from GitHub Releases."
       },
       cargo: {
-        cmd: "cargo install --git https://github.com/tyha2404/tabula tabula-app --locked",
+        cmd: "cargo install --git https://github.com/tyha2404/rowlens rowlens-app --locked",
         note: "Builds from source with Rust 1.100+."
       }
     };

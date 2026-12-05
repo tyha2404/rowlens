@@ -6965,6 +6965,200 @@ dependencies = [
 ]
 
 [[package]]
+name = "rowlens-ai"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "reqwest",
+ "rowlens-sql",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "rowlens-app"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "chrono",
+ "dirs 7.0.0",
+ "futures",
+ "gpui-kit",
+ "lsp-types",
+ "rowlens-ai",
+ "rowlens-compare",
+ "rowlens-config",
+ "rowlens-core",
+ "rowlens-diagram",
+ "rowlens-drivers",
+ "rowlens-export",
+ "rowlens-introspect",
+ "rowlens-meta",
+ "rowlens-report",
+ "rowlens-sql",
+ "rowlens-transfer",
+ "serde",
+ "serde_json",
+ "similar 3.2.1",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
+name = "rowlens-compare"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "rowlens-core",
+ "rowlens-drivers",
+ "rowlens-meta",
+ "rowlens-sql",
+ "tokio",
+]
+
+[[package]]
+name = "rowlens-config"
+version = "0.1.0"
+dependencies = [
+ "dirs 7.0.0",
+ "keyring",
+ "rowlens-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "toml 1.2.3+spec-1.1.0",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "rowlens-core"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "futures",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "url",
+]
+
+[[package]]
+name = "rowlens-diagram"
+version = "0.1.0"
+dependencies = [
+ "rowlens-core",
+ "rowlens-meta",
+ "rowlens-sql",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "rowlens-drivers"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "chrono",
+ "dirs 7.0.0",
+ "fallible-iterator 0.2.0",
+ "futures",
+ "mysql_async",
+ "postgres-protocol",
+ "rowlens-core",
+ "rowlens-sql",
+ "rusqlite",
+ "russh",
+ "rustls",
+ "rustls-native-certs",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-postgres",
+ "tokio-postgres-rustls",
+ "tracing",
+ "uuid",
+ "webpki-roots",
+]
+
+[[package]]
+name = "rowlens-export"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "futures",
+ "rowlens-core",
+ "rowlens-drivers",
+ "rowlens-sql",
+ "rust_xlsxwriter",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "zip 7.4.0",
+]
+
+[[package]]
+name = "rowlens-introspect"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "rowlens-core",
+ "rowlens-drivers",
+ "rowlens-meta",
+ "rowlens-sql",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "rowlens-meta"
+version = "0.1.0"
+dependencies = [
+ "rowlens-sql",
+ "serde",
+]
+
+[[package]]
+name = "rowlens-report"
+version = "0.1.0"
+dependencies = [
+ "printpdf",
+ "rowlens-core",
+ "serde",
+ "ttf-parser 0.19.2",
+]
+
+[[package]]
+name = "rowlens-sql"
+version = "0.1.0"
+
+[[package]]
+name = "rowlens-transfer"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "calamine",
+ "futures",
+ "rowlens-core",
+ "rowlens-drivers",
+ "rowlens-export",
+ "rust_xlsxwriter",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "roxmltree"
 version = "0.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8258,200 +8452,6 @@ checksum = "8e1d1b10ced5ca923a1fcb8d03e96b8d3268065d724548c0211415ff6ac6bac4"
 dependencies = [
  "core-foundation-sys",
  "libc",
-]
-
-[[package]]
-name = "tabula-ai"
-version = "0.1.0"
-dependencies = [
- "futures",
- "reqwest",
- "rustls",
- "serde",
- "serde_json",
- "tabula-sql",
- "tokio",
-]
-
-[[package]]
-name = "tabula-app"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "chrono",
- "dirs 7.0.0",
- "futures",
- "gpui-kit",
- "lsp-types",
- "serde",
- "serde_json",
- "similar 3.2.1",
- "tabula-ai",
- "tabula-compare",
- "tabula-config",
- "tabula-core",
- "tabula-diagram",
- "tabula-drivers",
- "tabula-export",
- "tabula-introspect",
- "tabula-meta",
- "tabula-report",
- "tabula-sql",
- "tabula-transfer",
- "tempfile",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "uuid",
-]
-
-[[package]]
-name = "tabula-compare"
-version = "0.1.0"
-dependencies = [
- "futures",
- "tabula-core",
- "tabula-drivers",
- "tabula-meta",
- "tabula-sql",
- "tokio",
-]
-
-[[package]]
-name = "tabula-config"
-version = "0.1.0"
-dependencies = [
- "dirs 7.0.0",
- "keyring",
- "serde",
- "serde_json",
- "tabula-core",
- "tempfile",
- "thiserror 2.0.21",
- "toml 1.2.3+spec-1.1.0",
- "tracing",
- "uuid",
-]
-
-[[package]]
-name = "tabula-core"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "futures",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "url",
-]
-
-[[package]]
-name = "tabula-diagram"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "tabula-core",
- "tabula-meta",
- "tabula-sql",
-]
-
-[[package]]
-name = "tabula-drivers"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "bytes",
- "chrono",
- "dirs 7.0.0",
- "fallible-iterator 0.2.0",
- "futures",
- "mysql_async",
- "postgres-protocol",
- "rusqlite",
- "russh",
- "rustls",
- "rustls-native-certs",
- "serde_json",
- "tabula-core",
- "tabula-sql",
- "tempfile",
- "tokio",
- "tokio-postgres",
- "tokio-postgres-rustls",
- "tracing",
- "uuid",
- "webpki-roots",
-]
-
-[[package]]
-name = "tabula-export"
-version = "0.1.0"
-dependencies = [
- "flate2",
- "futures",
- "rust_xlsxwriter",
- "serde_json",
- "tabula-core",
- "tabula-drivers",
- "tabula-sql",
- "tempfile",
- "tokio",
- "zip 7.4.0",
-]
-
-[[package]]
-name = "tabula-introspect"
-version = "0.1.0"
-dependencies = [
- "futures",
- "tabula-core",
- "tabula-drivers",
- "tabula-meta",
- "tabula-sql",
- "tempfile",
- "tokio",
-]
-
-[[package]]
-name = "tabula-meta"
-version = "0.1.0"
-dependencies = [
- "serde",
- "tabula-sql",
-]
-
-[[package]]
-name = "tabula-report"
-version = "0.1.0"
-dependencies = [
- "printpdf",
- "serde",
- "tabula-core",
- "ttf-parser 0.19.2",
-]
-
-[[package]]
-name = "tabula-sql"
-version = "0.1.0"
-
-[[package]]
-name = "tabula-transfer"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "calamine",
- "futures",
- "rust_xlsxwriter",
- "serde",
- "serde_json",
- "tabula-core",
- "tabula-drivers",
- "tabula-export",
- "tempfile",
- "tokio",
- "tracing",
 ]
 
 [[package]]

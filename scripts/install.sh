@@ -1,9 +1,9 @@
 #!/usr/bin/env sh
 set -eu
 
-REPO="${TABULA_REPO:-tyha2404/tabula}"
-VERSION="${TABULA_VERSION:-latest}"
-PREFIX="${TABULA_PREFIX:-$HOME/.local}"
+REPO="${ROWLENS_REPO:-tyha2404/rowlens}"
+VERSION="${ROWLENS_VERSION:-latest}"
+PREFIX="${ROWLENS_PREFIX:-$HOME/.local}"
 
 OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
 ARCH="$(uname -m)"
@@ -18,8 +18,8 @@ if [ "$VERSION" = "latest" ]; then
   case "$TAG" in
     v*) VERSION="$TAG" ;;
     *)
-      echo "tabula: no release published yet at https://github.com/$REPO/releases." >&2
-      echo "Build from source instead: cargo install --git https://github.com/$REPO tabula-app" >&2
+      echo "rowlens: no release published yet at https://github.com/$REPO/releases." >&2
+      echo "Build from source instead: cargo install --git https://github.com/$REPO rowlens-app" >&2
       exit 1
       ;;
   esac
@@ -32,36 +32,36 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 
 case "$OS" in
   linux)
-    URL="${BASE_URL}/tabula-${VER}-linux-${ARCH}.tar.gz"
-    echo "Downloading Tabula from $URL..."
-    curl -fsSL "$URL" -o "$TMP_DIR/tabula.tar.gz"
-    tar -xzf "$TMP_DIR/tabula.tar.gz" -C "$TMP_DIR"
-    PREFIX="$PREFIX" sh "$TMP_DIR"/tabula-*/install.sh
+    URL="${BASE_URL}/rowlens-${VER}-linux-${ARCH}.tar.gz"
+    echo "Downloading Rowlens from $URL..."
+    curl -fsSL "$URL" -o "$TMP_DIR/rowlens.tar.gz"
+    tar -xzf "$TMP_DIR/rowlens.tar.gz" -C "$TMP_DIR"
+    PREFIX="$PREFIX" sh "$TMP_DIR"/rowlens-*/install.sh
     ;;
   darwin)
     MAC_ARCH="$ARCH"
     [ "$MAC_ARCH" = "aarch64" ] && MAC_ARCH="arm64"
-    URL="${BASE_URL}/tabula-${VER}-macos-universal.zip"
-    if ! curl -fsSL "$URL" -o "$TMP_DIR/tabula.zip" 2>/dev/null; then
-      URL="${BASE_URL}/tabula-${VER}-macos-${MAC_ARCH}.zip"
-      echo "Downloading Tabula from $URL..."
-      curl -fsSL "$URL" -o "$TMP_DIR/tabula.zip"
+    URL="${BASE_URL}/rowlens-${VER}-macos-universal.zip"
+    if ! curl -fsSL "$URL" -o "$TMP_DIR/rowlens.zip" 2>/dev/null; then
+      URL="${BASE_URL}/rowlens-${VER}-macos-${MAC_ARCH}.zip"
+      echo "Downloading Rowlens from $URL..."
+      curl -fsSL "$URL" -o "$TMP_DIR/rowlens.zip"
     else
-      echo "Downloaded Tabula from $URL"
+      echo "Downloaded Rowlens from $URL"
     fi
-    ditto -x -k "$TMP_DIR/tabula.zip" "$TMP_DIR/app"
-    if [ -n "${TABULA_APP_DIR:-}" ]; then
-      APP_DIR="$TABULA_APP_DIR"
+    ditto -x -k "$TMP_DIR/rowlens.zip" "$TMP_DIR/app"
+    if [ -n "${ROWLENS_APP_DIR:-}" ]; then
+      APP_DIR="$ROWLENS_APP_DIR"
     elif [ -w /Applications ]; then
       APP_DIR="/Applications"
     else
       APP_DIR="$HOME/Applications"
     fi
     mkdir -p "$APP_DIR"
-    rm -rf "$APP_DIR/Tabula.app"
-    mv "$TMP_DIR/app/Tabula.app" "$APP_DIR/Tabula.app"
-    xattr -cr "$APP_DIR/Tabula.app" 2>/dev/null || true
-    echo "Installed Tabula.app to $APP_DIR/Tabula.app"
+    rm -rf "$APP_DIR/Rowlens.app"
+    mv "$TMP_DIR/app/Rowlens.app" "$APP_DIR/Rowlens.app"
+    xattr -cr "$APP_DIR/Rowlens.app" 2>/dev/null || true
+    echo "Installed Rowlens.app to $APP_DIR/Rowlens.app"
     ;;
   *)
     echo "Unsupported OS: $OS" >&2

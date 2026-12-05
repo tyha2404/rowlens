@@ -1,4 +1,4 @@
-# Tabula — Đặc tả các Sprint còn lại (S7 → S19)
+# Rowlens — Đặc tả các Sprint còn lại (S7 → S19)
 
 > Phiên bản tài liệu: 1.0 · Ngày: 2026-12-03 · Trạng thái hiện tại: **MVP hoàn tất (S1–S6)** +
 > sửa dữ liệu trên lưới, nhiều database trong một kết nối, lọc theo cột, tìm/focus trong Explorer.
@@ -37,7 +37,7 @@
 
 | Khu vực | Đã có |
 |---|---|
-| Crates | `tabula-core` (cấu hình, `Driver`/`Connection`, `Value`), `tabula-drivers` (PostgreSQL, MySQL/MariaDB, SQLite, SSH tunnel), `tabula-config` (connections, consoles, history, settings, keychain), `tabula-sql` (lexer, splitter, analyzer, completion, `editable_source`), `tabula-export` (CSV/TSV/JSON/SQL INSERT/Markdown), `tabula-app` (GPUI + gpui-kit) |
+| Crates | `rowlens-core` (cấu hình, `Driver`/`Connection`, `Value`), `rowlens-drivers` (PostgreSQL, MySQL/MariaDB, SQLite, SSH tunnel), `rowlens-config` (connections, consoles, history, settings, keychain), `rowlens-sql` (lexer, splitter, analyzer, completion, `editable_source`), `rowlens-export` (CSV/TSV/JSON/SQL INSERT/Markdown), `rowlens-app` (GPUI + gpui-kit) |
 | Kết nối | Connection manager, keychain, TLS (libpq `sslmode`), SSH tunnel (agent/password/key, known_hosts TOFU), môi trường Dev/Staging/Prod, read-only, nhiều database trong một kết nối (PG), ô chọn database theo console |
 | Console | Tab console với session riêng, chạy câu tại con trỏ/script, transaction Auto/Manual, xác nhận câu lệnh nguy hiểm, lỗi có dòng/cột, gợi ý code theo metadata, Query History |
 | Lưới kết quả | Stream theo batch, sắp xếp/lọc client-side, lọc theo cột (điều kiện hoặc danh sách giá trị, kiểu Valentina), menu chuột phải, copy/export, value viewer, **sửa dữ liệu** (UPDATE/INSERT/DELETE theo khoá chính, transactional, RETURNING) |
@@ -53,8 +53,8 @@
 
 - **100% Rust.** Không dùng thư viện cần runtime C/C++ ngoài (OCI, ODBC, libpq...). Ngoại lệ phải
   ghi rõ trong sprint (ví dụ `ring`, SQLite bundled vốn đã dùng).
-- **Logic thuần nằm ở crate thư viện** (`tabula-sql`, `tabula-core`, crate mới), có unit test.
-  `tabula-app` chỉ giữ UI và nối dây.
+- **Logic thuần nằm ở crate thư viện** (`rowlens-sql`, `rowlens-core`, crate mới), có unit test.
+  `rowlens-app` chỉ giữ UI và nối dây.
 - **Driver mở rộng qua trait.** Tính năng mới cần dữ liệu từ server thì thêm method vào
   `Connection` (có default `Unsupported` khi hợp lý) và cài cho đủ PG/MySQL/SQLite + `Tunneled`.
 - **Không chặn UI thread.** I/O đi qua `runtime::run`, tác vụ nặng CPU đi qua `background_spawn`.
@@ -131,12 +131,12 @@ lớn ở phía server, đi theo khoá ngoại, xem từng bản ghi, thao tác 
 
 **Thiết kế kỹ thuật**
 
-- `tabula-sql`: module `rewrite` — bọc truy vấn gốc thành
+- `rowlens-sql`: module `rewrite` — bọc truy vấn gốc thành
   `SELECT * FROM (<query>) t WHERE … ORDER BY … LIMIT … OFFSET …` cho truy vấn tuỳ ý; với tab
   bảng thì sinh trực tiếp `SELECT * FROM schema.table WHERE …`. Dịch `ColumnFilter` → biểu thức
-  SQL theo dialect (literal qua `tabula_export::sql_literal`, so sánh không phân biệt hoa thường:
+  SQL theo dialect (literal qua `rowlens_export::sql_literal`, so sánh không phân biệt hoa thường:
   `ILIKE` cho PG, `LIKE` + collation cho MySQL, `LIKE` cho SQLite).
-- `tabula-core`: `ColumnInfo` thêm `foreign_key: Option<ForeignKeyRef>`; trait thêm
+- `rowlens-core`: `ColumnInfo` thêm `foreign_key: Option<ForeignKeyRef>`; trait thêm
   `list_foreign_keys(schema)` (dùng chung với S8).
 - `grid.rs`: model selection vùng `(row_range, col_range)`; `PendingEdits` nhận batch thay đổi.
 - `edit.rs`: `EditTarget` thêm chế độ optimistic (lưu giá trị gốc của cột đã sửa); hỗ trợ nhiều
@@ -179,12 +179,12 @@ diện; cache metadata lưu xuống đĩa.
 
 **Thiết kế kỹ thuật**
 
-- Crate mới **`tabula-meta`**: mô hình đối tượng (`Table`, `Column`, `Index`, `Constraint`,
+- Crate mới **`rowlens-meta`**: mô hình đối tượng (`Table`, `Column`, `Index`, `Constraint`,
   `Routine`, `Trigger`, `Sequence`, `View`…), serialize (bincode/serde) cho cache đĩa, và
-  **DDL generator theo dialect**. `tabula_sql::Catalog` trở thành view rút gọn của mô hình này.
+  **DDL generator theo dialect**. `rowlens_sql::Catalog` trở thành view rút gọn của mô hình này.
 - `Connection`: thêm `introspect(schema, kinds) -> SchemaObjects` (một lần quét theo loại, tránh
   N+1), cài cho PG (pg_catalog), MySQL (information_schema), SQLite (pragma).
-- `tabula-sql::ddl_diff` (dùng lại ở S12): từ mô hình cũ và mới sinh `ALTER` tối thiểu, có test
+- `rowlens-sql::ddl_diff` (dùng lại ở S12): từ mô hình cũ và mới sinh `ALTER` tối thiểu, có test
   khứ hồi (generate → apply → introspect → so sánh).
 
 **Tiêu chí chấp nhận**
@@ -227,7 +227,7 @@ refactor, tham số truy vấn, xem kế hoạch thực thi.
 
 **Thiết kế kỹ thuật**
 
-- `tabula-sql`: **parser chịu lỗi** sinh AST rút gọn (statement → clauses → table refs → column
+- `rowlens-sql`: **parser chịu lỗi** sinh AST rút gọn (statement → clauses → table refs → column
   refs, kèm span) trên nền lexer hiện có. Dùng chung cho formatter, inspections, điều hướng,
   completion. Không phụ thuộc parser C.
 - Inspections chạy nền theo debounce (~300 ms) trên tab đang mở; trả về `Vec<Diagnostic>` hiển thị
@@ -264,11 +264,11 @@ refactor, tham số truy vấn, xem kế hoạch thực thi.
 
 **Thiết kế kỹ thuật**
 
-- `tabula-export`: thêm writer `xlsx` (crate `rust_xlsxwriter`, thuần Rust), `xml`, `html`, `jsonl`.
-- Crate mới **`tabula-transfer`**: reader (CSV qua `csv`, Excel qua `calamine`, JSON qua `serde_json`
+- `rowlens-export`: thêm writer `xlsx` (crate `rust_xlsxwriter`, thuần Rust), `xml`, `html`, `jsonl`.
+- Crate mới **`rowlens-transfer`**: reader (CSV qua `csv`, Excel qua `calamine`, JSON qua `serde_json`
   stream) → pipeline `RowSource → Transform → RowSink`; sink ghi bằng multi-row `INSERT`
   (PG có thể dùng `COPY FROM STDIN` qua tokio-postgres).
-- Bảng map kiểu giữa các dialect ở `tabula-meta`.
+- Bảng map kiểu giữa các dialect ở `rowlens-meta`.
 - `Connection::open_cursor(sql)` / server-side cursor cho export lớn (PG `DECLARE CURSOR`,
   MySQL stream unbuffered, SQLite step).
 
@@ -293,12 +293,12 @@ Diagram Editor + DataGrip Diagrams).
 - **Ký hiệu:** crow's foot, IDEF1X (tuỳ chọn), cardinality theo nullability/unique.
 - **Forward engineering:** thêm bảng/cột/quan hệ trên sơ đồ → sinh DDL (dùng generator S8) → xem
   trước → áp dụng; đồng bộ sơ đồ ↔ CSDL (hiện chênh lệch, dùng diff S12).
-- **Lưu sơ đồ** (`.tabula-diagram`, JSON: vị trí, màu, nhóm) cạnh project; export **PNG, SVG, PDF**.
+- **Lưu sơ đồ** (`.rowlens-diagram`, JSON: vị trí, màu, nhóm) cạnh project; export **PNG, SVG, PDF**.
 - Mở sơ đồ từ Explorer (chuột phải schema → "Show diagram").
 
 **Thiết kế kỹ thuật**
 
-- Crate mới **`tabula-diagram`**: mô hình sơ đồ, thuật toán layout (thuần Rust; tham khảo Sugiyama
+- Crate mới **`rowlens-diagram`**: mô hình sơ đồ, thuật toán layout (thuần Rust; tham khảo Sugiyama
   cho layered), hit-testing, định tuyến đường nối tránh bảng (orthogonal routing).
 - UI: element GPUI tự vẽ (`canvas` / custom `Element`) với paint path; virtual hoá khi > 300 bảng.
 - Export SVG tự sinh từ mô hình; PNG qua render offscreen (`resvg`/`tiny-skia`, thuần Rust).
@@ -333,9 +333,9 @@ phần chỉnh sửa (forward) có thể sang sprint sau nếu trễ.
 
 **Thiết kế kỹ thuật**
 
-- `tabula-meta::diff`: so sánh mô hình đối tượng (khớp theo tên, phát hiện đổi tên theo heuristic
+- `rowlens-meta::diff`: so sánh mô hình đối tượng (khớp theo tên, phát hiện đổi tên theo heuristic
   có xác nhận), sinh `Vec<Change>` → `ddl_diff` sinh SQL theo dialect đích.
-- Data compare: crate `tabula-transfer` (đọc stream có sắp xếp theo PK), so khối bằng hash
+- Data compare: crate `rowlens-transfer` (đọc stream có sắp xếp theo PK), so khối bằng hash
   (`xxhash`/`blake3`), merge-join hai luồng.
 
 **Tiêu chí chấp nhận**
@@ -361,8 +361,8 @@ phần chỉnh sửa (forward) có thể sang sprint sau nếu trễ.
 
 **Thiết kế kỹ thuật**
 
-- Mô hình `QueryModel` trong `tabula-sql` ⇄ AST S9 (render và parse); canvas dùng lại engine
-  vẽ/kéo của `tabula-diagram` (S11).
+- Mô hình `QueryModel` trong `rowlens-sql` ⇄ AST S9 (render và parse); canvas dùng lại engine
+  vẽ/kéo của `rowlens-diagram` (S11).
 
 **Tiêu chí chấp nhận**
 
@@ -382,11 +382,11 @@ phần chỉnh sửa (forward) có thể sang sprint sau nếu trễ.
 - Nguồn dữ liệu: truy vấn SQL (có tham số S9) hoặc truy vấn từ Query Builder.
 - **Xem trước** trong app; **xuất PDF**, HTML, PNG; in.
 - **Biểu đồ** trong báo cáo và trong lưới kết quả (cột, đường, tròn) từ kết quả truy vấn.
-- Lưu report (`.tabula-report`, JSON), chạy lại với tham số; tuỳ chọn chạy định kỳ (xem S17).
+- Lưu report (`.rowlens-report`, JSON), chạy lại với tham số; tuỳ chọn chạy định kỳ (xem S17).
 
 **Thiết kế kỹ thuật**
 
-- Crate mới **`tabula-report`**: mô hình layout, engine phân trang, renderer ra PDF (thuần Rust,
+- Crate mới **`rowlens-report`**: mô hình layout, engine phân trang, renderer ra PDF (thuần Rust,
   ví dụ `printpdf`/`krilla`), HTML và ảnh (dùng chung `tiny-skia` với S11). Font nhúng, hỗ trợ
   tiếng Việt (Unicode, shaping).
 
@@ -414,7 +414,7 @@ phần chỉnh sửa (forward) có thể sang sprint sau nếu trễ.
   (PG `pg_stat_statements` nếu có), biến cấu hình server (chỉ đọc + tìm kiếm).
 - **Maintenance:** VACUUM/ANALYZE/REINDEX (PG), OPTIMIZE/ANALYZE TABLE (MySQL), VACUUM/integrity
   check (SQLite).
-- **Backup / Restore:** dump logic (schema + dữ liệu) ra file SQL bằng engine export của Tabula
+- **Backup / Restore:** dump logic (schema + dữ liệu) ra file SQL bằng engine export của Rowlens
   (không cần `pg_dump`); restore = chạy script có tiến độ; tuỳ chọn gọi `pg_dump`/`mysqldump` nếu
   có trên máy (ghi rõ là công cụ ngoài).
 
@@ -447,8 +447,8 @@ ODBC chung. Ghi nhận để xem xét lại nếu có driver thuần Rust.
 
 **Thiết kế kỹ thuật**
 
-- `DriverKind` mở rộng; `Dialect` mới trong `tabula-sql` (lexer: `[ident]` và `GO` cho T-SQL…).
-- Tách khái niệm **SQL driver** và **non-SQL driver** (Mongo/Redis) trong `tabula-core`: trait
+- `DriverKind` mở rộng; `Dialect` mới trong `rowlens-sql` (lexer: `[ident]` và `GO` cho T-SQL…).
+- Tách khái niệm **SQL driver** và **non-SQL driver** (Mongo/Redis) trong `rowlens-core`: trait
   `Connection` hiện có cho SQL; trait riêng `DocumentConnection` / `KeyValueConnection`, mỗi loại có
   view UI riêng.
 - Ma trận khả năng (`Capabilities`): transaction, sửa dữ liệu, schema, explain… để UI tự ẩn/hiện.
@@ -508,7 +508,7 @@ trọng quyền riêng tư.
 
 **Thiết kế kỹ thuật**
 
-- Crate mới **`tabula-ai`**: client Claude API (streaming), mặc định model mới nhất
+- Crate mới **`rowlens-ai`**: client Claude API (streaming), mặc định model mới nhất
   (`claude-opus-5-5` cho chất lượng, `claude-haiku-5-5` cho gợi ý nhanh), cho phép đổi trong Settings;
   dựng prompt có ngữ cảnh schema rút gọn (giới hạn token, ưu tiên bảng liên quan theo tên/FK).
 - Kiểm tra SQL sinh ra bằng parser S9 và `analyze` (đánh dấu câu nguy hiểm như mọi câu khác).
@@ -600,7 +600,7 @@ trọng quyền riêng tư.
 | B11 | TOFU host key không hỏi người dùng | S17 |
 | B12 | Chưa lọc danh sách database theo mẫu | S17 |
 | B13 | macOS/Windows build chưa từng chạy; chưa có file `LICENSE`; `Maintainer` của `.deb` là placeholder | S19 (license và maintainer cần chủ dự án quyết định) |
-| B14 | DataTable của gpui-component: menu chuột phải không mở trên ô (đã vá phía Tabula), chưa có chọn vùng | Báo upstream; S7 cân nhắc fork |
+| B14 | DataTable của gpui-component: menu chuột phải không mở trên ô (đã vá phía Rowlens), chưa có chọn vùng | Báo upstream; S7 cân nhắc fork |
 | B15 | Kiểm thử UI hiện chạy thủ công bằng script XTest | S19: đưa vào CI (Xvfb + script) |
 
 ---

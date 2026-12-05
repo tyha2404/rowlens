@@ -8,10 +8,10 @@
 # works while verify-full is expected to fail.
 set -euo pipefail
 
-PG=tabula-test-pg
-MY=tabula-test-mysql
-PG_URL="postgres://tabula:tabula@localhost:54329/tabula"
-MY_URL="mysql://tabula:tabula@localhost:33069/tabula"
+PG=rowlens-test-pg
+MY=rowlens-test-mysql
+PG_URL="postgres://rowlens:rowlens@localhost:54329/rowlens"
+MY_URL="mysql://rowlens:rowlens@localhost:33069/rowlens"
 
 running() { docker ps --format '{{.Names}}' | grep -qx "$1"; }
 
@@ -19,7 +19,7 @@ case "${1:-up}" in
   up)
     if ! running "$PG"; then
       docker run -d -q --rm --name "$PG" -p 54329:5432 \
-        -e POSTGRES_USER=tabula -e POSTGRES_PASSWORD=tabula -e POSTGRES_DB=tabula \
+        -e POSTGRES_USER=rowlens -e POSTGRES_PASSWORD=rowlens -e POSTGRES_DB=rowlens \
         postgres:17 \
         -c ssl=on \
         -c ssl_cert_file=/etc/ssl/certs/ssl-cert-snakeoil.pem \
@@ -27,14 +27,14 @@ case "${1:-up}" in
     fi
     if ! running "$MY"; then
       docker run -d -q --rm --name "$MY" -p 33069:3306 \
-        -e MYSQL_ROOT_PASSWORD=root -e MYSQL_DATABASE=tabula \
-        -e MYSQL_USER=tabula -e MYSQL_PASSWORD=tabula \
+        -e MYSQL_ROOT_PASSWORD=root -e MYSQL_DATABASE=rowlens \
+        -e MYSQL_USER=rowlens -e MYSQL_PASSWORD=rowlens \
         mysql:8.4 >/dev/null
     fi
-    until docker exec "$PG" pg_isready -U tabula -d tabula >/dev/null 2>&1; do sleep 0.5; done
-    until docker exec "$MY" mysql -utabula -ptabula -e 'SELECT 1' tabula >/dev/null 2>&1; do sleep 1; done
-    echo "export TABULA_TEST_PG_URL=$PG_URL"
-    echo "export TABULA_TEST_MYSQL_URL=$MY_URL"
+    until docker exec "$PG" pg_isready -U rowlens -d rowlens >/dev/null 2>&1; do sleep 0.5; done
+    until docker exec "$MY" mysql -urowlens -prowlens -e 'SELECT 1' rowlens >/dev/null 2>&1; do sleep 1; done
+    echo "export ROWLENS_TEST_PG_URL=$PG_URL"
+    echo "export ROWLENS_TEST_MYSQL_URL=$MY_URL"
     ;;
   down)
     docker rm -f "$PG" "$MY" >/dev/null 2>&1 || true
