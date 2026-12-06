@@ -558,18 +558,18 @@ pub fn handle(
             title,
             sql,
         } => {
-            let has_db = database.is_some();
-            ws.add_console(Some(title), "", database, window, cx);
-            if let Some(console) = ws.active_console().cloned() {
-                console.update(cx, |c, cx| {
-                    if !sql.is_empty() {
-                        c.insert_statement(&sql, window, cx);
-                    } else if has_db {
-                        c.pin_database(cx);
-                    }
-                    c.focus_editor(window, cx);
-                });
-            }
+            // SQL for an object belongs to its database.
+            ws.open_console(
+                crate::workspace::OpenConsole {
+                    database,
+                    binding: crate::console::DbBinding::Pinned,
+                    title: Some(title),
+                    sql,
+                    ..Default::default()
+                },
+                window,
+                cx,
+            );
         }
         ObjectAction::EditTable {
             database,

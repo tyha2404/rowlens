@@ -2111,6 +2111,15 @@ fn render_connection_row(
         ExplorerSlotState::Failed(_) => Some(("!".into(), theme.danger)),
     };
 
+    let focused_db = if connected {
+        explorer
+            .read_with(cx, |e, cx| e.focus_for(&conn_id, cx))
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
+
     let cid_dbl = conn_id.clone();
     let exp_dbl = explorer.clone();
     let cid_disc = conn_id.clone();
@@ -2146,11 +2155,24 @@ fn render_connection_row(
                         .flex_shrink_0(),
                 )
                 .child(
-                    div()
+                    h_flex()
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .child(slot.config.display_name()),
+                        .child(div().min_w_0().truncate().child(slot.config.display_name()))
+                        // Keep the focused database visible: the tree below
+                        // starts at its schemas, so its name is nowhere else.
+                        .when_some(focused_db, |this, db| {
+                            this.child(
+                                div()
+                                    .min_w_0()
+                                    .flex_shrink(1.)
+                                    .truncate()
+                                    .font_normal()
+                                    .text_color(theme.muted_foreground)
+                                    .child(format!(" · {db}")),
+                            )
+                        }),
                 )
                 .when(slot.config.read_only, |this| {
                     this.child(

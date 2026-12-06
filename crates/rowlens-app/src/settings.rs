@@ -64,19 +64,14 @@ pub fn apply_appearance(window: &mut Window, cx: &mut App) {
         }
         theme.font_size = px(appearance.ui_font_size);
         theme.mono_font_size = px(appearance.editor_font_size);
-        if appearance.editor_font_family.is_empty() {
-            // The generic "monospace" is not a font name on macOS or Windows.
-            theme.mono_font_family = if cfg!(target_os = "macos") {
-                "Menlo"
-            } else if cfg!(target_os = "windows") {
-                "Consolas"
-            } else {
-                "DejaVu Sans Mono"
-            }
-            .into();
+        theme.mono_font_family = if appearance.editor_font_family.is_empty() {
+            // Bundled, like DataGrip's default editor font.
+            crate::assets::APP_FONT.into()
         } else {
-            theme.mono_font_family = appearance.editor_font_family.clone().into();
-        }
+            appearance.editor_font_family.clone().into()
+        };
+        // One font for the whole app: the UI uses the editor's monospace font.
+        theme.font_family = theme.mono_font_family.clone();
     });
     window.refresh();
 }
@@ -160,7 +155,7 @@ impl SettingsPanel {
             theme,
             ui_font_size: input("14", window, cx),
             editor_font_size: input("13", window, cx),
-            editor_font_family: input("platform default", window, cx),
+            editor_font_family: input("JetBrains Mono NL", window, cx),
             open_table_limit: input("500", window, cx),
             max_result_rows: input("0 = no limit", window, cx),
             transaction_warn_minutes: input("0 = never", window, cx),
@@ -605,7 +600,7 @@ impl Render for SettingsPanel {
                                     .into_any_element(),
                             ))
                             .child(field(
-                                "Editor font",
+                                "Font (whole app)",
                                 Input::new(&self.editor_font_family)
                                     .small()
                                     .into_any_element(),

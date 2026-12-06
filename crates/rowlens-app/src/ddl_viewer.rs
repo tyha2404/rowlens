@@ -390,6 +390,10 @@ impl Render for DdlViewerPanel {
                                     title: Some(title.unwrap_or_else(|| "DDL".into())),
                                     sql: this.current_sql.clone(),
                                     run: false,
+                                    target: Some(crate::tools::ConsoleTarget {
+                                        conn_id: None,
+                                        database: this.database.clone(),
+                                    }),
                                 });
                             })),
                     ),

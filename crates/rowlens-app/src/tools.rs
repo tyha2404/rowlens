@@ -17,12 +17,16 @@ use crate::databases::Databases;
 /// What a tool asks of the workspace.
 #[derive(Debug, Clone)]
 pub enum ToolEvent {
-    /// Put SQL in a console (a new one named `title`, or the active one
-    /// when `title` is `None`), optionally running it.
+    /// Put SQL in a console, optionally running it: a console of `target`
+    /// (reused when `title` is `None`, else a new pinned tab named `title`),
+    /// or the active console when there is no target.
     OpenInConsole {
         title: Option<String>,
         sql: String,
         run: bool,
+        /// Where the SQL belongs. `None`: the active console (SQL that is
+        /// not tied to a database, such as a bookmark).
+        target: Option<ConsoleTarget>,
     },
     /// The tool's title changed.
     TitleChanged(SharedString),
@@ -42,6 +46,15 @@ pub struct ToolTab {
 }
 
 /// What a tool needs to talk to the connected server.
+/// The connection and database SQL from a tool is meant for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConsoleTarget {
+    /// Saved connection id; `None`: the connection the tool tab belongs to.
+    pub conn_id: Option<String>,
+    /// `None`: the connection's default database.
+    pub database: Option<String>,
+}
+
 #[derive(Clone)]
 pub struct ToolContext {
     pub source: Arc<Source>,

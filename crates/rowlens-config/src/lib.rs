@@ -10,7 +10,7 @@ mod snippets;
 mod store;
 
 pub use bookmarks::{BookmarkStore, QueryBookmark};
-pub use consoles::{SavedConsole, SavedConsoles};
+pub use consoles::{ConsoleInfo, SavedConsole, SavedConsoles, reusable_console};
 pub use history::{CellText, ChangeRecord, History, HistoryEntry, RowChange};
 pub use secrets::{KeyringSecrets, MemorySecrets, SecretStore};
 pub use settings::{

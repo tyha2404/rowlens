@@ -51,6 +51,16 @@ pub enum TxMode {
     Manual,
 }
 
+/// Whether a console may switch database.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DbBinding {
+    /// A database picker in the toolbar (on connections with several).
+    #[default]
+    Switchable,
+    /// Locked for good to the database it was opened on (shown as a label).
+    Pinned,
+}
+
 pub enum ConsoleEvent {
     /// The SQL text changed (for autosave).
     TextChanged,
@@ -61,11 +71,14 @@ pub enum ConsoleEvent {
         title: String,
         sql: String,
         database: Option<String>,
+        /// The new console inherits this console's binding.
+        binding: DbBinding,
     },
     /// Put `sql` in a new console on `database`, without running it.
     OpenInConsole {
         sql: String,
         database: Option<String>,
+        binding: DbBinding,
     },
     /// Export every row of `sql` (re-run on `database`) to a file.
     ExportAll {
@@ -122,8 +135,8 @@ pub struct ConsoleTab {
     databases: Entity<Databases>,
     /// Database this console works in; `None` = the connection's default.
     database: Option<String>,
-    /// Lock the database selector when opened for a specific DB (e.g. right-click New Console).
-    db_pinned: bool,
+    /// Locked to its database: no picker, a badge instead (see [`DbBinding`]).
+    pinned: bool,
     db_select: Entity<SelectState<Vec<Choice<String>>>>,
     completion: Rc<RefCell<CompletionTarget>>,
     session: Option<Arc<dyn Connection>>,
@@ -242,6 +255,7 @@ impl ConsoleTab {
                             title: title.clone(),
                             sql: sql.clone(),
                             database: this.database.clone(),
+                            binding: this.binding(),
                         });
                     }
                     ResultsEvent::ExportAll { sql, table } => {
@@ -303,7 +317,7 @@ impl ConsoleTab {
             history,
             databases,
             database,
-            db_pinned: false,
+            pinned: false,
             db_select,
             completion,
             session: None,
@@ -335,10 +349,23 @@ impl ConsoleTab {
         this
     }
 
-    /// Pin this console to its current database (disables switching DB).
-    pub fn pin_database(&mut self, cx: &mut Context<Self>) {
-        self.db_pinned = true;
-        cx.notify();
+    /// Set when the console is opened (or restored); a pinned console
+    /// never switches database: open a new console for another one.
+    pub fn set_binding(&mut self, binding: DbBinding, cx: &mut Context<Self>) {
+        let pinned = binding == DbBinding::Pinned;
+        if self.pinned != pinned {
+            self.pinned = pinned;
+            cx.emit(ConsoleEvent::TextChanged); // saved with the console
+            cx.notify();
+        }
+    }
+
+    pub fn binding(&self) -> DbBinding {
+        if self.pinned {
+            DbBinding::Pinned
+        } else {
+            DbBinding::Switchable
+        }
     }
 
     /// Show this tab as the data view of `schema.table`, filtered by
@@ -1825,9 +1852,9 @@ impl ConsoleTab {
                         .child(Editor::new(&v.order).small().h(px(24.))),
                 )
             })
-            .when(view.is_none() && switchable && !self.db_pinned, |this| {
+            .when(view.is_none() && switchable && !self.pinned, |this| {
                 this.child(
-                    div().w(px(180.)).mr_1().child(
+                    div().w(px(180.)).child(
                         Select::new(&self.db_select)
                             .cursor_pointer()
                             .small()
@@ -1838,19 +1865,22 @@ impl ConsoleTab {
                     ),
                 )
             })
-            .when(view.is_none() && self.db_pinned, |this| {
-                this.when_some(self.database.clone(), |this, db| {
-                    this.child(
-                        h_flex()
-                            .gap_1()
-                            .items_center()
-                            .mr_2()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(gpui_kit::component::Icon::new(IconName::Database).small())
-                            .child(db),
-                    )
-                })
+            .when(view.is_none() && switchable && self.pinned, |this| {
+                // Locked for good: the effective name, so a console on the
+                // default database still shows which one it is.
+                let db = self.effective_database(cx).unwrap_or_default();
+                this.child(
+                    h_flex()
+                        .gap_1()
+                        .items_center()
+                        .mr_2()
+                        .max_w(px(220.))
+                        .min_w_0()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(gpui_kit::component::Icon::new(IconName::Database).small())
+                        .child(div().min_w_0().truncate().child(db)),
+                )
             })
             .when(view.is_none(), |this| {
                 this.child(
@@ -2009,6 +2039,7 @@ impl ConsoleTab {
                                     cx.emit(ConsoleEvent::OpenInConsole {
                                         sql,
                                         database: this.database.clone(),
+                                        binding: this.binding(),
                                     });
                                 }
                             })),

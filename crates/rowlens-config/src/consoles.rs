@@ -27,6 +27,40 @@ pub struct SavedConsole {
     /// on: it reloads by itself only on that connection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connection: Option<String>,
+    /// The console is locked to its database (no database picker).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
+}
+
+/// What [`reusable_console`] needs to know about an open console tab.
+#[derive(Debug, Clone, Copy)]
+pub struct ConsoleInfo<'a> {
+    /// Connection (workspace slot) it is bound to.
+    pub slot_id: Option<&'a str>,
+    /// Database it works in, the default resolved to its name.
+    pub database: Option<&'a str>,
+    /// A table data view (no SQL editor to put text in).
+    pub table_view: bool,
+}
+
+/// The console to put SQL meant for `database` on `slot_id` into, instead of
+/// opening a new tab: the active one when it fits, otherwise the last one
+/// that does. Data views never fit, and neither does a console of another
+/// connection or database, so SQL is never run in the wrong place.
+pub fn reusable_console(
+    consoles: &[ConsoleInfo<'_>],
+    active: Option<usize>,
+    slot_id: &str,
+    database: Option<&str>,
+) -> Option<usize> {
+    let fits = |c: &ConsoleInfo<'_>| {
+        !c.table_view
+            && c.slot_id == Some(slot_id)
+            && (database.is_none() || c.database == database)
+    };
+    active
+        .filter(|&ix| consoles.get(ix).is_some_and(fits))
+        .or_else(|| consoles.iter().rposition(fits))
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,6 +128,52 @@ impl SavedConsoles {
 mod tests {
     use super::*;
 
+    fn info<'a>(slot: &'a str, db: &'a str, table_view: bool) -> ConsoleInfo<'a> {
+        ConsoleInfo {
+            slot_id: Some(slot),
+            database: Some(db),
+            table_view,
+        }
+    }
+
+    #[test]
+    fn reuse_prefers_the_active_console() {
+        let tabs = [info("a", "x", false), info("a", "x", false)];
+        assert_eq!(reusable_console(&tabs, Some(0), "a", Some("x")), Some(0));
+        assert_eq!(reusable_console(&tabs, None, "a", Some("x")), Some(1));
+    }
+
+    #[test]
+    fn reuse_never_crosses_connections_databases_or_data_views() {
+        let tabs = [
+            info("a", "x", true),
+            info("b", "x", false),
+            info("a", "y", false),
+        ];
+        assert_eq!(reusable_console(&tabs, Some(2), "a", Some("x")), None);
+        assert_eq!(reusable_console(&tabs, Some(1), "a", Some("y")), Some(2));
+        // Any database of the connection fits when none is asked for.
+        assert_eq!(reusable_console(&tabs, Some(1), "a", None), Some(2));
+    }
+
+    #[test]
+    fn pinned_round_trips_and_defaults_to_false() {
+        let saved = SavedConsoles {
+            active: 0,
+            consoles: vec![SavedConsole {
+                title: "t".into(),
+                pinned: true,
+                database: Some("db".into()),
+                ..Default::default()
+            }],
+        };
+        let text = toml::to_string_pretty(&saved).unwrap();
+        assert_eq!(toml::from_str::<SavedConsoles>(&text).unwrap(), saved);
+        let old: SavedConsoles =
+            toml::from_str("active = 0\n[[consoles]]\ntitle = \"t\"\ntext = \"\"\n").unwrap();
+        assert!(!old.consoles[0].pinned);
+    }
+
     #[test]
     fn files_without_a_connection_still_load() {
         let text = "active = 0\n[[consoles]]\ntitle = \"t\"\ntext = \"\"\ntable = \"main.x\"\n";
@@ -132,6 +212,7 @@ mod tests {
                     filter: "total > 10".into(),
                     order: "id DESC".into(),
                     connection: Some("conn-1".into()),
+                    pinned: false,
                 },
                 SavedConsole {
                     title: "Report".into(),
@@ -141,6 +222,7 @@ mod tests {
                     filter: String::new(),
                     order: String::new(),
                     connection: None,
+                    pinned: false,
                 },
             ],
         };

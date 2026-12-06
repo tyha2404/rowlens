@@ -226,6 +226,19 @@ impl EndpointPicker {
         self.select.read(cx).selected_value() == Some(&EndpointId::Snapshot)
     }
 
+    /// Where SQL meant for this side belongs in a console. `None` for a
+    /// snapshot or an unsaved URL, which have no connection in the explorer.
+    pub fn console_target(&self, cx: &App) -> Option<crate::tools::ConsoleTarget> {
+        let conn_id = match self.select.read(cx).selected_value()? {
+            EndpointId::Current => None,
+            EndpointId::Saved(id) => Some(id.clone()),
+            EndpointId::Url(_) | EndpointId::Snapshot => return None,
+        };
+        let database =
+            Some(self.database.read(cx).value().trim().to_string()).filter(|s| !s.is_empty());
+        Some(crate::tools::ConsoleTarget { conn_id, database })
+    }
+
     pub fn resolve(&self, cx: &App) -> Result<Resolved, String> {
         let id = self
             .select
