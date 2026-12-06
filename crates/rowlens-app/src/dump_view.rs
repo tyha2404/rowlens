@@ -126,7 +126,7 @@ impl DumpPanel {
             .unwrap_or_else(|| "backup".into());
         let default_out = dirs::home_dir()
             .unwrap_or_else(|| PathBuf::from("."))
-            .join(format!("{base_name}_backup.sql"));
+            .join(backup_file_name(&base_name, "sql"));
         let output_input = cx.new(|cx| {
             let mut st = InputState::new(window, cx).placeholder("Output .sql file path");
             st.set_value(default_out.display().to_string(), window, cx);
@@ -138,6 +138,7 @@ impl DumpPanel {
             &db_select,
             window,
             |this, _, _: &SelectEvent<Vec<Choice<String>>>, window, cx| {
+                this.rename_default_output(window, cx);
                 this.load_schemas_and_tables(Vec::new(), window, cx);
             },
         ));
@@ -307,14 +308,46 @@ impl DumpPanel {
         }
     }
 
+    /// File-name stem for the selected database (a SQLite path's stem).
+    fn backup_base_name(&self, cx: &App) -> String {
+        self.db_select
+            .read(cx)
+            .selected_value()
+            .and_then(|d| std::path::Path::new(d).file_stem())
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "backup".into())
+    }
+
+    /// Another database was picked: rename the output file, keeping its
+    /// folder and extension, unless the user typed a name of their own.
+    fn rename_default_output(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let current = PathBuf::from(self.output_input.read(cx).value().to_string());
+        let Some(name) = current
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+        else {
+            return;
+        };
+        let Some((_, rest)) = name.split_once("_backup_") else {
+            return;
+        };
+        let Some((date, ext)) = rest.split_once('.') else {
+            return;
+        };
+        if date.len() != 8 || !date.bytes().all(|b| b.is_ascii_digit()) {
+            return;
+        }
+        let renamed = current.with_file_name(backup_file_name(&self.backup_base_name(cx), ext));
+        self.output_input.update(cx, |st, cx| {
+            st.set_value(renamed.display().to_string(), window, cx)
+        });
+    }
+
     fn browse_output(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let dir = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
-        let default_name = if self.gzip {
-            "backup.sql.gz"
-        } else {
-            "backup.sql"
-        };
-        let picked = cx.prompt_for_new_path(&dir, Some(default_name));
+        let ext = if self.gzip { "sql.gz" } else { "sql" };
+        let default_name = backup_file_name(&self.backup_base_name(cx), ext);
+        let picked = cx.prompt_for_new_path(&dir, Some(&default_name));
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(p))) = picked.await {
                 let _ = this.update_in(cx, |this, window, cx| {
@@ -746,5 +779,30 @@ impl Render for DumpPanel {
         }
 
         root
+    }
+}
+
+/// `<db>_backup_<ddMMyyyy>.<ext>`, dated today.
+fn backup_file_name(db: &str, ext: &str) -> String {
+    backup_file_name_on(db, ext, chrono::Local::now().date_naive())
+}
+
+fn backup_file_name_on(db: &str, ext: &str, day: chrono::NaiveDate) -> String {
+    format!("{db}_backup_{}.{ext}", day.format("%d%m%Y"))
+}
+
+#[cfg(test)]
+mod backup_name_tests {
+    #[test]
+    fn names_the_dump_after_the_database_and_day() {
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 3, 7).unwrap();
+        assert_eq!(
+            super::backup_file_name_on("shop", "sql", day),
+            "shop_backup_07032026.sql"
+        );
+        assert_eq!(
+            super::backup_file_name_on("shop", "sql.gz", day),
+            "shop_backup_07032026.sql.gz"
+        );
     }
 }

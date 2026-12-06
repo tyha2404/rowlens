@@ -9,15 +9,19 @@ use futures::StreamExt as _;
 use futures::channel::mpsc;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
-use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, WindowExt as _, h_flex,
-    v_flex,
+    ActiveTheme as _, Disableable as _, IndexPath, Selectable as _, Sizable as _, WindowExt as _,
+    h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rowlens_config::{History, HistoryEntry};
+
+use crate::connection_manager::Choice;
+use gpui_kit::component::select::{Select, SelectEvent, SelectState};
+
+const ALL_DATABASES: &str = "All databases";
 
 enum WriteOp {
     Append(String),
@@ -135,9 +139,8 @@ pub struct HistoryPanel {
     history: Entity<QueryHistory>,
     search: Entity<InputState>,
     preview: Entity<EditorState>,
-    /// Restrict to this saved connection, when set.
-    connection_id: Option<String>,
-    only_connection: bool,
+    /// Connection / database shown (`""`: all), from the entries' sources.
+    scope: Entity<SelectState<Vec<Choice<String>>>>,
     /// Show the change log instead of executed statements.
     changes_mode: bool,
     /// Indices into the shown entries, newest first.
@@ -159,7 +162,22 @@ impl HistoryPanel {
                 .line_number(false)
                 .soft_wrap(true)
         });
+        let scope = cx.new(|cx| {
+            SelectState::new(
+                vec![Choice::new(String::new(), ALL_DATABASES)],
+                Some(IndexPath::new(0)),
+                window,
+                cx,
+            )
+        });
         let subscriptions = vec![
+            cx.subscribe_in(
+                &scope,
+                window,
+                |this, _, _: &SelectEvent<Vec<Choice<String>>>, window, cx| {
+                    this.refilter(window, cx)
+                },
+            ),
             cx.subscribe_in(
                 &search,
                 window,
@@ -170,6 +188,7 @@ impl HistoryPanel {
                 },
             ),
             cx.observe_in(&history, window, |this, _, window, cx| {
+                this.rebuild_scopes(window, cx);
                 this.refilter(window, cx)
             }),
         ];
@@ -177,8 +196,7 @@ impl HistoryPanel {
             history,
             search,
             preview,
-            connection_id: None,
-            only_connection: false,
+            scope,
             changes_mode: false,
             results: Vec::new(),
             selected: None,
@@ -194,8 +212,21 @@ impl HistoryPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.connection_id = connection_id.filter(|id| !id.is_empty());
-        self.only_connection &= self.connection_id.is_some();
+        self.rebuild_scopes(window, cx);
+        // Open on the active console's database, if it has history.
+        let current = connection_id.filter(|id| !id.is_empty()).and_then(|id| {
+            let history = self.history.read(cx);
+            history
+                .entries()
+                .iter()
+                .chain(history.changes())
+                .rev()
+                .find(|e| e.connection_id == id)
+                .map(|e| e.source.clone())
+        });
+        let wanted = current.unwrap_or_default();
+        self.scope
+            .update(cx, |s, cx| s.set_selected_value(&wanted, window, cx));
         self.search.update(cx, |s, cx| {
             s.set_value("", window, cx);
             s.focus(window, cx);
@@ -212,6 +243,29 @@ impl HistoryPanel {
         }
     }
 
+    /// "All databases" plus every connection / database seen in the history.
+    fn rebuild_scopes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let history = self.history.read(cx);
+        let mut sources: Vec<String> = history
+            .entries()
+            .iter()
+            .chain(history.changes())
+            .map(|e| e.source.clone())
+            .collect();
+        sources.sort_by_key(|s| s.to_lowercase());
+        sources.dedup();
+        let choices = std::iter::once(Choice::new(String::new(), ALL_DATABASES))
+            .chain(sources.into_iter().map(|s| Choice::new(s.clone(), s)))
+            .collect::<Vec<_>>();
+        self.scope.update(cx, |st, cx| {
+            let keep = st.selected_value().cloned().unwrap_or_default();
+            st.set_items(choices, window, cx);
+            if st.selected_value().is_none() || keep.is_empty() {
+                st.set_selected_value(&keep, window, cx);
+            }
+        });
+    }
+
     fn set_changes_mode(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.changes_mode = on;
         self.refilter(window, cx);
@@ -220,16 +274,18 @@ impl HistoryPanel {
     fn refilter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let query = self.search.read(cx).value().to_string();
         let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
-        let only = self
-            .connection_id
-            .as_deref()
-            .filter(|_| self.only_connection);
+        let scope = self
+            .scope
+            .read(cx)
+            .selected_value()
+            .cloned()
+            .unwrap_or_default();
         let entries = self.list(cx);
         self.results = (0..entries.len())
             .rev()
             .filter(|&ix| {
                 let e = &entries[ix];
-                if only.is_some_and(|id| e.connection_id != id) {
+                if !scope.is_empty() && e.source != scope {
                     return false;
                 }
                 let sql = e.sql.to_lowercase();
@@ -384,7 +440,10 @@ impl HistoryPanel {
                                 .truncate()
                                 .font_family(cx.theme().mono_font_family.clone())
                                 .text_xs()
-                                .child(one_line(&entry.sql)),
+                                .child(crate::completion::highlighted_sql(
+                                    one_line(&entry.sql),
+                                    cx,
+                                )),
                         )
                         .child(
                             div()
@@ -446,6 +505,7 @@ impl Render for HistoryPanel {
                         Button::new("history-queries").cursor_pointer()
                             .small()
                             .ghost()
+                            .w(px(110.))
                             .label("Queries")
                             .selected(!changes_mode)
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -456,6 +516,7 @@ impl Render for HistoryPanel {
                         Button::new("history-changes").cursor_pointer()
                             .small()
                             .ghost()
+                            .w(px(110.))
                             .label("Data changes")
                             .selected(changes_mode)
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -479,18 +540,7 @@ impl Render for HistoryPanel {
                 h_flex()
                     .gap_2()
                     .child(div().flex_1().child(Input::new(&self.search).small()))
-                    .when(self.connection_id.is_some(), |this| {
-                        this.child(
-                            Checkbox::new("only-connection").cursor_pointer()
-                                .small()
-                                .label("This connection only")
-                                .checked(self.only_connection)
-                                .on_click(cx.listener(|this, checked: &bool, window, cx| {
-                                    this.only_connection = *checked;
-                                    this.refilter(window, cx);
-                                })),
-                        )
-                    })
+                    .child(div().w(px(240.)).child(Select::new(&self.scope).small()))
                     .child(
                         div()
                             .text_xs()

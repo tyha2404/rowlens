@@ -30,7 +30,7 @@ Rowlens is a desktop SQL client written 100% in Rust. It has no Electron and no 
 
 **Work safely**
 - Color-coded environments: Development, Staging, **Production**
-- Production writes run in a transaction and ask for confirmation
+- Production writes ask for confirmation. SQL from the editor runs in a manual transaction (Commit / Rollback); grid edits commit once confirmed, unless a transaction is already open
 - Warnings for `UPDATE` / `DELETE` without `WHERE`, `DROP`, `TRUNCATE`
 - Read-only connections and a log of every data change, with undo SQL
 
