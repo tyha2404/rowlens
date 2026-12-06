@@ -24,11 +24,39 @@ pub struct CompletionTarget {
 
 pub struct SqlCompletion {
     target: Rc<RefCell<CompletionTarget>>,
+    /// SQL completed as if it came before the text (e.g.
+    /// `SELECT * FROM t `), so a clause box gets the table's columns.
+    prefix: String,
+    /// Clause keyword the box stands for (`WHERE`), added after `prefix`
+    /// unless the user typed it.
+    clause: &'static str,
+    /// Whether snippets are offered (not in a clause box).
+    snippets: bool,
 }
 
 impl SqlCompletion {
     pub fn new(target: Rc<RefCell<CompletionTarget>>) -> Self {
-        Self { target }
+        Self {
+            target,
+            prefix: String::new(),
+            clause: "",
+            snippets: true,
+        }
+    }
+
+    /// Complete a clause box: its text follows `prefix` and `clause`
+    /// (typing the keyword itself is optional).
+    pub fn clause(
+        target: Rc<RefCell<CompletionTarget>>,
+        prefix: String,
+        clause: &'static str,
+    ) -> Self {
+        Self {
+            target,
+            prefix,
+            clause,
+            snippets: false,
+        }
     }
 }
 
@@ -49,9 +77,26 @@ impl CompletionProvider for SqlCompletion {
             let meta = metadata.read(cx);
             (meta.catalog(), meta.dialect())
         };
-        let sql = text.to_string();
-        let result =
-            rowlens_sql::complete_in(&sql, offset, dialect, &catalog, default_schema.as_deref());
+        let typed_text = text.to_string();
+        let typed_clause = starts_with_words(&typed_text, self.clause);
+        let prefix = if self.clause.is_empty() || typed_clause {
+            self.prefix.clone()
+        } else {
+            format!("{}{} ", self.prefix, self.clause)
+        };
+        let shift = prefix.len();
+        let sql = format!("{prefix}{typed_text}");
+        let mut result = rowlens_sql::complete_in(
+            &sql,
+            offset + shift,
+            dialect,
+            &catalog,
+            default_schema.as_deref(),
+        );
+        // Back to the box's own text.
+        result.replace =
+            result.replace.start.saturating_sub(shift)..result.replace.end.saturating_sub(shift);
+        let sql = typed_text;
         if !result.missing_schemas.is_empty() {
             // Fetch them now; the next keystroke shows their objects.
             metadata.update(cx, |m, cx| {
@@ -69,7 +114,7 @@ impl CompletionProvider for SqlCompletion {
             .get(result.replace.clone())
             .unwrap_or_default()
             .to_string();
-        let snippet_items: Vec<CompletionItem> = if typed.trim().is_empty() {
+        let snippet_items: Vec<CompletionItem> = if !self.snippets || typed.trim().is_empty() {
             Vec::new()
         } else {
             snippets()
@@ -120,6 +165,39 @@ impl CompletionProvider for SqlCompletion {
             (chars.next(), chars.next()),
             (Some(c), None) if c.is_alphanumeric() || c == '_' || c == '.'
         )
+    }
+}
+
+/// Whether `text` starts with the words of `clause` (`ORDER BY`), in any
+/// case and spacing.
+fn starts_with_words(text: &str, clause: &str) -> bool {
+    let mut rest = text.trim_start();
+    for word in clause.split_whitespace() {
+        let head = rest.get(..word.len());
+        let after = rest[word.len().min(rest.len())..].chars().next();
+        if !head.is_some_and(|h| h.eq_ignore_ascii_case(word))
+            || after.is_some_and(|c| !c.is_whitespace())
+        {
+            return false;
+        }
+        rest = rest[word.len()..].trim_start();
+    }
+    !clause.is_empty()
+}
+
+#[cfg(test)]
+mod clause_tests {
+    use super::starts_with_words;
+
+    #[test]
+    fn clause_keyword_is_optional() {
+        assert!(starts_with_words("where a = 1", "WHERE"));
+        assert!(starts_with_words("  Order  by id", "ORDER BY"));
+        assert!(starts_with_words("WHERE", "WHERE"));
+        assert!(!starts_with_words("where_col = 1", "WHERE"));
+        assert!(!starts_with_words("order_id DESC", "ORDER BY"));
+        assert!(!starts_with_words("a = 1", "WHERE"));
+        assert!(!starts_with_words("a", ""));
     }
 }
 
@@ -190,4 +268,95 @@ mod tests {
         assert_eq!(expand_snippet("a $1 b ${2} c $$"), "a  b  c $$");
         assert_eq!(expand_snippet("x ${1:f(${2:y})}"), "x f(y)");
     }
+}
+
+/// Highlights a clause box (WHERE / ORDER BY text alone) the way the console
+/// editor would: tree-sitter cannot parse a bare clause, so it parses
+/// `prefix` + `clause` + the text and the styles are shifted back.
+pub struct ClauseHighlighter {
+    inner: gpui_kit::component::highlighter::SyntaxHighlighter,
+    prefix: String,
+    clause: &'static str,
+    shift: usize,
+}
+
+impl ClauseHighlighter {
+    pub fn factory(
+        prefix: String,
+        clause: &'static str,
+    ) -> gpui_kit::component::input::InputHighlighterFactory {
+        Rc::new(move |language| {
+            Some(Box::new(ClauseHighlighter {
+                inner: gpui_kit::component::highlighter::SyntaxHighlighter::new(language),
+                prefix: prefix.clone(),
+                clause,
+                shift: 0,
+            })
+                as Box<dyn gpui_kit::component::input::InputHighlighter>)
+        })
+    }
+}
+
+impl gpui_kit::component::input::InputHighlighter for ClauseHighlighter {
+    fn language(&self) -> SharedString {
+        "sql".into()
+    }
+
+    fn update(
+        &mut self,
+        _edit: Option<gpui_kit::component::input::InputEdit>,
+        text: &Rope,
+        _folding: bool,
+        _window: &mut Window,
+        _cx: &mut Context<gpui_kit::component::input::EditorState>,
+    ) {
+        // One short line: a full reparse is cheap.
+        let typed = text.to_string();
+        let prefix = if starts_with_words(&typed, self.clause) {
+            self.prefix.clone()
+        } else {
+            format!("{}{} ", self.prefix, self.clause)
+        };
+        self.shift = prefix.len();
+        let full = Rope::from(format!("{prefix}{typed}").as_str());
+        self.inner.update(None, &full, None);
+    }
+
+    fn styles(
+        &self,
+        range: &std::ops::Range<usize>,
+        resolver: &dyn gpui_kit::component::input::HighlightStyleResolver,
+    ) -> Vec<(std::ops::Range<usize>, HighlightStyle)> {
+        let shifted = range.start + self.shift..range.end + self.shift;
+        self.inner
+            .styles(&shifted, resolver)
+            .into_iter()
+            .filter_map(|(r, style)| {
+                let start = r.start.max(shifted.start) - self.shift;
+                let end = r.end.min(shifted.end).saturating_sub(self.shift);
+                (start < end).then_some((start..end, style))
+            })
+            .collect()
+    }
+
+    fn fold_ranges(&self, _text: &Rope) -> Vec<gpui_kit::component::input::FoldRange> {
+        Vec::new()
+    }
+}
+
+/// `sql` as styled text, colored like the SQL editors (for one-line
+/// previews in lists).
+pub fn highlighted_sql(sql: impl Into<SharedString>, cx: &App) -> StyledText {
+    let sql: SharedString = sql.into();
+    let mut highlighter = gpui_kit::component::highlighter::SyntaxHighlighter::new("sql");
+    highlighter.update(None, &Rope::from(sql.as_ref()), None);
+    let theme = gpui_kit::component::ActiveTheme::theme(cx)
+        .highlight_theme
+        .clone();
+    let styles = highlighter
+        .styles(&(0..sql.len()), &*theme)
+        .into_iter()
+        .filter(|(r, style)| !r.is_empty() && *style != HighlightStyle::default())
+        .collect::<Vec<_>>();
+    StyledText::new(sql).with_highlights(styles)
 }

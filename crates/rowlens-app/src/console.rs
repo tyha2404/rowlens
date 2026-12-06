@@ -162,8 +162,8 @@ pub struct ConsoleTab {
 struct TableView {
     schema: String,
     table: String,
-    condition: Entity<InputState>,
-    order: Entity<InputState>,
+    condition: Entity<EditorState>,
+    order: Entity<EditorState>,
     show_sql: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -352,25 +352,61 @@ impl ConsoleTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let input =
-            |placeholder: &str, value: &str, window: &mut Window, cx: &mut Context<Self>| {
-                let value = value.to_owned();
-                let placeholder = placeholder.to_owned();
-                cx.new(|cx| {
-                    let mut state = InputState::new(window, cx).placeholder(placeholder);
-                    state.set_value(value, window, cx);
-                    state
-                })
-            };
+        // One-line SQL boxes with completion, as if typed after
+        // `SELECT * FROM <table> WHERE ` / `… ORDER BY `.
+        let dialect = self.dialect();
+        let from = if schema.is_empty() {
+            rowlens_sql::quote_if_needed(table, dialect)
+        } else {
+            format!(
+                "{}.{}",
+                rowlens_sql::quote_if_needed(schema, dialect),
+                rowlens_sql::quote_if_needed(table, dialect)
+            )
+        };
+        let target = self.completion.clone();
+        let input = |placeholder: &str,
+                     value: &str,
+                     clause: &'static str,
+                     window: &mut Window,
+                     cx: &mut Context<Self>| {
+            let value = value.to_owned();
+            let placeholder = placeholder.to_owned();
+            let prefix = format!("SELECT * FROM {from} ");
+            let target = target.clone();
+            cx.new(|cx| {
+                let mut state = EditorState::new(window, cx)
+                    .language("sql")
+                    .line_number(false)
+                    .folding(false)
+                    .indent_guides(false)
+                    .searchable(false)
+                    .soft_wrap(false)
+                    .submit_on_enter(true)
+                    .placeholder(placeholder);
+                state.set_highlighter_factory(
+                    crate::completion::ClauseHighlighter::factory(prefix.clone(), clause),
+                    cx,
+                );
+                state.lsp_mut().completion_provider =
+                    Some(Rc::new(SqlCompletion::clause(target, prefix, clause)));
+                state.lsp_mut().set_completion_highlighter(Rc::new(
+                    gpui_kit::component::input::highlight_characters,
+                ));
+                state.set_value(value, window, cx);
+                state
+            })
+        };
         let condition = input(
-            "WHERE  e.g. total > 100 AND status = 'paid'",
+            "WHERE  total > 100 AND status = 'paid'",
             condition,
+            "WHERE",
             window,
             cx,
         );
-        let order = input("ORDER BY  e.g. id DESC", order, window, cx);
+        let order = input("ORDER BY  id DESC", order, "ORDER BY", window, cx);
         let on_enter = |this: &mut Self,
-                        _: &Entity<InputState>,
+                        _: &Entity<EditorState>,
                         e: &InputEvent,
                         window: &mut Window,
                         cx: &mut Context<Self>| {
@@ -1584,6 +1620,8 @@ impl ConsoleTab {
                 .collect::<Vec<_>>()
                 .join("\n");
             let more = changes.len().saturating_sub(8);
+            // Saved into the user's open transaction, or committed at once.
+            let in_tx = self.in_transaction;
             window.open_alert_dialog(cx, move |alert, _, _| {
                 let this = this.clone();
                 let results = results.clone();
@@ -1593,13 +1631,21 @@ impl ConsoleTab {
                 alert
                     .ok_variant(ButtonVariant::Danger)
                     .title("Save changes on PRODUCTION?")
-                    .description(if more > 0 {
-                        format!("{preview}\n… and {more} more")
-                    } else {
-                        preview.clone()
+                    .description({
+                        let list = if more > 0 {
+                            format!("{preview}\n… and {more} more")
+                        } else {
+                            preview.clone()
+                        };
+                        let note = if in_tx {
+                            "Saved inside the open transaction: Commit or Rollback decides."
+                        } else {
+                            "Committed at once."
+                        };
+                        format!("{list}\n\n{note}")
                     })
                     .show_cancel(true)
-                    .ok_text("Save")
+                    .ok_text(if in_tx { "Save" } else { "Save & Commit" })
                     .on_ok(move |_, window, cx| {
                         let (table, target, changes) =
                             (table.clone(), target.clone(), changes.clone());
@@ -1769,14 +1815,14 @@ impl ConsoleTab {
                     div()
                         .flex_1()
                         .min_w(px(160.))
-                        .child(Input::new(&v.condition).small().cleanable(true)),
+                        .child(Editor::new(&v.condition).small().h(px(24.))),
                 )
                 .child(
                     div()
                         .flex_1()
                         .min_w(px(120.))
                         .max_w(px(220.))
-                        .child(Input::new(&v.order).small().cleanable(true)),
+                        .child(Editor::new(&v.order).small().h(px(24.))),
                 )
             })
             .when(view.is_none() && switchable && !self.db_pinned, |this| {
@@ -2119,8 +2165,16 @@ async fn run_plan(
                 .update(cx, |t, _| (t.tx_mode == TxMode::Manual, t.in_transaction))
                 .map_err(|_| (Error::Cancelled, None))?;
 
-            // Manual mode: open a transaction before the first real statement.
-            if manual && !in_tx && !matches!(planned.kind, StatementKind::Transaction(_)) {
+            // Manual mode: open a transaction before the first statement that
+            // can write. Reads (opening a table, paging, its COUNT) leave the
+            // session idle, so they hold no snapshot or locks.
+            if manual
+                && !in_tx
+                && !matches!(
+                    planned.kind,
+                    StatementKind::Transaction(_) | StatementKind::Query
+                )
+            {
                 let begin = session.begin_statement();
                 execute_one(&this, &session, begin, cx)
                     .await
@@ -2714,23 +2768,16 @@ async fn run_edits(
 ) -> Result<Vec<(ChangeKind, Option<Row>)>, Error> {
     let save_started = Instant::now();
     let session = ensure_session(&this, &source, cx).await?;
-    let (manual, in_tx) = this
-        .update(cx, |t, _| (t.tx_mode == TxMode::Manual, t.in_transaction))
+    let in_tx = this
+        .update(cx, |t, _| t.in_transaction)
         .map_err(|_| Error::Cancelled)?;
-    // Our own transaction in auto-commit mode; otherwise a savepoint inside
-    // the user's transaction, so a failure undoes only this save.
-    let own_tx = !in_tx && !manual;
-    if !in_tx {
+    // A grid save is confirmed in its dialog, so it commits at once in its
+    // own transaction (manual mode included). Inside a transaction the user
+    // opened, it is a savepoint instead, so a failure undoes only this save.
+    let own_tx = !in_tx;
+    if own_tx {
         collect(&session, session.begin_statement()).await?;
-        if manual {
-            this.update(cx, |t, cx| {
-                t.in_transaction = true;
-                cx.notify();
-            })
-            .ok();
-        }
-    }
-    if !own_tx {
+    } else {
         collect(&session, "SAVEPOINT rowlens_edit").await?;
     }
 
