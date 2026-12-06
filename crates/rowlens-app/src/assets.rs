@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 
 use gpui_kit::component::Icon;
-use gpui_kit::{AssetSource, Hsla, Result, SharedString, Styled as _, rgb};
+use gpui_kit::{App, AssetSource, Hsla, Result, SharedString, Styled as _, rgb};
 use rowlens_core::DriverKind;
 
 // Every icon the app uses (the test below keeps this list complete).
@@ -92,6 +92,28 @@ gpui_kit::assets::icon_assets!(
         Zap
     ]
 );
+
+/// The app font (JetBrains Mono NL, SIL OFL 1.1, see `assets/fonts/OFL.txt`),
+/// bundled so every platform looks the same.
+pub const APP_FONT: &str = "JetBrains Mono NL";
+
+/// Register the bundled app font with the text system.
+pub fn load_fonts(cx: &mut App) {
+    let fonts: Vec<Cow<'static, [u8]>> = vec![
+        Cow::Borrowed(include_bytes!(
+            "../assets/fonts/JetBrainsMonoNL-Regular.ttf"
+        )),
+        Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMonoNL-Medium.ttf")),
+        Cow::Borrowed(include_bytes!(
+            "../assets/fonts/JetBrainsMonoNL-SemiBold.ttf"
+        )),
+        Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMonoNL-Bold.ttf")),
+        Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMonoNL-Italic.ttf")),
+    ];
+    if let Err(e) = cx.text_system().add_fonts(fonts) {
+        tracing::warn!("cannot load the bundled font: {e}");
+    }
+}
 
 /// The default component icons plus [`ExtraIcons`].
 pub struct AppAssets;

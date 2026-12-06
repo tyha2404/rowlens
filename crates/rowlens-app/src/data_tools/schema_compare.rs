@@ -242,6 +242,7 @@ impl SchemaComparePanel {
             title: Some("Migration".into()),
             sql,
             run: false,
+            target: self.target.console_target(cx),
         });
     }
 

@@ -21,14 +21,40 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use rowlens_config::{SavedConsole, SavedConsoles};
+use rowlens_config::{ConsoleInfo, SavedConsole, SavedConsoles, reusable_console};
 use rowlens_core::{Connection, ConnectionConfig};
 
 use crate::ai::{AiChat, AiChatEvent};
 use crate::bookmarks::BookmarksPanel;
 use crate::connection_manager::{ConnectionManager, ManagerEvent};
 use crate::connections::{self, Connections, Source, environment_tag};
-use crate::console::{ConsoleEvent, ConsoleTab};
+use crate::console::{ConsoleEvent, ConsoleTab, DbBinding};
+
+/// How [`Workspace::open_console`] picks the tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Reuse {
+    /// Always a new tab.
+    #[default]
+    NewTab,
+    /// A console of the same connection (and database, when one is given),
+    /// the active one first; a new tab when none fits.
+    SameTarget,
+}
+
+/// What to open in [`Workspace::open_console`].
+#[derive(Default)]
+pub(crate) struct OpenConsole {
+    /// Saved connection id; `None`: the active connection.
+    pub conn_id: Option<String>,
+    /// `None`: the connection's default database.
+    pub database: Option<String>,
+    pub binding: DbBinding,
+    /// `None`: the next free "Console N".
+    pub title: Option<String>,
+    pub sql: String,
+    pub run: bool,
+    pub reuse: Reuse,
+}
 use crate::dashboard::DashboardPanel;
 use crate::databases::Databases;
 use crate::diagram_view::DiagramPanel;
@@ -171,17 +197,22 @@ impl Workspace {
                         this.toggle_show_all(conn_id, window, cx);
                     }
                     ExplorerEvent::NewConsole { conn_id, database } => {
-                        this.active_conn = Some(conn_id.clone());
-                        this.add_console(None, "", database.clone(), window, cx);
-                        let has_db = database.is_some();
-                        if let Some(console) = this.active_console().cloned() {
-                            console.update(cx, |c, cx| {
-                                if has_db {
-                                    c.pin_database(cx);
-                                }
-                                c.focus_editor(window, cx);
-                            });
-                        }
+                        // Opened on a database: locked to it.
+                        let binding = if database.is_some() {
+                            DbBinding::Pinned
+                        } else {
+                            DbBinding::Switchable
+                        };
+                        this.open_console(
+                            OpenConsole {
+                                conn_id: Some(conn_id.clone()),
+                                database: database.clone(),
+                                binding,
+                                ..Default::default()
+                            },
+                            window,
+                            cx,
+                        );
                     }
                 },
             ),
@@ -199,25 +230,21 @@ impl Workspace {
                 window,
                 |this, _, event: &HistoryEvent, window, cx| {
                     window.close_dialog(cx);
-                    let (sql, run) = match event {
-                        HistoryEvent::Insert(sql) => (sql.clone(), false),
-                        HistoryEvent::Run(sql) => (sql.clone(), true),
-                    };
-                    // A table data view has no editor to show the SQL in.
-                    if this
-                        .active_console()
-                        .is_none_or(|c| c.read(cx).is_table_view())
-                    {
-                        this.new_console(window, cx);
-                    }
-                    if let Some(console) = this.active_console().cloned() {
-                        console.update(cx, |c, cx| {
-                            c.insert_statement(&sql, window, cx);
-                            if run {
-                                c.run_statement(window, cx);
-                            }
-                        });
-                    }
+                    // Back on the connection it ran on (the active console
+                    // when it fits); unknown connections use the active one.
+                    let conn_id =
+                        Some(event.connection_id.clone()).filter(|id| this.slots.contains_key(id));
+                    this.open_console(
+                        OpenConsole {
+                            conn_id,
+                            sql: event.sql.clone(),
+                            run: event.run,
+                            reuse: Reuse::SameTarget,
+                            ..Default::default()
+                        },
+                        window,
+                        cx,
+                    );
                 },
             ),
             cx.subscribe_in(
@@ -314,10 +341,16 @@ impl Workspace {
                     .find(|c| c.identity() == ident)
                     .map(|c| c.id.clone())
             });
+            let binding = if console.pinned {
+                DbBinding::Pinned
+            } else {
+                DbBinding::Switchable
+            };
             if let Some(active) = this.active_console() {
-                active.update(cx, |c, _| {
+                active.update(cx, |c, cx| {
                     c.connection = connection;
                     c.slot_id = restored_slot_id;
+                    c.set_binding(binding, cx);
                 });
             }
         }
@@ -451,27 +484,40 @@ impl Workspace {
                         title,
                         sql,
                         database,
+                        binding,
                     } => {
-                        this.add_console(Some(title.clone()), "", None, window, cx);
-                        if let Some(console) = this.active_console().cloned() {
-                            let (sql, database) = (sql.clone(), database.clone());
-                            console.update(cx, |c, cx| {
-                                c.set_database(database, window, cx);
-                                c.insert_statement(&sql, window, cx);
-                                c.run_sql(sql, window, cx);
-                            });
-                        }
+                        let conn_id = console.read(cx).slot_id.clone();
+                        this.open_console(
+                            OpenConsole {
+                                conn_id,
+                                database: database.clone(),
+                                binding: *binding,
+                                title: Some(title.clone()),
+                                sql: sql.clone(),
+                                run: true,
+                                ..Default::default()
+                            },
+                            window,
+                            cx,
+                        );
                     }
-                    ConsoleEvent::OpenInConsole { sql, database } => {
-                        this.add_console(None, "", None, window, cx);
-                        if let Some(console) = this.active_console().cloned() {
-                            let (sql, database) = (sql.clone(), database.clone());
-                            console.update(cx, |c, cx| {
-                                c.set_database(database, window, cx);
-                                c.insert_statement(&sql, window, cx);
-                            });
-                        }
-                        this.schedule_autosave(cx);
+                    ConsoleEvent::OpenInConsole {
+                        sql,
+                        database,
+                        binding,
+                    } => {
+                        let conn_id = console.read(cx).slot_id.clone();
+                        this.open_console(
+                            OpenConsole {
+                                conn_id,
+                                database: database.clone(),
+                                binding: *binding,
+                                sql: sql.clone(),
+                                ..Default::default()
+                            },
+                            window,
+                            cx,
+                        );
                     }
                     ConsoleEvent::ExportAll {
                         sql,
@@ -492,11 +538,92 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Ctrl+T: a switchable console on the database the explorer focuses.
     fn new_console(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.add_console(None, "", None, window, cx);
-        if let Some(console) = self.active_console().cloned() {
-            console.update(cx, |c, cx| c.focus_editor(window, cx));
+        let database = self
+            .active_conn
+            .as_deref()
+            .and_then(|id| self.explorer.read(cx).focus_for(id, cx));
+        self.open_console(
+            OpenConsole {
+                database,
+                ..Default::default()
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// The one way to open (or reuse) a console. See [`OpenConsole`].
+    pub(crate) fn open_console(
+        &mut self,
+        spec: OpenConsole,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<ConsoleTab>> {
+        if let Some(id) = spec.conn_id.filter(|id| self.slots.contains_key(id)) {
+            self.active_conn = Some(id);
         }
+        let reused = match spec.reuse {
+            Reuse::NewTab => None,
+            Reuse::SameTarget => self.reusable_console(spec.database.as_deref(), cx),
+        };
+        let console = match reused {
+            Some(ix) => {
+                self.activate(ix, cx);
+                self.consoles[ix].clone()
+            }
+            None => {
+                self.add_console(spec.title, "", spec.database, window, cx);
+                self.active_console()?.clone()
+            }
+        };
+        let (sql, run, binding) = (spec.sql, spec.run, spec.binding);
+        console.update(cx, |c, cx| {
+            if reused.is_none() {
+                c.set_binding(binding, cx);
+            }
+            if !sql.is_empty() {
+                c.insert_statement(&sql, window, cx);
+                if run {
+                    c.run_sql(sql, window, cx);
+                }
+            }
+            c.focus_editor(window, cx);
+        });
+        self.schedule_autosave(cx);
+        self.sync_focus(cx);
+        cx.notify();
+        Some(console)
+    }
+
+    /// A console of the active connection working in `database` (any of its
+    /// databases when `None`) to reuse, the active console first.
+    fn reusable_console(&self, database: Option<&str>, cx: &App) -> Option<usize> {
+        let slot_id = self.active_conn.as_deref()?;
+        let infos: Vec<(Option<String>, Option<String>, bool)> = self
+            .consoles
+            .iter()
+            .map(|c| {
+                let c = c.read(cx);
+                (
+                    c.slot_id.clone(),
+                    c.effective_database(cx),
+                    c.is_table_view(),
+                )
+            })
+            .collect();
+        let infos: Vec<ConsoleInfo<'_>> = infos
+            .iter()
+            .map(|(slot, db, table_view)| ConsoleInfo {
+                slot_id: slot.as_deref(),
+                database: db.as_deref(),
+                table_view: *table_view,
+            })
+            .collect();
+        let active = (self.active_tool.is_none() && !self.consoles.is_empty())
+            .then_some(self.active.min(self.consoles.len().saturating_sub(1)));
+        reusable_console(&infos, active, slot_id, database)
     }
 
     pub(crate) fn active_console(&self) -> Option<&Entity<ConsoleTab>> {
@@ -688,12 +815,49 @@ impl Workspace {
         }
         let view = create(window, cx);
         let tool_key = key.clone();
+        let tool_conn = conn_id.clone();
         let subscription = cx.subscribe_in(
             &view,
             window,
             move |this, _, event: &ToolEvent, window, cx| match event {
-                ToolEvent::OpenInConsole { title, sql, run } => {
+                ToolEvent::OpenInConsole {
+                    title,
+                    sql,
+                    run,
+                    target: None,
+                } => {
                     this.sql_to_console(title.clone(), sql.clone(), *run, window, cx);
+                }
+                ToolEvent::OpenInConsole {
+                    title,
+                    sql,
+                    run,
+                    target: Some(target),
+                } => {
+                    // SQL of a tool belongs to its connection and database:
+                    // never into a console of another one.
+                    let conn_id = target.conn_id.clone().or_else(|| tool_conn.clone());
+                    let database = target.database.clone().or_else(|| {
+                        let slot = this.slots.get(conn_id.as_deref()?)?;
+                        slot.databases.read(cx).default_name().map(str::to_owned)
+                    });
+                    this.open_console(
+                        OpenConsole {
+                            conn_id,
+                            database,
+                            binding: DbBinding::Pinned,
+                            reuse: if title.is_some() {
+                                Reuse::NewTab
+                            } else {
+                                Reuse::SameTarget
+                            },
+                            title: title.clone(),
+                            sql: sql.clone(),
+                            run: *run,
+                        },
+                        window,
+                        cx,
+                    );
                 }
                 ToolEvent::TitleChanged(title) => {
                     if let Some(tab) = this.tools.iter_mut().find(|t| t.key == tool_key) {
@@ -1058,6 +1222,7 @@ impl Workspace {
                         filter: c.table_filters(cx).map(|f| f.0).unwrap_or_default(),
                         order: c.table_filters(cx).map(|f| f.1).unwrap_or_default(),
                         connection: c.connection.clone(),
+                        pinned: c.binding() == DbBinding::Pinned,
                     }
                 })
                 .collect(),
@@ -1614,6 +1779,8 @@ impl Workspace {
             let as_console = settings(cx).query.open_tables_as_console;
             console.update(cx, |c, cx| {
                 c.set_database(database, window, cx);
+                // A table's console stays on the table's database.
+                c.set_binding(DbBinding::Pinned, cx);
                 if as_console {
                     c.table = Some(key);
                     c.insert_statement(&sql, window, cx);

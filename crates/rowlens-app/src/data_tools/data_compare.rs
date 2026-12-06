@@ -572,6 +572,7 @@ impl Render for DataComparePanel {
                                             title: Some("Data sync".into()),
                                             sql,
                                             run: false,
+                                            target: this.target.console_target(cx),
                                         });
                                     })),
                             ),

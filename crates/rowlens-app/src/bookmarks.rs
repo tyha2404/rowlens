@@ -168,6 +168,7 @@ impl Render for BookmarksPanel {
                                     title: None,
                                     sql: sql_insert.clone(),
                                     run: false,
+                                    target: None,
                                 })
                             })),
                     )
@@ -182,6 +183,7 @@ impl Render for BookmarksPanel {
                                     title: None,
                                     sql: sql_run.clone(),
                                     run: true,
+                                    target: None,
                                 })
                             })),
                     )

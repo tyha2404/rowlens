@@ -41,7 +41,7 @@ pub struct Appearance {
     pub ui_font_size: f32,
     /// SQL editor and grid font size in pixels.
     pub editor_font_size: f32,
-    /// Monospace font family; empty means the platform default.
+    /// Font family used for the whole app; empty means the bundled JetBrains Mono NL.
     pub editor_font_family: String,
 }
 

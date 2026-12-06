@@ -1188,6 +1188,10 @@ impl Render for TableDesigner {
                                             title: Some("Table DDL".into()),
                                             sql,
                                             run: false,
+                                            target: Some(crate::tools::ConsoleTarget {
+                                                conn_id: None,
+                                                database: this.database.clone(),
+                                            }),
                                         });
                                     })),
                             ),

@@ -13,36 +13,44 @@ Rowlens is a desktop SQL client written 100% in Rust. It has no Electron and no 
 **Connect anywhere**
 - PostgreSQL, MySQL / MariaDB and SQLite
 - TLS / SSL and built-in SSH tunnels (agent, password or key file)
-- Passwords kept in the OS keychain, never in plain text
+- Passwords and API keys kept in the OS keychain, never in plain text
+- Several connections open at once, each with its environment badge (Development, Staging, **Production**)
+
+**Database explorer**
+- One tree for every saved connection: databases, schemas, tables, views, routines, sequences, triggers, keys and columns
+- Focus one database (its name stays on the connection row), show all databases, or hide the ones you don't use
+- Type to search across connections; the explorer follows the active console
+- Right-click for New Console, View DDL, Edit / New table, ER Diagram, Query Builder, Import, Dump / Restore, Dashboard and more
 
 **Write SQL comfortably**
-- Smart autocomplete for tables, columns, aliases and keywords
-- Errors and risky statements are underlined as you type, with quick fixes
-- SQL formatter, query parameters, `EXPLAIN` plans as a tree
+- Smart autocomplete for tables, columns, aliases, keywords and clauses
+- Errors and risky statements are underlined as you type (unknown or ambiguous columns, missing `WHERE`, `= NULL`…), with quick fixes on `Alt+Enter`
+- SQL formatter, rename refactoring, query parameters, `EXPLAIN` / `EXPLAIN ANALYZE` plans as a tree
 - Every tab has its own session; tabs are restored when you reopen the app
-- Several connections open at once: each console and tool tab shows which one it uses
+- Consoles opened on a database, a table or an object stay on that database; `Ctrl+T` opens a console with a database picker. SQL from tools and history always opens on its own connection and database
+- Query history per connection and database, plus bookmarks with folders and tags
 
 **Browse and edit data**
-- Fast results grid that streams millions of rows without freezing
-- Filter and sort on the server, follow foreign keys with one click
+- Fast results grid that streams large results without freezing, with paging always on
+- Filter and sort on the server: a filter popup on every column (conditions or a checklist of distinct values), follow foreign keys with one click
 - Edit cells, add or delete rows, preview the SQL, then save in one transaction
 - JSON and array values shown as a tree, paste rows straight from Excel
 
 **Work safely**
-- Color-coded environments: Development, Staging, **Production**
-- Production writes ask for confirmation. SQL from the editor runs in a manual transaction (Commit / Rollback); grid edits commit once confirmed, unless a transaction is already open
+- Production writes ask for confirmation. SQL from the editor runs in a manual transaction (Commit / Rollback), with a badge that shows how long it has been open; grid edits commit once confirmed, unless a transaction is already open
 - Warnings for `UPDATE` / `DELETE` without `WHERE`, `DROP`, `TRUNCATE`
-- Read-only connections and a log of every data change, with undo SQL
+- Read-only connections and a log of every committed data change, with the old values and undo SQL
 
 **Tools**
-- Table designer, DDL viewer, ER diagrams and a visual query builder
-- Schema compare and data compare, with migration / sync scripts
-- Import CSV, Excel and JSON; export to CSV, Excel, JSON, SQL, HTML, PDF and more
-- Copy tables between connections, even between different databases
-- Server monitor (sessions, locks, kill), query history and bookmarks
+- Table designer, DDL viewer, ER diagrams (SVG export, saved layouts) and a visual query builder
+- Schema compare and data compare with migration / sync scripts, and an SQL diff
+- Import CSV, Excel and JSON; export to CSV, TSV, Excel, JSON, JSON Lines, XML, Markdown, HTML, SQL `INSERT` / `UPDATE` / upsert, and printable HTML / PDF reports
+- Copy tables between connections, even between different database types; save import and transfer settings as presets
+- Dump / backup (structure, data or both, per table) with a fast native engine or `pg_dump` / `mysqldump` / `sqlite3`; restore `.sql` and `.sql.gz` files of any size
+- Server dashboard: live charts (sessions, transactions, tuples, block I/O), sessions with the blocking tree and Cancel / Kill, locks, prepared transactions and server settings
 - **AI assistant** (Claude, Gemini, OpenAI-compatible): writes, explains and fixes SQL. It only sends your schema, never your rows.
 
-Light and dark themes are included.
+Light and dark themes are included. The whole app uses the bundled JetBrains Mono font (changeable in Settings).
 
 ---
 
@@ -110,14 +118,25 @@ On macOS use `Cmd` instead of `Ctrl` (except `Ctrl+Space`).
 | `Ctrl+Shift+Enter` | Run the whole script |
 | `Ctrl+.` | Cancel the running query |
 | `Ctrl+Space` | Autocomplete |
-| `Ctrl+T` / `Ctrl+W` | New / close tab |
-| `Ctrl+S` | Save grid edits |
+| `Alt+Enter` | Quick fixes and refactorings |
+| `Shift+F6` | Rename symbol |
 | `Ctrl+Alt+L` | Format SQL |
-| `Alt+Enter` | Quick fixes |
-| `Ctrl+E` | Explain plan |
-| `Ctrl+I` | AI assistant |
+| `Ctrl+E` / `Ctrl+Shift+E` | Explain plan / Explain analyze |
+| `Ctrl+T` / `Ctrl+W` | New / close tab |
+| `Ctrl+D` | Bookmark the current statement |
 | `Ctrl+Alt+E` | Query history |
+| `Ctrl+I` | AI assistant |
 | `Ctrl+,` | Settings |
+| `Ctrl+Q` | Quit |
+
+In the results grid:
+
+| Shortcut | Action |
+| --- | --- |
+| `F2` | Edit the cell |
+| `Esc` | Cancel the cell edit |
+| `Ctrl+C` / `Ctrl+V` | Copy the selection / paste rows |
+| `Ctrl+S` | Save grid edits |
 
 ---
 
@@ -159,7 +178,7 @@ cargo test --workspace
 scripts/test-db.sh down
 ```
 
-The code is a Cargo workspace in `crates/`. Database drivers are in `rowlens-drivers`, SQL tooling in `rowlens-sql`, and the desktop UI (built with [GPUI](https://www.gpui.rs)) in `rowlens-app`. See [CLAUDE.md](CLAUDE.md) for an architecture overview.
+The code is a Cargo workspace in `crates/`. Database drivers are in `rowlens-drivers`, SQL tooling in `rowlens-sql`, schema models in `rowlens-meta` / `rowlens-introspect`, feature crates for compare, transfer, export, diagrams, reports and AI next to them, and the desktop UI (built with [GPUI](https://www.gpui.rs)) in `rowlens-app`. See [CLAUDE.md](CLAUDE.md) for an architecture overview.
 
 ---
 
@@ -172,3 +191,5 @@ The code is a Cargo workspace in `crates/`. Database drivers are in `rowlens-dri
 ## License
 
 [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0)
+
+The bundled font JetBrains Mono is licensed under the [SIL Open Font License 1.1](crates/rowlens-app/assets/fonts/OFL.txt).

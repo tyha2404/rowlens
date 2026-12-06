@@ -127,11 +127,12 @@ impl QueryHistory {
     }
 }
 
-pub enum HistoryEvent {
-    /// Put this SQL into the active console.
-    Insert(String),
-    /// Put it in and run it.
-    Run(String),
+/// Put `sql` into a console of the connection it was run on, and maybe run it.
+pub struct HistoryEvent {
+    pub sql: String,
+    pub run: bool,
+    /// Saved connection id of the entry (empty: unknown or unsaved).
+    pub connection_id: String,
 }
 
 /// Content of the "Query History" dialog.
@@ -147,6 +148,9 @@ pub struct HistoryPanel {
     results: Vec<usize>,
     selected: Option<usize>,
     scroll: UniformListScrollHandle,
+    /// Set while `show` resets the search and scope, so their change events
+    /// don't each refilter (and re-highlight the preview) before the final one.
+    quiet: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -201,6 +205,7 @@ impl HistoryPanel {
             results: Vec::new(),
             selected: None,
             scroll: UniformListScrollHandle::new(),
+            quiet: false,
             _subscriptions: subscriptions,
         }
     }
@@ -212,6 +217,7 @@ impl HistoryPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.quiet = true;
         self.rebuild_scopes(window, cx);
         // Open on the active console's database, if it has history.
         let current = connection_id.filter(|id| !id.is_empty()).and_then(|id| {
@@ -231,6 +237,7 @@ impl HistoryPanel {
             s.set_value("", window, cx);
             s.focus(window, cx);
         });
+        self.quiet = false;
         self.refilter(window, cx);
     }
 
@@ -272,6 +279,9 @@ impl HistoryPanel {
     }
 
     fn refilter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.quiet {
+            return;
+        }
         let query = self.search.read(cx).value().to_string();
         let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
         let scope = self
@@ -312,8 +322,11 @@ impl HistoryPanel {
                 None => e.sql.clone(),
             })
             .unwrap_or_default();
-        self.preview
-            .update(cx, |p, cx| p.set_value(sql, window, cx));
+        // Re-highlighting the preview is the slow part; skip it when unchanged.
+        if self.preview.read(cx).value() != sql.as_str() {
+            self.preview
+                .update(cx, |p, cx| p.set_value(sql, window, cx));
+        }
         if let Some(ix) = ix {
             self.scroll.scroll_to_item(ix, ScrollStrategy::Top);
         }
@@ -329,16 +342,24 @@ impl HistoryPanel {
         // The change log never runs anything directly: undo SQL must be
         // read (and run) from a console.
         if self.changes_mode {
-            if let Some(undo) = self.selected_undo(cx) {
-                cx.emit(HistoryEvent::Insert(undo));
+            let connection_id = self
+                .selected_entry(cx)
+                .map(|e| e.connection_id.clone())
+                .unwrap_or_default();
+            if let Some(sql) = self.selected_undo(cx) {
+                cx.emit(HistoryEvent {
+                    sql,
+                    run: false,
+                    connection_id,
+                });
             }
             return;
         }
-        if let Some(sql) = self.selected_entry(cx).map(|e| e.sql.clone()) {
-            cx.emit(if run {
-                HistoryEvent::Run(sql)
-            } else {
-                HistoryEvent::Insert(sql)
+        if let Some(e) = self.selected_entry(cx) {
+            cx.emit(HistoryEvent {
+                sql: e.sql.clone(),
+                run,
+                connection_id: e.connection_id.clone(),
             });
         }
     }
@@ -505,7 +526,8 @@ impl Render for HistoryPanel {
                         Button::new("history-queries").cursor_pointer()
                             .small()
                             .ghost()
-                            .w(px(110.))
+                            .w(px(128.))
+                            .flex_shrink_0()
                             .label("Queries")
                             .selected(!changes_mode)
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -516,7 +538,8 @@ impl Render for HistoryPanel {
                         Button::new("history-changes").cursor_pointer()
                             .small()
                             .ghost()
-                            .w(px(110.))
+                            .w(px(128.))
+                            .flex_shrink_0()
                             .label("Data changes")
                             .selected(changes_mode)
                             .on_click(cx.listener(|this, _, window, cx| {

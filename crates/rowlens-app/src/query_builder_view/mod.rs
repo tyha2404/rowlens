@@ -670,6 +670,11 @@ impl QueryBuilderPanel {
                 title: Some("Query Builder".into()),
                 sql,
                 run: false,
+                // Built on the connection's default database.
+                target: Some(crate::tools::ConsoleTarget {
+                    conn_id: None,
+                    database: None,
+                }),
             });
         }
     }
@@ -878,10 +883,14 @@ impl QueryBuilderPanel {
                             menu
                         }),
                     )
-                    .child(div().font_family("monospace").child(format!(
-                        "{}.{} = {}.{}",
-                        j.left_table, j.left_column, j.right_table, j.right_column
-                    )))
+                    .child(
+                        div()
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .child(format!(
+                                "{}.{} = {}.{}",
+                                j.left_table, j.left_column, j.right_table, j.right_column
+                            )),
+                    )
                     .child(
                         Button::new(("qb-rm-join", i))
                             .cursor_pointer()
@@ -902,7 +911,11 @@ impl QueryBuilderPanel {
                     .gap_2()
                     .text_xs()
                     .child(div().child(format!("{} JOIN {} ON", kind_label(j.kind), j.table)))
-                    .child(div().font_family("monospace").child(j.on.clone()))
+                    .child(
+                        div()
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .child(j.on.clone()),
+                    )
                     .child(
                         Button::new(("qb-rm-raw-join", i))
                             .cursor_pointer()

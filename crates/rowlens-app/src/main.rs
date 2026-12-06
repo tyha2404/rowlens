@@ -163,6 +163,7 @@ fn main() {
         .with_assets(assets::AppAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            assets::load_fonts(cx);
 
             cx.bind_keys([
                 KeyBinding::new(primary!("enter"), RunStatement, Some("Workspace")),
