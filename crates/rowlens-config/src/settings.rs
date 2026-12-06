@@ -170,7 +170,7 @@ impl AiProviderChoice {
 }
 
 /// AI assistant. Off until the user turns it on; the API key lives in the
-/// keychain, never here.
+/// secret store, never here.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AiSettings {

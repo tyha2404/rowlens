@@ -13,91 +13,14 @@ use sha2::{Digest, Sha256};
 
 /// Where connection passwords are kept, keyed by connection id.
 ///
-/// Implementations may block (keychain I/O); call them off the UI thread.
+/// Implementations may block (file I/O); call them off the UI thread.
 pub trait SecretStore: Send + Sync {
     fn get(&self, connection_id: &str) -> Result<Option<String>, String>;
     fn set(&self, connection_id: &str, password: &str) -> Result<(), String>;
     fn delete(&self, connection_id: &str) -> Result<(), String>;
 }
 
-/// The OS credential store: Secret Service on Linux, Keychain on macOS,
-/// Credential Manager on Windows.
-/// Keychain service used before the rename to Rowlens.
-const LEGACY_SERVICE: &str = "tabula";
-
-pub struct KeyringSecrets {
-    service: String,
-}
-
-impl KeyringSecrets {
-    pub fn new() -> Self {
-        Self {
-            service: "rowlens".into(),
-        }
-    }
-
-    fn entry(&self, connection_id: &str) -> Result<keyring::Entry, String> {
-        Self::entry_in(&self.service, connection_id)
-    }
-
-    fn entry_in(service: &str, connection_id: &str) -> Result<keyring::Entry, String> {
-        keyring::Entry::new(service, &format!("connection:{connection_id}"))
-            .map_err(|e| format!("keychain unavailable: {e}"))
-    }
-
-    /// Password saved by Tabula (the app's former name), if any.
-    fn legacy_get(connection_id: &str) -> Option<String> {
-        Self::entry_in(LEGACY_SERVICE, connection_id)
-            .ok()?
-            .get_password()
-            .ok()
-    }
-}
-
-impl Default for KeyringSecrets {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl SecretStore for KeyringSecrets {
-    fn get(&self, connection_id: &str) -> Result<Option<String>, String> {
-        match self.entry(connection_id)?.get_password() {
-            Ok(p) => Ok(Some(p)),
-            Err(keyring::Error::NoEntry) => {
-                let Some(p) = Self::legacy_get(connection_id) else {
-                    return Ok(None);
-                };
-                // Copy it under the new name; keep the old one if that fails.
-                if self.set(connection_id, &p).is_ok()
-                    && let Ok(old) = Self::entry_in(LEGACY_SERVICE, connection_id)
-                {
-                    let _ = old.delete_credential();
-                }
-                Ok(Some(p))
-            }
-            Err(e) => Err(format!("cannot read password from keychain: {e}")),
-        }
-    }
-
-    fn set(&self, connection_id: &str, password: &str) -> Result<(), String> {
-        self.entry(connection_id)?
-            .set_password(password)
-            .map_err(|e| format!("cannot save password to keychain: {e}"))
-    }
-
-    fn delete(&self, connection_id: &str) -> Result<(), String> {
-        if let Ok(old) = Self::entry_in(LEGACY_SERVICE, connection_id) {
-            let _ = old.delete_credential();
-        }
-        match self.entry(connection_id)?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(e) => Err(format!("cannot delete password from keychain: {e}")),
-        }
-    }
-}
-
-/// In-memory store, for tests and when no keychain is available.
+/// In-memory store, for tests.
 #[derive(Default)]
 pub struct MemorySecrets(Mutex<HashMap<String, String>>);
 
@@ -140,9 +63,9 @@ struct FileSecretsInner {
 }
 
 /// Encrypted local secret store (`secrets.enc` + `.secrets.key` in the config
-/// dir), used on macOS instead of the Keychain: the Keychain ties each item to
-/// the exact build that saved it, so an ad-hoc signed app would ask for the
-/// login password after every update.
+/// dir), used on every platform instead of the OS keychain: the macOS Keychain
+/// ties each item to the exact build that saved it, so an ad-hoc signed app
+/// would ask for the login password after every update.
 ///
 /// The key is the random `.secrets.key` mixed with this computer's hardware
 /// id. Both files are owner-only (0600). This protects against copies of the
@@ -323,7 +246,7 @@ impl SecretStore for FileSecrets {
     }
 }
 
-/// This computer's hardware id (macOS `IOPlatformUUID`, Linux machine-id).
+/// This computer's id (macOS `IOPlatformUUID`, Windows `MachineGuid`, Linux machine-id).
 fn machine_id() -> Option<Vec<u8>> {
     static ID: OnceLock<Option<Vec<u8>>> = OnceLock::new();
     ID.get_or_init(|| {
@@ -338,7 +261,27 @@ fn machine_id() -> Option<Vec<u8>> {
             let uuid = line.rsplit('"').nth(1)?.trim();
             (!uuid.is_empty()).then(|| uuid.as_bytes().to_vec())
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
+        {
+            let out = std::process::Command::new("reg")
+                .args([
+                    "query",
+                    r"HKLM\SOFTWARE\Microsoft\Cryptography",
+                    "/v",
+                    "MachineGuid",
+                ])
+                .output()
+                .ok()?;
+            let text = String::from_utf8_lossy(&out.stdout);
+            let guid = text
+                .lines()
+                .find(|l| l.contains("MachineGuid"))?
+                .split_whitespace()
+                .last()?
+                .to_owned();
+            (!guid.is_empty()).then(|| guid.into_bytes())
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
         {
             fs::read_to_string("/etc/machine-id")
                 .ok()
@@ -349,93 +292,13 @@ fn machine_id() -> Option<Vec<u8>> {
     .clone()
 }
 
-/// Where passwords were kept before (read-only, never written).
-pub trait LegacySecrets: Send + Sync {
-    fn peek(&self, connection_id: &str) -> Result<Option<String>, String>;
-}
-
-impl LegacySecrets for KeyringSecrets {
-    /// Reads the Keychain without writing to it, so moving a password costs
-    /// at most the one prompt of reading it.
-    fn peek(&self, connection_id: &str) -> Result<Option<String>, String> {
-        match self.entry(connection_id)?.get_password() {
-            Ok(p) => Ok(Some(p)),
-            Err(keyring::Error::NoEntry) => Ok(Self::legacy_get(connection_id)),
-            Err(e) => Err(format!("cannot read password from keychain: {e}")),
-        }
-    }
-}
-
-impl LegacySecrets for MemorySecrets {
-    fn peek(&self, connection_id: &str) -> Result<Option<String>, String> {
-        self.get(connection_id)
-    }
-}
-
-/// `primary`, filled on first use from `legacy` (each secret moves once,
-/// when it is first needed). The old copy is left where it was: deleting it
-/// could prompt again.
-pub struct MigratingSecrets<P, L> {
-    primary: P,
-    legacy: L,
-}
-
-impl<P: SecretStore, L: LegacySecrets> MigratingSecrets<P, L> {
-    pub fn new(primary: P, legacy: L) -> Self {
-        Self { primary, legacy }
-    }
-}
-
-impl<P: SecretStore, L: LegacySecrets> SecretStore for MigratingSecrets<P, L> {
-    fn get(&self, connection_id: &str) -> Result<Option<String>, String> {
-        if let Some(p) = self.primary.get(connection_id)? {
-            return Ok(Some(p));
-        }
-        match self.legacy.peek(connection_id) {
-            Ok(Some(p)) => {
-                if let Err(e) = self.primary.set(connection_id, &p) {
-                    tracing::warn!("cannot move a saved secret: {e}");
-                }
-                Ok(Some(p))
-            }
-            Ok(None) => Ok(None),
-            // A missing or locked keychain must not break connecting.
-            Err(e) => {
-                tracing::warn!("{e}");
-                Ok(None)
-            }
-        }
-    }
-
-    fn set(&self, connection_id: &str, password: &str) -> Result<(), String> {
-        self.primary.set(connection_id, password)
-    }
-
-    fn delete(&self, connection_id: &str) -> Result<(), String> {
-        self.primary.delete(connection_id)
-    }
-}
-
-/// The app's one secret store (every caller must share it: [`FileSecrets`]
-/// caches the file, and two instances would overwrite each other's saves).
-///
-/// macOS: the encrypted file, filled from the Keychain on first use, so
-/// updates never ask for the login password. Elsewhere: the OS credential
-/// store, which does not ask again after an update.
+/// The app's one secret store, on every platform (every caller must share
+/// it: [`FileSecrets`] caches the file, and two instances would overwrite
+/// each other's saves). The OS keychain is never used: on macOS it asks for
+/// the login password after every update of an ad-hoc signed build.
 pub fn shared_secret_store() -> Arc<dyn SecretStore> {
     static STORE: OnceLock<Arc<dyn SecretStore>> = OnceLock::new();
-    STORE
-        .get_or_init(|| {
-            if cfg!(target_os = "macos") {
-                Arc::new(MigratingSecrets::new(
-                    FileSecrets::new(),
-                    KeyringSecrets::new(),
-                ))
-            } else {
-                Arc::new(KeyringSecrets::new())
-            }
-        })
-        .clone()
+    STORE.get_or_init(|| Arc::new(FileSecrets::new())).clone()
 }
 
 #[cfg(test)]
@@ -497,26 +360,5 @@ mod tests {
         assert_eq!(store.get("c").unwrap(), None);
         store.set("c", "pw2").unwrap();
         assert_eq!(store.get("c").unwrap().as_deref(), Some("pw2"));
-    }
-
-    #[test]
-    fn migrating_store_moves_each_secret_once_and_leaves_the_old_copy() {
-        let dir = tempfile::tempdir().unwrap();
-        let legacy = MemorySecrets::default();
-        legacy.set("old", "pw").unwrap();
-        let store = MigratingSecrets::new(FileSecrets::with_machine_id(dir.path(), None), legacy);
-        exercise(&store);
-        assert_eq!(store.get("old").unwrap().as_deref(), Some("pw"));
-        assert_eq!(store.primary.get("old").unwrap().as_deref(), Some("pw"));
-        // Not deleted from the old store (that could prompt on macOS).
-        assert_eq!(store.legacy.peek("old").unwrap().as_deref(), Some("pw"));
-        assert_eq!(store.get("missing").unwrap(), None);
-    }
-
-    /// Touches the real OS keychain; run with `cargo test -- --ignored`.
-    #[test]
-    #[ignore]
-    fn os_keychain() {
-        exercise(&KeyringSecrets::new());
     }
 }

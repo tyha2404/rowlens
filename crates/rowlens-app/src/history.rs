@@ -10,12 +10,11 @@ use chrono::{Local, TimeZone as _};
 use futures::StreamExt as _;
 use futures::channel::mpsc;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariant, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::highlighter::{HighlightTheme, SyntaxHighlighter};
 use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, IndexPath, Selectable as _, Sizable as _, WindowExt as _,
-    h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -572,30 +571,28 @@ impl Render for HistoryPanel {
                 h_flex()
                     .gap_2()
                     .child(
-                        ButtonGroup::new("history-mode")
+                        // Same look as the console toolbar: the active mode is the
+                        // primary button (like Run), the other a plain one.
+                        Button::new("history-queries")
+                            .cursor_pointer()
                             .small()
-                            .outline()
-                            .flex_shrink_0()
-                            .child(
-                                Button::new("history-queries")
-                                    .cursor_pointer()
-                                    .w(px(128.))
-                                    .label("Queries")
-                                    .selected(!changes_mode)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.set_changes_mode(false, window, cx)
-                                    })),
-                            )
-                            .child(
-                                Button::new("history-changes")
-                                    .cursor_pointer()
-                                    .w(px(128.))
-                                    .label("Data changes")
-                                    .selected(changes_mode)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.set_changes_mode(true, window, cx)
-                                    })),
-                            ),
+                            .icon(IconName::Clock)
+                            .label("Queries")
+                            .when(!changes_mode, |b| b.primary())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.set_changes_mode(false, window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("history-changes")
+                            .cursor_pointer()
+                            .small()
+                            .icon(crate::icons::REVERT)
+                            .label("Data changes")
+                            .when(changes_mode, |b| b.primary())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.set_changes_mode(true, window, cx)
+                            })),
                     )
                     .child(
                         div()
