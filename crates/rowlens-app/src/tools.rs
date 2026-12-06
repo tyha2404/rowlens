@@ -86,3 +86,85 @@ pub fn dialect_of(kind: DriverKind) -> Dialect {
         DriverKind::Sqlite => Dialect::Sqlite,
     }
 }
+
+/// Truncate `s` to at most `max` Unicode scalar values, appending `…` if cut.
+pub fn truncate_chars(s: &str, max: usize) -> String {
+    if s.chars().count() > max {
+        format!("{}…", s.chars().take(max).collect::<String>())
+    } else {
+        s.to_owned()
+    }
+}
+
+/// Collapse runs of whitespace to single spaces and truncate to `max` characters.
+pub fn one_line(s: &str, max: usize) -> String {
+    let mut out = String::with_capacity(max.min(s.len()));
+    let mut chars = 0;
+    for word in s.split_whitespace() {
+        if chars > 0 {
+            if chars == max {
+                out.push('…');
+                return out;
+            }
+            out.push(' ');
+            chars += 1;
+        }
+        for ch in word.chars() {
+            if chars == max {
+                out.push('…');
+                return out;
+            }
+            out.push(ch);
+            chars += 1;
+        }
+    }
+    out
+}
+
+/// Case-insensitive substring check; `needle_lower` must already be lowercase.
+/// Uses a zero-allocation byte scan when both strings are ASCII.
+pub fn contains_ci(haystack: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    if haystack.is_ascii() && needle_lower.is_ascii() {
+        let h = haystack.as_bytes();
+        let n = needle_lower.as_bytes();
+        return h.len() >= n.len() && h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n));
+    }
+    haystack.to_lowercase().contains(needle_lower)
+}
+
+/// Case-insensitive prefix check; `needle_lower` must already be lowercase.
+pub fn starts_with_ci(haystack: &str, needle_lower: &str) -> bool {
+    if haystack.is_ascii() && needle_lower.is_ascii() {
+        let h = haystack.as_bytes();
+        let n = needle_lower.as_bytes();
+        return h.len() >= n.len() && h[..n.len()].eq_ignore_ascii_case(n);
+    }
+    haystack.to_lowercase().starts_with(needle_lower)
+}
+
+/// Case-insensitive suffix check; `needle_lower` must already be lowercase.
+pub fn ends_with_ci(haystack: &str, needle_lower: &str) -> bool {
+    if haystack.is_ascii() && needle_lower.is_ascii() {
+        let h = haystack.as_bytes();
+        let n = needle_lower.as_bytes();
+        return h.len() >= n.len() && h[h.len() - n.len()..].eq_ignore_ascii_case(n);
+    }
+    haystack.to_lowercase().ends_with(needle_lower)
+}
+
+/// Case-insensitive ordering without allocating for ASCII.
+pub fn cmp_ci(a: &str, b: &str) -> std::cmp::Ordering {
+    if a.is_ascii() && b.is_ascii() {
+        for (ab, bb) in a.bytes().zip(b.bytes()) {
+            let ord = ab.to_ascii_lowercase().cmp(&bb.to_ascii_lowercase());
+            if ord != std::cmp::Ordering::Equal {
+                return ord;
+            }
+        }
+        return a.len().cmp(&b.len());
+    }
+    a.to_lowercase().cmp(&b.to_lowercase())
+}

@@ -37,7 +37,7 @@ pub mod ssh;
 /// Fill [`rowlens_core::ColumnInfo::foreign_key`] from the foreign keys of the
 /// same schema. Each column of a composite key points at its matching target
 /// column; a column in several keys keeps the first one (by constraint name).
-#[allow(dead_code)]
+#[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 pub(crate) fn attach_foreign_keys(
     columns: &mut [rowlens_core::ColumnInfo],
     fks: &[rowlens_core::ForeignKeyInfo],
@@ -58,7 +58,7 @@ pub(crate) fn attach_foreign_keys(
 /// Run `list_foreign_keys` for [`attach_foreign_keys`]; a failure (missing
 /// privilege...) leaves the columns without references instead of failing
 /// the column listing.
-#[allow(dead_code)]
+#[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 pub(crate) async fn with_foreign_keys(
     conn: &dyn rowlens_core::Connection,
     schema: &str,

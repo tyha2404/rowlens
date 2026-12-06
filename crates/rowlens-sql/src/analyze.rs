@@ -49,9 +49,9 @@ pub fn analyze(sql: &str, dialect: Dialect) -> Analysis {
 
     let first = words.word(0).unwrap_or_default();
     let (keyword, main_ix) = if first == "WITH" {
-        words.main_after_with().unwrap_or((first.clone(), 0))
+        words.main_after_with().unwrap_or((first, 0))
     } else {
-        (first.clone(), 0)
+        (first, 0)
     };
 
     let mut danger = None;

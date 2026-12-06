@@ -12,7 +12,10 @@ mod store;
 pub use bookmarks::{BookmarkStore, QueryBookmark};
 pub use consoles::{ConsoleInfo, SavedConsole, SavedConsoles, reusable_console};
 pub use history::{CellText, ChangeRecord, History, HistoryEntry, RowChange};
-pub use secrets::{KeyringSecrets, MemorySecrets, SecretStore};
+pub use secrets::{
+    FileSecrets, KeyringSecrets, LegacySecrets, MemorySecrets, MigratingSecrets, SecretStore,
+    shared_secret_store,
+};
 pub use settings::{
     AiProviderChoice, AiSettings, Appearance, EditorSettings, HistorySettings, QuerySettings,
     Settings, SshSettings, ThemeChoice, WindowState,

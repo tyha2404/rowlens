@@ -2,13 +2,16 @@
 //! order) and the "Query History" dialog to search and reuse statements.
 
 use crate::pointer::PointerExt as _;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::sync::Arc;
 
 use chrono::{Local, TimeZone as _};
 use futures::StreamExt as _;
 use futures::channel::mpsc;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariant, ButtonVariants as _};
+use gpui_kit::component::highlighter::{HighlightTheme, SyntaxHighlighter};
 use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IndexPath, Selectable as _, Sizable as _, WindowExt as _,
@@ -83,6 +86,9 @@ impl Log {
 
 /// Every executed statement, and the change log of committed data changes
 /// (with before/after rows and undo SQL); newest last.
+/// One-line SQL text and its highlight ranges, ready for `StyledText`.
+type HighlightedSql = (SharedString, Vec<(Range<usize>, HighlightStyle)>);
+
 pub struct QueryHistory {
     queries: Log,
     changes: Log,
@@ -151,6 +157,13 @@ pub struct HistoryPanel {
     /// Set while `show` resets the search and scope, so their change events
     /// don't each refilter (and re-highlight the preview) before the final one.
     quiet: bool,
+    /// Reused across visible rows so `SyntaxHighlighter::new("sql")` is not
+    /// re-initialized on every row and frame.
+    highlighter: SyntaxHighlighter,
+    /// Cached one-line highlighted SQL per `(changes_mode, entry_index)`.
+    row_cache: HashMap<(bool, usize), HighlightedSql>,
+    /// Theme pointer used to populate `row_cache`; invalidated on theme change.
+    cached_theme: Option<Arc<HighlightTheme>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -192,6 +205,7 @@ impl HistoryPanel {
                 },
             ),
             cx.observe_in(&history, window, |this, _, window, cx| {
+                this.row_cache.clear();
                 this.rebuild_scopes(window, cx);
                 this.refilter(window, cx)
             }),
@@ -206,6 +220,9 @@ impl HistoryPanel {
             selected: None,
             scroll: UniformListScrollHandle::new(),
             quiet: false,
+            highlighter: SyntaxHighlighter::new("sql"),
+            row_cache: HashMap::new(),
+            cached_theme: None,
             _subscriptions: subscriptions,
         }
     }
@@ -253,14 +270,15 @@ impl HistoryPanel {
     /// "All databases" plus every connection / database seen in the history.
     fn rebuild_scopes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let history = self.history.read(cx);
+        let mut seen = HashSet::new();
         let mut sources: Vec<String> = history
             .entries()
             .iter()
             .chain(history.changes())
+            .filter(|e| seen.insert(e.source.as_str()))
             .map(|e| e.source.clone())
             .collect();
-        sources.sort_by_key(|s| s.to_lowercase());
-        sources.dedup();
+        sources.sort_by_cached_key(|s| s.to_lowercase());
         let choices = std::iter::once(Choice::new(String::new(), ALL_DATABASES))
             .chain(sources.into_iter().map(|s| Choice::new(s.clone(), s)))
             .collect::<Vec<_>>();
@@ -298,16 +316,15 @@ impl HistoryPanel {
                 if !scope.is_empty() && e.source != scope {
                     return false;
                 }
-                let sql = e.sql.to_lowercase();
-                let source = e.source.to_lowercase();
-                let table = e
-                    .change
-                    .as_ref()
-                    .map(|c| c.table.to_lowercase())
-                    .unwrap_or_default();
-                words
-                    .iter()
-                    .all(|w| sql.contains(w) || source.contains(w) || table.contains(w))
+                if words.is_empty() {
+                    return true;
+                }
+                let table = e.change.as_ref().map(|c| c.table.as_str()).unwrap_or("");
+                words.iter().all(|w| {
+                    crate::tools::contains_ci(&e.sql, w)
+                        || crate::tools::contains_ci(&e.source, w)
+                        || crate::tools::contains_ci(table, w)
+                })
             })
             .collect();
         self.select((!self.results.is_empty()).then_some(0), window, cx);
@@ -387,13 +404,36 @@ impl HistoryPanel {
         self.select(Some(next as usize), window, cx);
     }
 
-    fn render_rows(&self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn render_rows(&mut self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = cx.theme();
-        let entries = self.list(cx);
+        let highlight_theme = theme.highlight_theme.clone();
+        let accent = theme.accent;
+        let danger = theme.danger;
+        let warning = theme.warning;
+        let muted_foreground = theme.muted_foreground;
+        let mono_font_family = theme.mono_font_family.clone();
+
+        if self
+            .cached_theme
+            .as_ref()
+            .is_none_or(|t| !Arc::ptr_eq(t, &highlight_theme))
+        {
+            self.row_cache.clear();
+            self.cached_theme = Some(highlight_theme.clone());
+        }
+
+        let changes_mode = self.changes_mode;
+        let history = self.history.read(cx);
+        let entries = if changes_mode {
+            history.changes()
+        } else {
+            history.entries()
+        };
         let today = Local::now().date_naive();
         range
             .filter_map(|row| {
-                let entry = entries.get(*self.results.get(row)?)?;
+                let entry_ix = *self.results.get(row)?;
+                let entry = entries.get(entry_ix)?;
                 let selected = self.selected == Some(row);
                 let when = Local
                     .timestamp_millis_opt(entry.at)
@@ -413,16 +453,28 @@ impl HistoryPanel {
                         (
                             format!("{} row(s){undo}", c.rows.len()),
                             if c.undo.is_some() {
-                                theme.muted_foreground
+                                muted_foreground
                             } else {
-                                theme.warning
+                                warning
                             },
                         )
                     }
-                    (Some(_), _) => ("error".to_string(), theme.danger),
-                    (None, Some(rows)) => (format!("{rows} rows"), theme.muted_foreground),
-                    (None, None) => ("ok".to_string(), theme.muted_foreground),
+                    (Some(_), _) => ("error".to_string(), danger),
+                    (None, Some(rows)) => (format!("{rows} rows"), muted_foreground),
+                    (None, None) => ("ok".to_string(), muted_foreground),
                 };
+                let (sql_text, sql_styles) = self
+                    .row_cache
+                    .entry((changes_mode, entry_ix))
+                    .or_insert_with(|| {
+                        crate::completion::highlight_sql_with(
+                            &mut self.highlighter,
+                            one_line(&entry.sql),
+                            &highlight_theme,
+                        )
+                    });
+                let highlighted =
+                    StyledText::new(sql_text.clone()).with_highlights(sql_styles.iter().cloned());
                 Some(
                     h_flex()
                         .id(("history-row", row))
@@ -432,14 +484,14 @@ impl HistoryPanel {
                         .gap_3()
                         .text_sm()
                         .cursor_pointer()
-                        .when(selected, |this| this.bg(theme.accent))
-                        .hover(|this| this.bg(theme.accent.opacity(0.5)))
+                        .when(selected, |this| this.bg(accent))
+                        .hover(|this| this.bg(accent.opacity(0.5)))
                         .child(
                             div()
                                 .w(px(118.))
                                 .flex_shrink_0()
                                 .text_xs()
-                                .text_color(theme.muted_foreground)
+                                .text_color(muted_foreground)
                                 .child(when),
                         )
                         .child(
@@ -448,7 +500,7 @@ impl HistoryPanel {
                                 .flex_shrink_0()
                                 .text_xs()
                                 .truncate()
-                                .text_color(theme.muted_foreground)
+                                .text_color(muted_foreground)
                                 .child(match &entry.change {
                                     Some(c) => format!("{} · {}", entry.source, c.table),
                                     None => entry.source.clone(),
@@ -459,12 +511,9 @@ impl HistoryPanel {
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .font_family(cx.theme().mono_font_family.clone())
+                                .font_family(mono_font_family.clone())
                                 .text_xs()
-                                .child(crate::completion::highlighted_sql(
-                                    one_line(&entry.sql),
-                                    cx,
-                                )),
+                                .child(highlighted),
                         )
                         .child(
                             div()
@@ -521,30 +570,32 @@ impl Render for HistoryPanel {
             }))
             .child(
                 h_flex()
-                    .gap_1()
+                    .gap_2()
                     .child(
-                        Button::new("history-queries").cursor_pointer()
+                        ButtonGroup::new("history-mode")
                             .small()
-                            .ghost()
-                            .w(px(128.))
+                            .outline()
                             .flex_shrink_0()
-                            .label("Queries")
-                            .selected(!changes_mode)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.set_changes_mode(false, window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("history-changes").cursor_pointer()
-                            .small()
-                            .ghost()
-                            .w(px(128.))
-                            .flex_shrink_0()
-                            .label("Data changes")
-                            .selected(changes_mode)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.set_changes_mode(true, window, cx)
-                            })),
+                            .child(
+                                Button::new("history-queries")
+                                    .cursor_pointer()
+                                    .w(px(128.))
+                                    .label("Queries")
+                                    .selected(!changes_mode)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.set_changes_mode(false, window, cx)
+                                    })),
+                            )
+                            .child(
+                                Button::new("history-changes")
+                                    .cursor_pointer()
+                                    .w(px(128.))
+                                    .label("Data changes")
+                                    .selected(changes_mode)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.set_changes_mode(true, window, cx)
+                                    })),
+                            ),
                     )
                     .child(
                         div()
@@ -715,12 +766,7 @@ impl Render for HistoryPanel {
 }
 
 fn one_line(sql: &str) -> String {
-    let s = sql.split_whitespace().collect::<Vec<_>>().join(" ");
-    if s.chars().count() > 200 {
-        format!("{}…", s.chars().take(200).collect::<String>())
-    } else {
-        s
-    }
+    crate::tools::one_line(sql, 200)
 }
 
 fn when_text(at: i64) -> String {
@@ -807,11 +853,7 @@ fn columns_text(
 
 fn one_line_value(s: &str) -> String {
     let flat = s.replace(['\n', '\r'], " ");
-    if flat.chars().count() > 80 {
-        format!("{}…", flat.chars().take(80).collect::<String>())
-    } else {
-        flat
-    }
+    crate::tools::truncate_chars(&flat, 80)
 }
 
 #[cfg(test)]
@@ -858,5 +900,24 @@ mod tests {
         );
         assert!(text.contains("UPDATE authors SET name = 'TEST' WHERE id = 1;"));
         assert!(text.ends_with("-- Undo (restores the old values):\nUPDATE x;\n"));
+    }
+
+    #[test]
+    fn contains_ci_matches_ascii_and_unicode() {
+        assert!(crate::tools::contains_ci("SELECT * FROM Users", "users"));
+        assert!(crate::tools::contains_ci("SELECT * FROM Users", ""));
+        assert!(!crate::tools::contains_ci("SELECT 1", "users"));
+        assert!(crate::tools::contains_ci("Bảng Dữ Liệu", "dữ liệu"));
+    }
+
+    #[test]
+    fn one_line_collapses_and_truncates() {
+        assert_eq!(
+            super::one_line("  SELECT \n  *\n  FROM   t  "),
+            "SELECT * FROM t"
+        );
+        assert_eq!(crate::tools::one_line("ab   cd   ef", 5), "ab cd…");
+        assert_eq!(crate::tools::one_line("ab   cd", 5), "ab cd");
+        assert_eq!(crate::tools::one_line("   ", 5), "");
     }
 }

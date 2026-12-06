@@ -73,14 +73,12 @@ pub async fn introspect_table(
 ///   but the literal still cannot be broken out of.)
 /// - SQLite: quotes are doubled.
 pub fn quote_literal(kind: DriverKind, s: &str) -> String {
-    let body = s.replace('\'', "''");
-    match kind {
-        DriverKind::Postgres if body.contains('\\') => {
-            format!("E'{}'", body.replace('\\', "\\\\"))
-        }
-        DriverKind::MySql => format!("'{}'", body.replace('\\', "\\\\").replace('\0', "\\0")),
-        _ => format!("'{body}'"),
-    }
+    let dialect = match kind {
+        DriverKind::Postgres => rowlens_sql::Dialect::Postgres,
+        DriverKind::MySql => rowlens_sql::Dialect::MySql,
+        DriverKind::Sqlite => rowlens_sql::Dialect::Sqlite,
+    };
+    rowlens_sql::quote_literal(dialect, s)
 }
 
 /// Run `sql` and collect every row.

@@ -869,8 +869,8 @@ impl ConsoleTab {
             }
             window.close_dialog(cx);
         };
-        let field = input.clone();
-        let focus = field.clone();
+        let focus = input.clone();
+        let field = input;
         window.open_dialog(cx, move |dialog, _, _| {
             let ok_input = field.clone();
             let apply = apply.clone();
@@ -2546,12 +2546,7 @@ fn format_age(age: Duration) -> String {
 }
 
 fn one_line(sql: &str, max: usize) -> String {
-    let s = sql.split_whitespace().collect::<Vec<_>>().join(" ");
-    if s.chars().count() > max {
-        format!("{}…", s.chars().take(max).collect::<String>())
-    } else {
-        s
-    }
+    crate::tools::one_line(sql, max)
 }
 
 /// The console's session, opened on first use.

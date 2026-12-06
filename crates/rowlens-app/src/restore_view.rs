@@ -67,7 +67,6 @@ impl RestorePanel {
             .collect();
         let target_db = req
             .database
-            .clone()
             .or_else(|| ctx.source.database.clone())
             .filter(|d| db_choices.iter().any(|c| &c.value == d));
         let db_ix = target_db
@@ -145,7 +144,7 @@ impl RestorePanel {
         let db = self.db_select.read(cx).selected_value().cloned();
         if self.ctx.source.environment == Environment::Production {
             let expected = db.clone().unwrap_or_else(|| self.ctx.source.name.clone());
-            let panel = cx.entity().clone();
+            let panel = cx.entity();
             confirm_typed(
                 window,
                 cx,

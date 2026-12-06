@@ -165,13 +165,6 @@ fn select<T: Clone + PartialEq + 'static>(
     cx.new(|cx| SelectState::new(items, Some(IndexPath::new(selected)), window, cx))
 }
 
-fn preset_choices() -> Vec<Choice<String>> {
-    presets::list(presets::IMPORT)
-        .into_iter()
-        .map(|n| Choice::new(n.clone(), n))
-        .collect()
-}
-
 impl ImportPanel {
     pub fn new(ctx: ToolContext, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (db, schema) = current_defaults(&ctx, cx);
@@ -212,7 +205,7 @@ impl ImportPanel {
             cx,
         );
         let sheet = select(Vec::new(), 0, window, cx);
-        let preset = select(preset_choices(), 0, window, cx);
+        let preset = select(super::preset_choices(presets::IMPORT), 0, window, cx);
         let ddl = cx.new(|cx| {
             EditorState::new(window, cx)
                 .line_number(true)
@@ -594,7 +587,7 @@ impl ImportPanel {
                 }
             }
         }));
-        let task_progress = progress.clone();
+        let task_progress = progress;
         self._task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = runtime::run(async move {
                 let conn = ctx.open(database).await?;
@@ -755,7 +748,7 @@ impl ImportPanel {
         let preset = self.current_preset(cx);
         match presets::save(presets::IMPORT, &name, &preset) {
             Ok(path) => {
-                let items = preset_choices();
+                let items = super::preset_choices(presets::IMPORT);
                 let ix = items.iter().position(|c| c.value == name);
                 self.preset.update(cx, |s, cx| {
                     s.set_items(items, window, cx);

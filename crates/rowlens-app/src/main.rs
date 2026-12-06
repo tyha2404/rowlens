@@ -205,7 +205,7 @@ fn main() {
             cx.set_global(settings::AppSettings(loaded.clone()));
             let updater_entity = cx.new(|_| updater::Updater::new());
             cx.set_global(updater::AppUpdater(updater_entity));
-            if let Some(e) = settings_error.clone() {
+            if let Some(e) = settings_error {
                 cx.set_global(settings::SettingsLoadError(e));
             }
 

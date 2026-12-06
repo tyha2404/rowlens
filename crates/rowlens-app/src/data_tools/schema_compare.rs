@@ -185,8 +185,7 @@ impl SchemaComparePanel {
     }
 
     fn file_path(&self, cx: &App) -> Option<PathBuf> {
-        let text = self.file.read(cx).value().trim().to_string();
-        (!text.is_empty()).then(|| PathBuf::from(text))
+        super::input_path(&self.file, cx)
     }
 
     fn save_script(&mut self, window: &mut Window, cx: &mut Context<Self>) {

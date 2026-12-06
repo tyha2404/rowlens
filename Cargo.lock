@@ -6972,7 +6972,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens-ai"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "futures",
  "reqwest",
@@ -6985,7 +6985,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens-app"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -7019,7 +7019,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens-compare"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "futures",
  "rowlens-core",
@@ -7031,13 +7031,17 @@ dependencies = [
 
 [[package]]
 name = "rowlens-config"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
+ "aes-gcm",
+ "base64 0.22.1",
  "dirs 7.0.0",
  "keyring",
+ "rand 0.10.4",
  "rowlens-core",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.21",
  "toml 1.2.3+spec-1.1.0",
@@ -7047,7 +7051,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens-core"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "async-trait",
  "futures",
@@ -7059,7 +7063,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens-diagram"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "rowlens-core",
  "rowlens-meta",
@@ -7070,7 +7074,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens-drivers"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "async-trait",
  "bytes",
@@ -7098,7 +7102,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens-export"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "flate2",
  "futures",
@@ -7114,7 +7118,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens-introspect"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "futures",
  "rowlens-core",
@@ -7127,7 +7131,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens-meta"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "rowlens-sql",
  "serde",
@@ -7135,7 +7139,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens-report"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "printpdf",
  "rowlens-core",
@@ -7145,11 +7149,11 @@ dependencies = [
 
 [[package]]
 name = "rowlens-sql"
-version = "0.3.2"
+version = "0.3.3"
 
 [[package]]
 name = "rowlens-transfer"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "async-trait",
  "calamine",
@@ -7171,7 +7175,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens-updater"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "futures",
  "hex",

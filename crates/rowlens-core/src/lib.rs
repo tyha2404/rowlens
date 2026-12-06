@@ -17,4 +17,4 @@ pub use driver::{
     ForeignKeyRef, QueryEvent, QueryStream, Row, TableInfo, TableKind,
 };
 pub use error::{Error, QueryError, Result};
-pub use value::Value;
+pub use value::{Value, format_hex};

@@ -116,16 +116,16 @@ impl Matcher {
 
     /// A connection, database or schema name (never matched by a dotted query).
     fn container(&self, name: &str) -> bool {
-        self.dotted.is_none() && name.to_lowercase().contains(&self.query)
+        self.dotted.is_none() && crate::tools::contains_ci(name, &self.query)
     }
 
     fn table(&self, schema: &str, table: &str) -> bool {
-        let table = table.to_lowercase();
         match &self.dotted {
             Some((s, t)) => {
-                schema.to_lowercase().contains(s.as_str()) && table.contains(t.as_str())
+                crate::tools::contains_ci(schema, s.as_str())
+                    && crate::tools::contains_ci(table, t.as_str())
             }
-            None => table.contains(&self.query),
+            None => crate::tools::contains_ci(table, &self.query),
         }
     }
 }
@@ -755,13 +755,26 @@ impl Explorer {
         let mut items = Vec::new();
 
         match (multi, focus) {
-            // Focused PostgreSQL database: its schemas at the top.
+            // Focused PostgreSQL database: database node at the top with its schemas.
             (true, Some(db)) => {
                 if let Some(meta) = self.metadata(conn_id, &db, cx) {
                     let default_schema = meta.read(cx).catalog().default_schema.clone();
                     self.auto_open(conn_id, &db, &db, default_schema);
-                    items =
+                    let id = node_id('d', &[conn_id, &db]);
+                    if self.auto_opened.insert(format!("db-focus:{conn_id}:{db}")) {
+                        self.expanded.insert(id.clone());
+                    }
+                    let open = searching || self.expanded.contains(&id);
+                    let label = if Some(&db) == default.as_ref() {
+                        format!("{db}  (default)")
+                    } else {
+                        db.clone()
+                    };
+                    let schemas =
                         self.schema_nodes(conn_id, driver, &db, &meta, None, m, true, reload, cx);
+                    if !schemas.is_empty() || !searching || m.container(&db) {
+                        items.push(TreeItem::new(id, label).expanded(open).children(schemas));
+                    }
                     if searching {
                         let others = self.other_databases(
                             conn_id,
@@ -1273,6 +1286,195 @@ impl Explorer {
     }
 }
 
+type ClickCallback = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+
+fn add_tool_menu_items(
+    menu: PopupMenu,
+    database: &Option<String>,
+    schema: Option<String>,
+    emit: &impl Fn(ObjectAction) -> ClickCallback,
+) -> PopupMenu {
+    menu.item(
+        PopupMenuItem::new("ER Diagram")
+            .icon(crate::icons::ER_DIAGRAM)
+            .on_click(emit(ObjectAction::Diagram {
+                database: database.clone(),
+            })),
+    )
+    .item(
+        PopupMenuItem::new("Query Builder")
+            .icon(crate::icons::QUERY_BUILDER)
+            .on_click(emit(ObjectAction::QueryBuilder {
+                database: database.clone(),
+            })),
+    )
+    .separator()
+    .item(
+        PopupMenuItem::new("Dump / Backup…")
+            .icon(crate::icons::DUMP)
+            .on_click(emit(ObjectAction::Dump {
+                database: database.clone(),
+                schema,
+                tables: Vec::new(),
+            })),
+    )
+    .item(
+        PopupMenuItem::new("Restore…")
+            .icon(crate::icons::RESTORE)
+            .on_click(emit(ObjectAction::Restore {
+                database: database.clone(),
+            })),
+    )
+    .item(
+        PopupMenuItem::new("Import Data…")
+            .icon(crate::icons::IMPORT)
+            .on_click(emit(ObjectAction::ImportData {
+                database: database.clone(),
+            })),
+    )
+}
+
+fn connection_menu(
+    explorer: WeakEntity<Explorer>,
+    conn_id: String,
+    mut menu: PopupMenu,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    let slot = explorer
+        .read_with(cx, |e, _| e.slot(&conn_id).cloned())
+        .ok()
+        .flatten();
+    let Some(slot) = slot else {
+        return menu;
+    };
+    let connected = slot.is_connected();
+    let connecting = slot.is_connecting();
+    if connected {
+        let exp = explorer.clone();
+        let cid = conn_id.clone();
+        menu = menu.item(
+            PopupMenuItem::new("New Console")
+                .icon(crate::icons::CONSOLE)
+                .on_click(move |_, _, cx| {
+                    let cid = cid.clone();
+                    exp.update(cx, |_, cx| {
+                        cx.emit(ExplorerEvent::NewConsole {
+                            conn_id: cid,
+                            database: None,
+                        })
+                    })
+                    .ok();
+                }),
+        );
+        let exp = explorer.clone();
+        let cid = conn_id.clone();
+        menu = menu.item(
+            PopupMenuItem::new("Refresh")
+                .icon(IconName::RefreshCw)
+                .on_click(move |_, _, cx| {
+                    exp.update(cx, |e, cx| e.refresh_connection(&cid, cx)).ok();
+                }),
+        );
+        if slot.config.kind == DriverKind::Postgres {
+            let exp = explorer.clone();
+            let cid = conn_id.clone();
+            let label = if slot.config.show_all_databases {
+                "Show default database only"
+            } else {
+                "Show all databases"
+            };
+            menu = menu.item(PopupMenuItem::new(label).icon(icons::DATABASE).on_click(
+                move |_, _, cx| {
+                    let cid = cid.clone();
+                    exp.update(cx, |_, cx| cx.emit(ExplorerEvent::ToggleShowAll(cid)))
+                        .ok();
+                },
+            ));
+        }
+        let db_names = slot.databases.read(cx).names().to_vec();
+        if slot.databases.read(cx).multi() && db_names.len() > 1 {
+            let exp = explorer.clone();
+            let cid = conn_id.clone();
+            let visible_set = explorer
+                .read_with(cx, |e, _| e.visible_dbs.get(&conn_id).cloned())
+                .ok()
+                .flatten();
+            let shown = visible_set.as_ref().map_or(db_names.len(), |s| {
+                db_names.iter().filter(|n| s.contains(*n)).count()
+            });
+            let title = format!("Databases ({shown}/{})", db_names.len());
+            menu = menu.submenu(title, window, cx, move |mut sub, _, _| {
+                let exp_all = exp.clone();
+                let cid_all = cid.clone();
+                sub = sub
+                    .item(
+                        PopupMenuItem::new("Show all databases")
+                            .checked(visible_set.is_none())
+                            .on_click(move |_, _, cx| {
+                                exp_all
+                                    .update(cx, |e, cx| e.show_all_dbs(&cid_all, cx))
+                                    .ok();
+                            }),
+                    )
+                    .separator();
+                for name in &db_names {
+                    let is_shown = visible_set.as_ref().is_none_or(|s| s.contains(name));
+                    let exp_db = exp.clone();
+                    let cid_db = cid.clone();
+                    let db_name = name.clone();
+                    let all = db_names.clone();
+                    sub = sub.item(PopupMenuItem::new(name.clone()).checked(is_shown).on_click(
+                        move |_, _, cx| {
+                            exp_db
+                                .update(cx, |e, cx| {
+                                    e.toggle_db_visible(&cid_db, &db_name, &all, cx)
+                                })
+                                .ok();
+                        },
+                    ));
+                }
+                sub
+            });
+        }
+        let exp = explorer.clone();
+        let cid = conn_id.clone();
+        menu = menu.separator().item(
+            PopupMenuItem::new("Disconnect")
+                .icon(IconName::Unplug)
+                .on_click(move |_, _, cx| {
+                    let cid = cid.clone();
+                    exp.update(cx, |_, cx| cx.emit(ExplorerEvent::Disconnect(cid)))
+                        .ok();
+                }),
+        );
+    } else if !connecting {
+        let exp = explorer.clone();
+        let cid = conn_id.clone();
+        menu = menu.item(PopupMenuItem::new("Connect").icon(IconName::Plug).on_click(
+            move |_, _, cx| {
+                let cid = cid.clone();
+                exp.update(cx, |_, cx| cx.emit(ExplorerEvent::Connect(cid)))
+                    .ok();
+            },
+        ));
+    }
+    if !slot.adhoc {
+        let exp = explorer;
+        let cid = conn_id;
+        menu = menu.separator().item(
+            PopupMenuItem::new("Edit Connection…")
+                .icon(IconName::Pencil)
+                .on_click(move |_, _, cx| {
+                    let cid = cid.clone();
+                    exp.update(cx, |_, cx| cx.emit(ExplorerEvent::EditConnection(cid)))
+                        .ok();
+                }),
+        );
+    }
+    menu
+}
+
 /// The right-click menu of a tree node (`id` is its node id).
 fn object_menu(
     explorer: WeakEntity<Explorer>,
@@ -1288,139 +1490,7 @@ fn object_menu(
 
     if tag == "C" {
         let conn_id = parts.get(1).cloned().unwrap_or_default();
-        let slot = explorer
-            .read_with(cx, |e, _| e.slot(&conn_id).cloned())
-            .ok()
-            .flatten();
-        let Some(slot) = slot else {
-            return menu;
-        };
-        let connected = slot.is_connected();
-        let connecting = slot.is_connecting();
-        if connected {
-            let exp = explorer.clone();
-            let cid = conn_id.clone();
-            menu = menu.item(
-                PopupMenuItem::new("New Console")
-                    .icon(crate::icons::CONSOLE)
-                    .on_click(move |_, _, cx| {
-                        let cid = cid.clone();
-                        exp.update(cx, |_, cx| {
-                            cx.emit(ExplorerEvent::NewConsole {
-                                conn_id: cid,
-                                database: None,
-                            })
-                        })
-                        .ok();
-                    }),
-            );
-            let exp = explorer.clone();
-            let cid = conn_id.clone();
-            menu = menu.item(
-                PopupMenuItem::new("Refresh")
-                    .icon(IconName::RefreshCw)
-                    .on_click(move |_, _, cx| {
-                        exp.update(cx, |e, cx| e.refresh_connection(&cid, cx)).ok();
-                    }),
-            );
-            if slot.config.kind == DriverKind::Postgres {
-                let exp = explorer.clone();
-                let cid = conn_id.clone();
-                let label = if slot.config.show_all_databases {
-                    "Show default database only"
-                } else {
-                    "Show all databases"
-                };
-                menu = menu.item(PopupMenuItem::new(label).icon(icons::DATABASE).on_click(
-                    move |_, _, cx| {
-                        let cid = cid.clone();
-                        exp.update(cx, |_, cx| cx.emit(ExplorerEvent::ToggleShowAll(cid)))
-                            .ok();
-                    },
-                ));
-            }
-            let db_names = slot.databases.read(cx).names().to_vec();
-            if slot.databases.read(cx).multi() && db_names.len() > 1 {
-                let exp = explorer.clone();
-                let cid = conn_id.clone();
-                let visible_set = explorer
-                    .read_with(cx, |e, _| e.visible_dbs.get(&conn_id).cloned())
-                    .ok()
-                    .flatten();
-                let shown = visible_set.as_ref().map_or(db_names.len(), |s| {
-                    db_names.iter().filter(|n| s.contains(*n)).count()
-                });
-                let title = format!("Databases ({shown}/{})", db_names.len());
-                menu = menu.submenu(title, window, cx, move |mut sub, _, _| {
-                    let exp_all = exp.clone();
-                    let cid_all = cid.clone();
-                    sub = sub
-                        .item(
-                            PopupMenuItem::new("Show all databases")
-                                .checked(visible_set.is_none())
-                                .on_click(move |_, _, cx| {
-                                    exp_all
-                                        .update(cx, |e, cx| e.show_all_dbs(&cid_all, cx))
-                                        .ok();
-                                }),
-                        )
-                        .separator();
-                    for name in &db_names {
-                        let is_shown = visible_set.as_ref().is_none_or(|s| s.contains(name));
-                        let exp_db = exp.clone();
-                        let cid_db = cid.clone();
-                        let db_name = name.clone();
-                        let all = db_names.clone();
-                        sub =
-                            sub.item(PopupMenuItem::new(name.clone()).checked(is_shown).on_click(
-                                move |_, _, cx| {
-                                    exp_db
-                                        .update(cx, |e, cx| {
-                                            e.toggle_db_visible(&cid_db, &db_name, &all, cx)
-                                        })
-                                        .ok();
-                                },
-                            ));
-                    }
-                    sub
-                });
-            }
-            let exp = explorer.clone();
-            let cid = conn_id.clone();
-            menu = menu.separator().item(
-                PopupMenuItem::new("Disconnect")
-                    .icon(IconName::Unplug)
-                    .on_click(move |_, _, cx| {
-                        let cid = cid.clone();
-                        exp.update(cx, |_, cx| cx.emit(ExplorerEvent::Disconnect(cid)))
-                            .ok();
-                    }),
-            );
-        } else if !connecting {
-            let exp = explorer.clone();
-            let cid = conn_id.clone();
-            menu = menu.item(PopupMenuItem::new("Connect").icon(IconName::Plug).on_click(
-                move |_, _, cx| {
-                    let cid = cid.clone();
-                    exp.update(cx, |_, cx| cx.emit(ExplorerEvent::Connect(cid)))
-                        .ok();
-                },
-            ));
-        }
-        if !slot.adhoc {
-            let exp = explorer.clone();
-            let cid = conn_id.clone();
-            menu = menu.separator().item(
-                PopupMenuItem::new("Edit Connection…")
-                    .icon(IconName::Pencil)
-                    .on_click(move |_, _, cx| {
-                        let cid = cid.clone();
-                        exp.update(cx, |_, cx| cx.emit(ExplorerEvent::EditConnection(cid)))
-                            .ok();
-                    }),
-            );
-        }
-        return menu;
+        return connection_menu(explorer, conn_id, menu, window, cx);
     }
 
     let conn_id = parts.get(1).cloned().unwrap_or_default();
@@ -1441,10 +1511,10 @@ fn object_menu(
     let emit = {
         let explorer = explorer.clone();
         let conn_id = conn_id.clone();
-        move |action: ObjectAction| {
+        move |action: ObjectAction| -> ClickCallback {
             let explorer = explorer.clone();
             let conn_id = conn_id.clone();
-            move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+            Box::new(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
                 let action = action.clone();
                 let conn_id = conn_id.clone();
                 explorer
@@ -1452,7 +1522,7 @@ fn object_menu(
                         cx.emit(ExplorerEvent::Object { conn_id, action })
                     })
                     .ok();
-            }
+            })
         }
     };
     let copy = |text: String| {
@@ -1509,50 +1579,13 @@ fn object_menu(
                         .on_click(emit(ObjectAction::Dashboard {
                             database: target_db.clone(),
                         })),
-                )
-                .item(
-                    PopupMenuItem::new("ER Diagram")
-                        .icon(crate::icons::ER_DIAGRAM)
-                        .on_click(emit(ObjectAction::Diagram {
-                            database: target_db.clone(),
-                        })),
-                )
-                .item(
-                    PopupMenuItem::new("Query Builder")
-                        .icon(crate::icons::QUERY_BUILDER)
-                        .on_click(emit(ObjectAction::QueryBuilder {
-                            database: target_db.clone(),
-                        })),
-                )
-                .separator()
-                .item(
-                    PopupMenuItem::new("Dump / Backup…")
-                        .icon(crate::icons::DUMP)
-                        .on_click(emit(ObjectAction::Dump {
-                            database: target_db.clone(),
-                            schema: None,
-                            tables: Vec::new(),
-                        })),
-                )
-                .item(
-                    PopupMenuItem::new("Restore…")
-                        .icon(crate::icons::RESTORE)
-                        .on_click(emit(ObjectAction::Restore {
-                            database: target_db.clone(),
-                        })),
-                )
-                .item(
-                    PopupMenuItem::new("Import Data…")
-                        .icon(crate::icons::IMPORT)
-                        .on_click(emit(ObjectAction::ImportData {
-                            database: target_db.clone(),
-                        })),
-                )
+                );
+            menu = add_tool_menu_items(menu, &target_db, None, &emit)
                 .separator()
                 .item(refresh);
             if can_hide {
-                let exp = explorer.clone();
-                let (cid, db_name) = (conn_id.clone(), db.clone());
+                let exp = explorer;
+                let (cid, db_name) = (conn_id, db);
                 menu = menu.item(
                     PopupMenuItem::new("Hide database from tree")
                         .icon(IconName::EyeOff)
@@ -1566,46 +1599,7 @@ fn object_menu(
             }
             menu
         }
-        ("s", _) => menu
-            .item(new_table)
-            .item(
-                PopupMenuItem::new("ER Diagram")
-                    .icon(crate::icons::ER_DIAGRAM)
-                    .on_click(emit(ObjectAction::Diagram {
-                        database: database.clone(),
-                    })),
-            )
-            .item(
-                PopupMenuItem::new("Query Builder")
-                    .icon(crate::icons::QUERY_BUILDER)
-                    .on_click(emit(ObjectAction::QueryBuilder {
-                        database: database.clone(),
-                    })),
-            )
-            .separator()
-            .item(
-                PopupMenuItem::new("Dump / Backup…")
-                    .icon(crate::icons::DUMP)
-                    .on_click(emit(ObjectAction::Dump {
-                        database: database.clone(),
-                        schema: Some(schema.clone()),
-                        tables: Vec::new(),
-                    })),
-            )
-            .item(
-                PopupMenuItem::new("Restore…")
-                    .icon(crate::icons::RESTORE)
-                    .on_click(emit(ObjectAction::Restore {
-                        database: database.clone(),
-                    })),
-            )
-            .item(
-                PopupMenuItem::new("Import Data…")
-                    .icon(crate::icons::IMPORT)
-                    .on_click(emit(ObjectAction::ImportData {
-                        database: database.clone(),
-                    })),
-            )
+        ("s", _) => add_tool_menu_items(menu.item(new_table), &database, Some(schema), &emit)
             .separator()
             .item(refresh),
         ("g", _) => {
@@ -1672,15 +1666,18 @@ fn object_menu(
                 } else {
                     &[DmlKind::Select]
                 };
-                let explorer = explorer.clone();
-                let (conn_id, db, schema, table) =
-                    (conn_id.clone(), db.clone(), schema.clone(), name.clone());
+                let (sub_conn, sub_db, sub_schema, sub_table) =
+                    (conn_id, db, schema.clone(), name.clone());
                 menu = menu.submenu("Generate SQL", window, cx, move |mut sub, _, _| {
                     for dml in templates {
                         let dml = *dml;
                         let explorer = explorer.clone();
-                        let (conn_id, db, schema, table) =
-                            (conn_id.clone(), db.clone(), schema.clone(), table.clone());
+                        let (conn_id, db, schema, table) = (
+                            sub_conn.clone(),
+                            sub_db.clone(),
+                            sub_schema.clone(),
+                            sub_table.clone(),
+                        );
                         sub =
                             sub.item(PopupMenuItem::new(dml.label()).on_click(move |_, _, cx| {
                                 explorer
@@ -1692,8 +1689,6 @@ fn object_menu(
                     }
                     sub
                 });
-            }
-            if relation {
                 menu = menu.item(
                     PopupMenuItem::new("Export all rows…")
                         .icon(crate::icons::EXPORT)
@@ -1725,9 +1720,9 @@ fn object_menu(
                     PopupMenuItem::new("Edit table…")
                         .icon(IconName::Pencil)
                         .on_click(emit(ObjectAction::EditTable {
-                            database: database.clone(),
-                            schema: schema.clone(),
-                            table: Some(name.clone()),
+                            database,
+                            schema,
+                            table: Some(name),
                         })),
                 );
             }
@@ -2126,8 +2121,8 @@ fn render_connection_row(
     let exp_disc = explorer.clone();
     let cid_conn = conn_id.clone();
     let exp_conn = explorer.clone();
-    let cid_console = conn_id.clone();
-    let exp_console = explorer.clone();
+    let cid_console = conn_id;
+    let exp_console = explorer;
 
     ListItem::new(ix)
         .group("explorer-row")

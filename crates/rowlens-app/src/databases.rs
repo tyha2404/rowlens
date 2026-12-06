@@ -96,7 +96,7 @@ impl Databases {
             return;
         };
         self.default = source.database.clone();
-        self.source = Some(source.clone());
+        self.source = Some(source);
         let meta = cx.new(|cx| {
             let mut m = Metadata::new();
             m.set_connection(Some(conn.clone()), cx);

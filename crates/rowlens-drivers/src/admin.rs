@@ -311,6 +311,175 @@ pub fn build_backup_command(config: &ConnectionConfig, output_path: &str) -> Res
 ///
 /// Through an SSH tunnel (`socket_override`), host and port point at the
 /// local end of the tunnel.
+struct BackupEndpoint<'a> {
+    database: &'a str,
+    host: Option<String>,
+    port: Option<u16>,
+    user: Option<&'a str>,
+    password: Option<&'a str>,
+    ssl_mode: &'a str,
+}
+
+fn push_connection_flags(args: &mut Vec<String>, ep: &BackupEndpoint<'_>, user_flag: &str) {
+    if let Some(host) = &ep.host {
+        args.push(format!("--host={host}"));
+    }
+    if let Some(port) = ep.port {
+        args.push(format!("--port={port}"));
+    }
+    if let Some(user) = ep.user {
+        args.push(format!("{user_flag}={user}"));
+    }
+}
+
+fn qualify_mysql_table(database: &str, table: &str) -> String {
+    if table.contains('.') {
+        table.to_string()
+    } else {
+        format!("{database}.{table}")
+    }
+}
+
+fn postgres_backup_command(
+    ep: &BackupEndpoint<'_>,
+    output_path: &str,
+    options: &BackupOptions,
+) -> BackupCommand {
+    let fmt_flag = match options.format {
+        BackupFormat::Custom => "--format=custom",
+        BackupFormat::Directory => "--format=directory",
+        BackupFormat::PlainSql => "--format=plain",
+    };
+    let mut args = vec![fmt_flag.to_string(), format!("--file={output_path}")];
+    match options.content {
+        DumpContent::StructureAndData => {}
+        DumpContent::StructureOnly => args.push("--schema-only".to_string()),
+        DumpContent::DataOnly => args.push("--data-only".to_string()),
+    }
+    if options.format == BackupFormat::Directory && options.jobs > 1 {
+        args.push(format!("--jobs={}", options.jobs));
+    }
+    if options.compress {
+        args.push("--compress=zstd".to_string());
+    }
+    for table in options.include_tables.iter().filter(|t| !t.is_empty()) {
+        args.push(format!("--table={table}"));
+    }
+    for table in options.exclude_tables.iter().filter(|t| !t.is_empty()) {
+        args.push(format!("--exclude-table={table}"));
+    }
+    push_connection_flags(&mut args, ep, "--username");
+    // Fail instead of waiting for a password prompt nobody can answer.
+    args.push("--no-password".to_string());
+    args.push(format!("--dbname=dbname={}", conninfo_quote(ep.database)));
+
+    let mut env = Vec::new();
+    if let Some(password) = ep.password {
+        env.push(("PGPASSWORD".to_string(), password.to_string()));
+    }
+    env.push(("PGSSLMODE".to_string(), ep.ssl_mode.to_string()));
+    BackupCommand {
+        program: "pg_dump",
+        args,
+        env,
+    }
+}
+
+fn mysql_backup_command(
+    ep: &BackupEndpoint<'_>,
+    output_path: &str,
+    options: &BackupOptions,
+) -> BackupCommand {
+    let env = ep
+        .password
+        .map(|p| vec![("MYSQL_PWD".to_string(), p.to_string())])
+        .unwrap_or_default();
+
+    if options.format == BackupFormat::Directory && options.prefer_mydumper {
+        let mut args = vec![
+            format!("--database={}", ep.database),
+            format!("--outputdir={output_path}"),
+        ];
+        match options.content {
+            DumpContent::StructureAndData => {}
+            DumpContent::StructureOnly => args.push("--no-data".to_string()),
+            DumpContent::DataOnly => args.push("--no-schemas".to_string()),
+        }
+        if options.jobs > 1 {
+            args.push(format!("--threads={}", options.jobs));
+        }
+        if options.compress {
+            args.push("--compress".to_string());
+        }
+        let list: Vec<String> = options
+            .include_tables
+            .iter()
+            .filter(|t| !t.is_empty())
+            .map(|t| qualify_mysql_table(ep.database, t))
+            .collect();
+        if !list.is_empty() {
+            args.push(format!("--tables-list={}", list.join(",")));
+        }
+        push_connection_flags(&mut args, ep, "--user");
+        return BackupCommand {
+            program: "mydumper",
+            args,
+            env,
+        };
+    }
+
+    let mut args = vec![
+        "--single-transaction".to_string(),
+        // Stream rows instead of buffering the entire table in memory.
+        "--quick".to_string(),
+        "--hex-blob".to_string(),
+        // Tablespace info needs the PROCESS privilege most users lack.
+        "--no-tablespaces".to_string(),
+        format!("--result-file={output_path}"),
+    ];
+    match options.content {
+        DumpContent::StructureAndData => {}
+        DumpContent::StructureOnly => args.push("--no-data".to_string()),
+        DumpContent::DataOnly => args.push("--no-create-info".to_string()),
+    }
+    if options.compress {
+        args.push("--compress".to_string());
+    }
+    for table in options.exclude_tables.iter().filter(|t| !t.is_empty()) {
+        let qualified = qualify_mysql_table(ep.database, table);
+        args.push(format!("--ignore-table={qualified}"));
+    }
+    push_connection_flags(&mut args, ep, "--user");
+    args.push("--protocol=TCP".to_string());
+    args.push("--".to_string());
+    args.push(ep.database.to_string());
+    for table in options.include_tables.iter().filter(|t| !t.is_empty()) {
+        let bare = table.rsplit('.').next().unwrap_or(table);
+        args.push(bare.to_string());
+    }
+    BackupCommand {
+        program: "mysqldump",
+        args,
+        env,
+    }
+}
+
+fn sqlite_backup_command(database: &str, output_path: &str) -> BackupCommand {
+    let db_arg = if database.starts_with('-') {
+        format!("./{database}")
+    } else {
+        database.to_string()
+    };
+    BackupCommand {
+        program: "sqlite3",
+        args: vec![
+            db_arg,
+            format!(".backup {}", sqlite_shell_quote(output_path)),
+        ],
+        env: Vec::new(),
+    }
+}
+
 pub fn build_backup_command_with_options(
     config: &ConnectionConfig,
     output_path: &str,
@@ -340,184 +509,20 @@ pub fn build_backup_command_with_options(
             config.port_or_default(),
         ),
     };
-    let user = config.user.clone().filter(|u| !u.is_empty());
-    let password = config.password.clone().filter(|p| !p.is_empty());
+    let ep = BackupEndpoint {
+        database,
+        host,
+        port,
+        user: config.user.as_deref().filter(|u| !u.is_empty()),
+        password: config.password.as_deref().filter(|p| !p.is_empty()),
+        ssl_mode: config.ssl_mode.as_str(),
+    };
 
-    match config.kind {
-        DriverKind::Postgres => {
-            let fmt_flag = match options.format {
-                BackupFormat::Custom => "--format=custom",
-                BackupFormat::Directory => "--format=directory",
-                BackupFormat::PlainSql => "--format=plain",
-            };
-            let mut args = vec![fmt_flag.to_string(), format!("--file={output_path}")];
-            match options.content {
-                DumpContent::StructureAndData => {}
-                DumpContent::StructureOnly => args.push("--schema-only".to_string()),
-                DumpContent::DataOnly => args.push("--data-only".to_string()),
-            }
-            if options.format == BackupFormat::Directory && options.jobs > 1 {
-                args.push(format!("--jobs={}", options.jobs));
-            }
-            if options.compress {
-                args.push("--compress=zstd".to_string());
-            }
-            for table in &options.include_tables {
-                if !table.is_empty() {
-                    args.push(format!("--table={table}"));
-                }
-            }
-            for table in &options.exclude_tables {
-                if !table.is_empty() {
-                    args.push(format!("--exclude-table={table}"));
-                }
-            }
-            if let Some(host) = host {
-                args.push(format!("--host={host}"));
-            }
-            if let Some(port) = port {
-                args.push(format!("--port={port}"));
-            }
-            if let Some(user) = user {
-                args.push(format!("--username={user}"));
-            }
-            // Fail instead of waiting for a password prompt nobody can answer.
-            args.push("--no-password".to_string());
-            args.push(format!("--dbname=dbname={}", conninfo_quote(database)));
-            let mut env = Vec::new();
-            if let Some(password) = password {
-                env.push(("PGPASSWORD".to_string(), password));
-            }
-            env.push((
-                "PGSSLMODE".to_string(),
-                config.ssl_mode.as_str().to_string(),
-            ));
-            Ok(BackupCommand {
-                program: "pg_dump",
-                args,
-                env,
-            })
-        }
-        DriverKind::MySql => {
-            let env = password
-                .map(|p| vec![("MYSQL_PWD".to_string(), p)])
-                .unwrap_or_default();
-            if options.format == BackupFormat::Directory && options.prefer_mydumper {
-                let mut args = vec![
-                    format!("--database={database}"),
-                    format!("--outputdir={output_path}"),
-                ];
-                match options.content {
-                    DumpContent::StructureAndData => {}
-                    DumpContent::StructureOnly => args.push("--no-data".to_string()),
-                    DumpContent::DataOnly => args.push("--no-schemas".to_string()),
-                }
-                if options.jobs > 1 {
-                    args.push(format!("--threads={}", options.jobs));
-                }
-                if options.compress {
-                    args.push("--compress".to_string());
-                }
-                if !options.include_tables.is_empty() {
-                    let list: Vec<String> = options
-                        .include_tables
-                        .iter()
-                        .filter(|t| !t.is_empty())
-                        .map(|t| {
-                            if t.contains('.') {
-                                t.clone()
-                            } else {
-                                format!("{database}.{t}")
-                            }
-                        })
-                        .collect();
-                    if !list.is_empty() {
-                        args.push(format!("--tables-list={}", list.join(",")));
-                    }
-                }
-                if let Some(host) = host {
-                    args.push(format!("--host={host}"));
-                }
-                if let Some(port) = port {
-                    args.push(format!("--port={port}"));
-                }
-                if let Some(user) = user {
-                    args.push(format!("--user={user}"));
-                }
-                return Ok(BackupCommand {
-                    program: "mydumper",
-                    args,
-                    env,
-                });
-            }
-
-            let mut args = vec![
-                "--single-transaction".to_string(),
-                // Stream rows instead of buffering the entire table in memory.
-                "--quick".to_string(),
-                "--hex-blob".to_string(),
-                // Tablespace info needs the PROCESS privilege most users lack.
-                "--no-tablespaces".to_string(),
-                format!("--result-file={output_path}"),
-            ];
-            match options.content {
-                DumpContent::StructureAndData => {}
-                DumpContent::StructureOnly => args.push("--no-data".to_string()),
-                DumpContent::DataOnly => args.push("--no-create-info".to_string()),
-            }
-            if options.compress {
-                args.push("--compress".to_string());
-            }
-            for table in &options.exclude_tables {
-                if !table.is_empty() {
-                    let qualified = if table.contains('.') {
-                        table.clone()
-                    } else {
-                        format!("{database}.{table}")
-                    };
-                    args.push(format!("--ignore-table={qualified}"));
-                }
-            }
-            if let Some(host) = host {
-                args.push(format!("--host={host}"));
-            }
-            if let Some(port) = port {
-                args.push(format!("--port={port}"));
-            }
-            if let Some(user) = user {
-                args.push(format!("--user={user}"));
-            }
-            args.push("--protocol=TCP".to_string());
-            args.push("--".to_string());
-            args.push(database.to_string());
-            for table in &options.include_tables {
-                if !table.is_empty() {
-                    let bare = table.rsplit('.').next().unwrap_or(table);
-                    args.push(bare.to_string());
-                }
-            }
-            Ok(BackupCommand {
-                program: "mysqldump",
-                args,
-                env,
-            })
-        }
-        DriverKind::Sqlite => {
-            let db_arg = if database.starts_with('-') {
-                format!("./{database}")
-            } else {
-                database.to_string()
-            };
-            Ok(BackupCommand {
-                program: "sqlite3",
-                args: vec![
-                    db_arg,
-                    format!(".backup {}", sqlite_shell_quote(output_path)),
-                ],
-                env: Vec::new(),
-            })
-        }
-    }
+    Ok(match config.kind {
+        DriverKind::Postgres => postgres_backup_command(&ep, output_path, options),
+        DriverKind::MySql => mysql_backup_command(&ep, output_path, options),
+        DriverKind::Sqlite => sqlite_backup_command(database, output_path),
+    })
 }
 
 fn reject_control_chars(what: &str, value: &str) -> Result<()> {

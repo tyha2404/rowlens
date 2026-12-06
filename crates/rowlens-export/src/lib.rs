@@ -700,10 +700,7 @@ fn write_insert_batches<'a, W: Write>(
 }
 
 pub fn quote_ident(ident: &str, dialect: Dialect) -> String {
-    match dialect {
-        Dialect::MySql => format!("`{}`", ident.replace('`', "``")),
-        _ => format!("\"{}\"", ident.replace('"', "\"\"")),
-    }
+    rowlens_sql::quote_ident(dialect, ident)
 }
 
 /// A value as a SQL literal for `dialect`.

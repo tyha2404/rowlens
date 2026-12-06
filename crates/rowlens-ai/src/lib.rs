@@ -101,9 +101,9 @@ impl AiProvider {
 
     pub fn key_placeholder(self) -> &'static str {
         match self {
-            AiProvider::Anthropic => "sk-ant-…  (stored in the system keychain)",
-            AiProvider::Google => "AIza…  (stored in the system keychain)",
-            AiProvider::OpenAi => "sk-…  (stored in the system keychain)",
+            AiProvider::Anthropic => "sk-ant-…  (saved on this computer)",
+            AiProvider::Google => "AIza…  (saved on this computer)",
+            AiProvider::OpenAi => "sk-…  (saved on this computer)",
             AiProvider::Local => "Optional (not required for Ollama / LM Studio)",
         }
     }
@@ -611,14 +611,15 @@ impl StreamState {
                     .to_owned(),
             });
         }
-        match provider {
+        let delta = match provider {
             AiProvider::Anthropic => self.apply_anthropic(data),
             AiProvider::Google => self.apply_google(data),
             AiProvider::OpenAi | AiProvider::Local => self.apply_openai(data),
-        }
+        };
+        Ok(delta)
     }
 
-    fn apply_anthropic(&mut self, data: &Json) -> Result<Option<String>, AiError> {
+    fn apply_anthropic(&mut self, data: &Json) -> Option<String> {
         match data["type"].as_str().unwrap_or_default() {
             "message_start" => {
                 self.model = data["message"]["model"].as_str().map(str::to_owned);
@@ -626,7 +627,7 @@ impl StreamState {
             "content_block_delta" if data["delta"]["type"] == "text_delta" => {
                 let text = data["delta"]["text"].as_str().unwrap_or_default();
                 self.text.push_str(text);
-                return Ok(Some(text.to_owned()));
+                return Some(text.to_owned());
             }
             "message_delta" => {
                 if let Some(reason) = data["delta"]["stop_reason"].as_str() {
@@ -638,10 +639,10 @@ impl StreamState {
             }
             _ => {}
         }
-        Ok(None)
+        None
     }
 
-    fn apply_google(&mut self, data: &Json) -> Result<Option<String>, AiError> {
+    fn apply_google(&mut self, data: &Json) -> Option<String> {
         if let Some(model) = data["modelVersion"].as_str() {
             self.model = Some(model.to_owned());
         }
@@ -664,13 +665,13 @@ impl StreamState {
             }
             if !out.is_empty() {
                 self.text.push_str(&out);
-                return Ok(Some(out));
+                return Some(out);
             }
         }
-        Ok(None)
+        None
     }
 
-    fn apply_openai(&mut self, data: &Json) -> Result<Option<String>, AiError> {
+    fn apply_openai(&mut self, data: &Json) -> Option<String> {
         if let Some(model) = data["model"].as_str() {
             self.model = Some(model.to_owned());
         }
@@ -687,9 +688,9 @@ impl StreamState {
             && !text.is_empty()
         {
             self.text.push_str(text);
-            return Ok(Some(text.to_owned()));
+            return Some(text.to_owned());
         }
-        Ok(None)
+        None
     }
 
     pub fn finish(self, dialect: Dialect, expects_sql: bool) -> Result<Answer, AiError> {
