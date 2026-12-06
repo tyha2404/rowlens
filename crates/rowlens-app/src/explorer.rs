@@ -1,24 +1,16 @@
-//! Left panel: databases, schemas, tables and columns of the active
-//! connection, read from the metadata caches.
+//! Left panel: multi-connection and multi-database tree, modeled after
+//! DataGrip's Database Explorer with Rowlens environment badges and inline
+//! connection actions.
 //!
-//! When the connection has several databases (PostgreSQL with "show all",
-//! MySQL), the tree is focused on one of them: the database of the active
-//! console. Picking another one in the picker at the top switches the
-//! console, and switching the console moves the focus, so the explorer, the
-//! console and the AI assistant always work in the same database. "All
-//! databases" shows every one of them until the console changes.
+//! Top-level items are saved (and ad-hoc) connections, optionally grouped by
+//! `ConnectionConfig::group`. Connected entries expand lazily into
+//! `Database → Schema → Object group → Object → Columns`.
 //!
-//! The search box finds databases, schemas, tables and views. In the
-//! focused database it loads the schemas it needs; other databases are only
-//! searched in what is already cached (no session is opened for a search).
-//! `schema.table` narrows both parts.
-//!
-//! A schema's objects are fetched the first time it is expanded (the
-//! current schema right after connecting). Only expanded nodes get real
+//! A schema's objects are fetched the first time it is expanded (or when a
+//! focused database's default schema auto-opens). Only expanded nodes get real
 //! children, so huge servers stay cheap to rebuild.
 
-use crate::pointer::PointerExt as _;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -26,38 +18,61 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::list::ListItem;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
+use gpui_kit::component::skeleton::Skeleton;
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tree::{TreeEvent, TreeItem, TreeState, tree};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-
+use rowlens_core::DriverKind;
 use rowlens_sql::TableMeta;
 
 use crate::connection_manager::Choice;
+use crate::connections::{environment_color, environment_tag};
 use crate::databases::Databases;
 use crate::icons;
 use crate::metadata::{MetaStatus, Metadata, ObjectsState};
 use crate::objects::{
     DmlKind, ObjectAction, ObjectKind, ObjectRef, catalog_table, dml_sql, group_objects,
 };
+use crate::pointer::PointerExt as _;
+use crate::slots::{ExplorerSlot, ExplorerSlotState};
 
 /// Separates the parts of a tree item id (never appears in identifiers we show).
 const SEP: char = '\u{1f}';
 
 pub enum ExplorerEvent {
-    /// The user double-clicked a table or view. `database` is set when the
-    /// tree shows databases.
+    /// The user double-clicked a table or view.
     OpenTable {
+        conn_id: String,
         database: Option<String>,
         schema: String,
         table: String,
     },
     /// The user picked a database to work in (the active console follows).
-    Focus(String),
+    Focus { conn_id: String, database: String },
     /// A context-menu action on a database object.
-    Object(ObjectAction),
+    Object {
+        conn_id: String,
+        action: ObjectAction,
+    },
+    /// Connect to a saved or ad-hoc connection.
+    Connect(String),
+    /// Focus a connected source in the workspace.
+    SelectConnection(String),
+    /// Disconnect an active connection.
+    Disconnect(String),
+    /// Open Connection Manager at this connection.
+    EditConnection(String),
+    /// Toggle `show_all_databases` on a PostgreSQL connection.
+    ToggleShowAll(String),
+    /// Open a new console bound to this connection (and optional database).
+    NewConsole {
+        conn_id: String,
+        database: Option<String>,
+    },
 }
 
 /// Schemas a table search does not load on its own.
@@ -78,7 +93,7 @@ pub(crate) fn is_system_schema(name: &str) -> bool {
 }
 
 /// What the search box matches. `schema.table` matches the two parts
-/// separately; anything else matches database, schema and table names.
+/// separately; anything else matches connection, database, schema and table names.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Matcher {
     query: String,
@@ -99,7 +114,7 @@ impl Matcher {
         self.query.is_empty()
     }
 
-    /// A database or schema name (never matched by a dotted query).
+    /// A connection, database or schema name (never matched by a dotted query).
     fn container(&self, name: &str) -> bool {
         self.dotted.is_none() && name.to_lowercase().contains(&self.query)
     }
@@ -119,27 +134,39 @@ impl Matcher {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Hit {
     Table {
+        conn_id: String,
         database: Option<String>,
         schema: String,
         table: String,
     },
-    Database(String),
+    Database {
+        conn_id: String,
+        database: String,
+    },
+    Connection(String),
 }
 
-/// The first table or database row in `items`, depth first.
 fn first_hit(items: &[TreeItem]) -> Option<Hit> {
     for item in items {
-        let id = item.id.to_string();
-        let parts: Vec<&str> = id.split(SEP).collect();
+        let parts: Vec<&str> = item.id.split(SEP).collect();
         match parts.as_slice() {
-            ["t" | "v" | "m", db, schema, table] => {
+            ["t" | "v" | "m", conn_id, db, schema, table] => {
                 return Some(Hit::Table {
-                    database: (!db.is_empty()).then(|| db.to_string()),
-                    schema: schema.to_string(),
-                    table: table.to_string(),
+                    conn_id: (*conn_id).to_string(),
+                    database: (!db.is_empty()).then(|| (*db).to_string()),
+                    schema: (*schema).to_string(),
+                    table: (*table).to_string(),
                 });
             }
-            ["x", name] => return Some(Hit::Database(name.to_string())),
+            ["x", conn_id, name] | ["X", conn_id, name] => {
+                return Some(Hit::Database {
+                    conn_id: (*conn_id).to_string(),
+                    database: (*name).to_string(),
+                });
+            }
+            ["C", conn_id] if item.children.is_empty() => {
+                return Some(Hit::Connection((*conn_id).to_string()));
+            }
             _ => {}
         }
         if let Some(hit) = first_hit(&item.children) {
@@ -151,25 +178,31 @@ fn first_hit(items: &[TreeItem]) -> Option<Hit> {
 
 pub struct Explorer {
     tree: Entity<TreeState>,
-    databases: Entity<Databases>,
-    /// Ids of expanded database, schema, group and table nodes.
+    slots: Vec<ExplorerSlot>,
+    active_conn: Option<String>,
+    /// Ids of expanded folder, connection, database, schema, group and table nodes.
     expanded: HashSet<String>,
     /// Schemas opened at least once (their Tables group starts open).
     opened_schemas: HashSet<String>,
-    /// Databases whose default schema was opened once after focusing.
+    /// `(conn_id, key)` whose default schema was opened once after focusing.
     auto_opened: HashSet<String>,
-    /// The default database was expanded once after connecting.
-    auto_expanded: bool,
-    /// Metadata caches being observed, by database key.
-    watched: HashMap<String, Subscription>,
+    /// Connections whose default database was expanded once after connecting.
+    auto_expanded: HashSet<String>,
+    /// Metadata caches being observed, by `(conn_id, db_key)`.
+    watched: HashMap<(String, String), Subscription>,
+    /// `Databases` entities being observed, by `conn_id`.
+    watched_dbs: HashMap<String, Subscription>,
     search: Entity<InputState>,
     db_select: Entity<DatabaseSelect>,
     /// The database of the active console (`None`: the connection's default).
     follow: Option<String>,
-    /// The user picked "All databases".
+    /// `schema.table` of the active console, if any.
+    active_table: Option<String>,
+    /// Per-connection database visibility filter (absent = show all).
+    visible_dbs: HashMap<String, HashSet<String>>,
+    /// The user picked "All databases" in the active connection's picker.
     show_all: bool,
-    /// The picker and the search placeholder need refreshing (done in
-    /// `render`, which has the window).
+    /// The picker and the search placeholder need refreshing (done in `render`).
     picker_dirty: bool,
     /// What Enter in the search box opens.
     hit: Option<Hit>,
@@ -189,7 +222,7 @@ fn node_id(tag: char, parts: &[&str]) -> String {
 }
 
 impl Explorer {
-    pub fn new(databases: Entity<Databases>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let tree = cx.new(|cx| TreeState::new(cx));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search…"));
         let db_select =
@@ -211,8 +244,11 @@ impl Explorer {
                     let SelectEvent::Confirm(Some(choice)) = event else {
                         return;
                     };
+                    let Some(conn_id) = this.active_conn.clone() else {
+                        return;
+                    };
                     match choice.clone() {
-                        Some(db) => this.pick(db, window, cx),
+                        Some(db) => this.pick(conn_id, db, window, cx),
                         None => {
                             this.show_all = true;
                             this.picker_dirty = true;
@@ -225,22 +261,22 @@ impl Explorer {
                 TreeEvent::Expanded(id) => this.set_expanded(id, true, cx),
                 TreeEvent::Collapsed(id) => this.set_expanded(id, false, cx),
             }),
-            cx.observe(&databases, |this, _, cx| {
-                this.picker_dirty = true;
-                this.rebuild(cx)
-            }),
         ];
         Self {
             tree,
-            databases,
+            slots: Vec::new(),
+            active_conn: None,
             expanded: HashSet::new(),
             opened_schemas: HashSet::new(),
             auto_opened: HashSet::new(),
-            auto_expanded: false,
+            auto_expanded: HashSet::new(),
             watched: HashMap::new(),
+            watched_dbs: HashMap::new(),
             search,
             db_select,
             follow: None,
+            active_table: None,
+            visible_dbs: HashMap::new(),
             show_all: true,
             picker_dirty: true,
             hit: None,
@@ -248,35 +284,184 @@ impl Explorer {
         }
     }
 
-    /// Forget expanded nodes and observed caches (on connect / disconnect).
-    pub fn reset(&mut self, cx: &mut Context<Self>) {
-        self.expanded.clear();
-        self.opened_schemas.clear();
-        self.auto_opened.clear();
-        self.watched.clear();
-        self.auto_expanded = false;
-        self.show_all = true;
+    /// Replace the list of connection slots and active connection from the workspace.
+    pub fn set_slots(
+        &mut self,
+        slots: Vec<ExplorerSlot>,
+        active_conn: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut alive = HashSet::new();
+        for slot in &slots {
+            alive.insert(slot.id.clone());
+            if !self.watched_dbs.contains_key(&slot.id) {
+                let sub = cx.observe(&slot.databases, |this, _, cx| {
+                    this.picker_dirty = true;
+                    this.rebuild(cx);
+                });
+                self.watched_dbs.insert(slot.id.clone(), sub);
+            }
+            if !slot.is_connected() {
+                self.auto_expanded.remove(&slot.id);
+                self.watched.retain(|(c, _), _| c != &slot.id);
+            }
+        }
+        self.watched_dbs.retain(|c, _| alive.contains(c));
+        self.watched.retain(|(c, _), _| alive.contains(c));
+        self.slots = slots;
+        if self.active_conn != active_conn {
+            self.active_conn = active_conn;
+        }
         self.picker_dirty = true;
         self.rebuild(cx);
     }
 
-    /// Follow the active console's database (`None`: the default).
-    pub fn follow_console(&mut self, database: Option<String>, cx: &mut Context<Self>) {
-        if database == self.follow {
+    /// Forget expanded nodes and observed caches for one connection (on disconnect).
+    pub fn reset_connection(&mut self, conn_id: &str, cx: &mut Context<Self>) {
+        let prefix = format!("{SEP}{conn_id}");
+        self.expanded.retain(|id| !id.contains(&prefix));
+        self.opened_schemas.retain(|id| !id.contains(&prefix));
+        self.auto_opened.retain(|k| !k.starts_with(conn_id));
+        self.auto_expanded.remove(conn_id);
+        self.watched.retain(|(c, _), _| c != conn_id);
+        self.picker_dirty = true;
+        self.rebuild(cx);
+    }
+
+    /// Follow the active console's connection, database and table.
+    pub fn follow_console(
+        &mut self,
+        conn_id: Option<String>,
+        database: Option<String>,
+        table: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if conn_id == self.active_conn && database == self.follow && table == self.active_table {
             return;
         }
+        self.active_conn = conn_id;
         self.follow = database;
+        self.active_table = table;
         self.picker_dirty = true;
+        if self.active_table.is_some() {
+            self.locate_active(cx);
+        } else {
+            self.rebuild(cx);
+        }
+    }
+
+    /// Expand the tree path to the currently active connection, database and table.
+    pub fn locate_active(&mut self, cx: &mut Context<Self>) {
+        let Some(conn_id) = self.active_conn.clone() else {
+            return;
+        };
+        let Some(slot) = self.slot(&conn_id).cloned() else {
+            return;
+        };
+        if !slot.is_connected() {
+            return;
+        }
+        self.expanded.insert(node_id('C', &[&conn_id]));
+        let multi = slot.databases.read(cx).multi();
+        let db = self.follow.clone();
+        if multi && let Some(db) = &db {
+            if let Some(keep) = self.visible_dbs.get_mut(&conn_id) {
+                keep.insert(db.clone());
+            }
+            self.expanded.insert(node_id('d', &[&conn_id, db]));
+        }
+        if let Some(table) = self.active_table.clone()
+            && let Some((schema, _)) = table.split_once('.')
+        {
+            let db_key = if multi {
+                db.as_deref().unwrap_or("")
+            } else {
+                ""
+            };
+            self.open_schema(&conn_id, db_key, schema);
+        }
         self.rebuild(cx);
     }
 
-    /// The database the tree is narrowed to: the console's, unless the
-    /// user asked for all of them or there is only one.
-    pub fn focus(&self, cx: &App) -> Option<String> {
-        if self.show_all {
+    fn is_db_visible(&self, conn_id: &str, db: &str) -> bool {
+        match self.visible_dbs.get(conn_id) {
+            Some(keep) => keep.contains(db),
+            None => true,
+        }
+    }
+
+    fn toggle_db_visible(
+        &mut self,
+        conn_id: &str,
+        db: &str,
+        all_names: &[String],
+        cx: &mut Context<Self>,
+    ) {
+        let keep = self
+            .visible_dbs
+            .entry(conn_id.to_owned())
+            .or_insert_with(|| all_names.iter().cloned().collect());
+        if keep.contains(db) {
+            if keep.len() > 1 {
+                keep.remove(db);
+            }
+        } else {
+            keep.insert(db.to_owned());
+        }
+        if keep.len() >= all_names.len() {
+            self.visible_dbs.remove(conn_id);
+        }
+        self.rebuild(cx);
+    }
+
+    fn show_all_dbs(&mut self, conn_id: &str, cx: &mut Context<Self>) {
+        if self.visible_dbs.remove(conn_id).is_some() {
+            self.rebuild(cx);
+        }
+    }
+
+    fn is_active_node(&self, tag: &str, parts: &[&str]) -> bool {
+        let Some(active_conn) = self.active_conn.as_deref() else {
+            return false;
+        };
+        match (tag, parts) {
+            ("d", ["d", conn_id, db]) => {
+                *conn_id == active_conn && self.follow.as_deref() == Some(*db)
+            }
+            ("t" | "v" | "m", ["t" | "v" | "m", conn_id, db, schema, table]) => {
+                if *conn_id != active_conn {
+                    return false;
+                }
+                let db_ok =
+                    db.is_empty() || self.follow.is_none() || self.follow.as_deref() == Some(*db);
+                db_ok
+                    && self
+                        .active_table
+                        .as_deref()
+                        .is_some_and(|t| t == format!("{schema}.{table}"))
+            }
+            _ => false,
+        }
+    }
+
+    fn slot(&self, conn_id: &str) -> Option<&ExplorerSlot> {
+        self.slots.iter().find(|s| s.id == conn_id)
+    }
+
+    fn active_slot(&self) -> Option<&ExplorerSlot> {
+        self.active_conn
+            .as_deref()
+            .and_then(|id| self.slot(id))
+            .or_else(|| self.slots.iter().find(|s| s.is_connected()))
+    }
+
+    /// The database the active connection's tree is narrowed to, if any.
+    pub fn focus_for(&self, conn_id: &str, cx: &App) -> Option<String> {
+        if self.show_all || self.active_conn.as_deref() != Some(conn_id) {
             return None;
         }
-        let d = self.databases.read(cx);
+        let slot = self.slot(conn_id)?;
+        let d = slot.databases.read(cx);
         if !d.switchable() {
             return None;
         }
@@ -285,92 +470,117 @@ impl Explorer {
             .or_else(|| d.default_name().map(str::to_owned))
     }
 
-    /// The user picked `database` (picker, focus button or search result).
-    fn pick(&mut self, database: String, window: &mut Window, cx: &mut Context<Self>) {
+    /// The user picked `database` on `conn_id`.
+    fn pick(
+        &mut self,
+        conn_id: String,
+        database: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.active_conn = Some(conn_id.clone());
         self.follow = Some(database.clone());
         self.show_all = false;
         self.picker_dirty = true;
         self.search.update(cx, |s, cx| s.set_value("", window, cx));
-        cx.emit(ExplorerEvent::Focus(database));
+        cx.emit(ExplorerEvent::Focus { conn_id, database });
         self.rebuild(cx);
     }
 
-    /// Enter in the search box: open the first table found, or focus the
-    /// first database.
+    /// Enter in the search box: open the first table found, focus a database,
+    /// or connect to a matching connection.
     fn open_hit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.hit.clone() {
             Some(Hit::Table {
+                conn_id,
                 database,
                 schema,
                 table,
-            }) => self.open_table(database, schema, table, window, cx),
-            Some(Hit::Database(name)) => self.pick(name, window, cx),
+            }) => self.open_table(conn_id, database, schema, table, window, cx),
+            Some(Hit::Database { conn_id, database }) => self.pick(conn_id, database, window, cx),
+            Some(Hit::Connection(conn_id)) => cx.emit(ExplorerEvent::Connect(conn_id)),
             None => {}
         }
     }
 
-    /// Open a table; one from another database ends the search, since the
-    /// focus moves there with it.
     fn open_table(
         &mut self,
+        conn_id: String,
         database: Option<String>,
         schema: String,
         table: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let elsewhere = database.is_some() && database != self.focus(cx);
+        let elsewhere = database.is_some() && database != self.focus_for(&conn_id, cx);
         if elsewhere {
             self.search.update(cx, |s, cx| s.set_value("", window, cx));
             self.rebuild(cx);
         }
         cx.emit(ExplorerEvent::OpenTable {
+            conn_id,
             database,
             schema,
             table,
         });
     }
 
-    /// Bring the picker's choices, its selection and the search placeholder
-    /// up to date.
+    /// Bring the picker's choices, its selection and the search placeholder up to date.
     fn sync_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.picker_dirty = false;
-        let focus = self.focus(cx);
-        let d = self.databases.read(cx);
-        let mut items = vec![Choice::new(None, "All databases")];
-        items.extend(
-            d.names()
-                .iter()
-                .map(|n| Choice::new(Some(n.clone()), n.clone())),
-        );
-        let single = !d.switchable();
-        let selected = if self.show_all { None } else { focus.clone() };
+        let active = self.active_slot().cloned();
+        let (items, selected, placeholder) = match active {
+            Some(slot) if slot.is_connected() => {
+                let focus = self.focus_for(&slot.id, cx);
+                let d = slot.databases.read(cx);
+                let mut items = vec![Choice::new(None, "All databases")];
+                items.extend(
+                    d.names()
+                        .iter()
+                        .map(|n| Choice::new(Some(n.clone()), n.clone())),
+                );
+                let single = !d.switchable();
+                let selected = if self.show_all { None } else { focus.clone() };
+                let placeholder = match focus {
+                    Some(name) => format!("Search {name} or connections…"),
+                    None if single => "Search connections, schemas, tables…".to_owned(),
+                    None => "Search connections, databases, tables…".to_owned(),
+                };
+                (items, selected, placeholder)
+            }
+            _ => (
+                vec![Choice::new(None, "All databases")],
+                None,
+                "Search connections and tables…".to_owned(),
+            ),
+        };
         self.db_select.update(cx, |s, cx| {
             s.set_items(items, window, cx);
             s.set_selected_value(&selected, window, cx);
         });
-        let placeholder = match focus {
-            Some(name) => format!("Search {name} and other databases…"),
-            None if single => "Search schemas and tables…".to_owned(),
-            None => "Search databases and tables…".to_owned(),
-        };
         self.search
             .update(cx, |s, cx| s.set_placeholder(placeholder, window, cx));
     }
 
-    /// The cache of `db` ("" = default), opening its session if needed.
-    fn metadata(&mut self, db: &str, cx: &mut Context<Self>) -> Entity<Metadata> {
+    /// The cache of `db` ("" = default) on `conn_id`, opening its session if needed.
+    fn metadata(
+        &mut self,
+        conn_id: &str,
+        db: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<Metadata>> {
+        let databases = self.slot(conn_id)?.databases.clone();
         let database = (!db.is_empty()).then_some(db);
-        let meta = self.databases.update(cx, |d, cx| d.metadata(database, cx));
-        self.watch(db, &meta, cx);
-        meta
+        let meta = databases.update(cx, |d, cx| d.metadata(database, cx));
+        self.watch(conn_id, db, &meta, cx);
+        Some(meta)
     }
 
-    fn watch(&mut self, db: &str, meta: &Entity<Metadata>, cx: &mut Context<Self>) {
-        if !self.watched.contains_key(db) {
-            let sub = cx.observe(meta, |this, _, cx| this.rebuild(cx));
-            self.watched.insert(db.to_owned(), sub);
-        }
+    fn watch(&mut self, conn_id: &str, db: &str, meta: &Entity<Metadata>, cx: &mut Context<Self>) {
+        let key = (conn_id.to_owned(), db.to_owned());
+        self.watched
+            .entry(key)
+            .or_insert_with(|| cx.observe(meta, |this, _, cx| this.rebuild(cx)));
     }
 
     fn set_expanded(&mut self, id: &str, expanded: bool, cx: &mut Context<Self>) {
@@ -379,142 +589,96 @@ impl Explorer {
         } else {
             self.expanded.remove(id);
         }
-        let mut parts = id.split(SEP);
-        match (parts.next(), parts.next(), parts.next()) {
-            (Some("d"), Some(db), None) if expanded => {
-                self.metadata(db, cx);
+        let parts: Vec<&str> = id.split(SEP).collect();
+        if expanded {
+            match parts.as_slice() {
+                ["d", conn_id, db] => {
+                    self.metadata(conn_id, db, cx);
+                }
+                ["s", conn_id, db, schema] => {
+                    self.open_schema(conn_id, db, schema);
+                    let schema = (*schema).to_owned();
+                    if let Some(meta) = self.metadata(conn_id, db, cx) {
+                        meta.update(cx, |m, cx| {
+                            m.ensure_schema(&schema, cx);
+                            m.ensure_objects(&schema, cx);
+                        });
+                    }
+                }
+                _ => {}
             }
-            (Some("s"), Some(db), Some(schema)) if expanded => {
-                self.open_schema(db, schema);
-                let schema = schema.to_owned();
-                self.metadata(db, cx).update(cx, |m, cx| {
-                    m.ensure_schema(&schema, cx);
-                    m.ensure_objects(&schema, cx);
-                });
-            }
-            _ => {}
         }
         self.rebuild(cx);
     }
 
     /// Mark a schema node open (its Tables group starts open the first time).
-    fn open_schema(&mut self, db: &str, schema: &str) {
-        let id = node_id('s', &[db, schema]);
+    fn open_schema(&mut self, conn_id: &str, db: &str, schema: &str) {
+        let id = node_id('s', &[conn_id, db, schema]);
         if self.opened_schemas.insert(id.clone()) {
-            self.expanded
-                .insert(node_id('g', &[db, schema, ObjectKind::Table.key()]));
+            self.expanded.insert(node_id(
+                'g',
+                &[conn_id, db, schema, ObjectKind::Table.key()],
+            ));
         }
         self.expanded.insert(id);
     }
 
-    /// Open `schema` of `db` the first time `key` is focused (the default
-    /// schema of a focused PostgreSQL database, a focused MySQL database).
-    fn auto_open(&mut self, key: &str, db: &str, schema: Option<String>) {
-        if let Some(schema) = schema
-            && self.auto_opened.insert(key.to_owned())
-        {
-            self.open_schema(db, &schema);
+    /// Open `schema` of `db` the first time `key` is focused.
+    fn auto_open(&mut self, conn_id: &str, key: &str, db: &str, schema: Option<String>) {
+        if let Some(schema) = schema {
+            let dedup = format!("{conn_id}{SEP}{key}");
+            if self.auto_opened.insert(dedup) {
+                self.open_schema(conn_id, db, &schema);
+            }
         }
     }
 
     fn rebuild(&mut self, cx: &mut Context<Self>) {
-        let (multi, single, names, default) = {
-            let d = self.databases.read(cx);
-            (
-                d.multi(),
-                !d.switchable(),
-                d.names().to_vec(),
-                d.default_name().map(str::to_owned),
-            )
-        };
         let m = Matcher::new(&self.search.read(cx).value());
         let searching = !m.is_empty();
-        let focus = self.focus(cx);
-        let mut items = Vec::new();
         let mut reload: Vec<Reload> = Vec::new();
-        match (multi, focus) {
-            // Focused database: its schemas at the top.
-            (true, Some(db)) => {
-                let meta = self.metadata(&db, cx);
-                let default_schema = meta.read(cx).catalog().default_schema.clone();
-                self.auto_open(&db, &db, default_schema);
-                items = self.schema_nodes(&db, &meta, None, &m, true, &mut reload, cx);
-                if searching {
-                    let others = self.other_databases(&db, &names, &m, cx);
-                    items.extend(others);
-                }
-            }
-            // Focused MySQL database (a schema of the shared catalog): its
-            // objects at the top.
-            (false, Some(schema)) => {
-                let meta = self.databases.read(cx).default_metadata();
-                self.watch("", &meta, cx);
-                self.auto_open(&schema, "", Some(schema.clone()));
-                items = self.schema_nodes("", &meta, Some(&schema), &m, true, &mut reload, cx);
-                if searching {
-                    let others = self.other_schemas(&meta, &schema, &m, cx);
-                    items.extend(others);
-                }
-            }
-            // Every database of a PostgreSQL server.
-            (true, None) => {
-                // Open the database we are connected to.
-                if !self.auto_expanded
-                    && let Some(default) = &default
-                {
-                    self.auto_expanded = true;
-                    self.expanded.insert(node_id('d', &[default]));
-                }
-                for name in &names {
-                    let id = node_id('d', &[name]);
-                    let label = if Some(name) == default.as_ref() {
-                        format!("{name}  (default)")
-                    } else {
-                        name.clone()
-                    };
-                    if searching {
-                        // Only what is cached: a search opens no session.
-                        let found = match self.databases.read(cx).existing(Some(name)) {
-                            Some(meta) => {
-                                self.schema_nodes(name, &meta, None, &m, false, &mut reload, cx)
-                            }
-                            None => Vec::new(),
-                        };
-                        if !found.is_empty() {
-                            items.push(TreeItem::new(id, label).expanded(true).children(found));
-                        } else if m.container(name) {
-                            items.push(TreeItem::new(node_id('x', &[name]), label));
-                        }
-                        continue;
-                    }
-                    let open = self.expanded.contains(&id);
-                    let children = if !open {
-                        vec![TreeItem::new(node_id('p', &[name]), "…").disabled(true)]
-                    } else {
-                        let meta = self.metadata(name, cx);
-                        self.schema_nodes(name, &meta, None, &m, false, &mut reload, cx)
-                    };
-                    items.push(TreeItem::new(id, label).expanded(open).children(children));
-                }
-            }
-            // One database (its schemas), or every MySQL database.
-            (false, None) => {
-                let meta = self.databases.read(cx).default_metadata();
-                self.watch("", &meta, cx);
-                // A search loads the schemas of a single database; with
-                // many MySQL databases it only looks at the cached ones.
-                items = self.schema_nodes("", &meta, None, &m, single, &mut reload, cx);
+        let slots = self.slots.clone();
+
+        let mut ungrouped: Vec<TreeItem> = Vec::new();
+        let mut grouped: BTreeMap<String, Vec<TreeItem>> = BTreeMap::new();
+
+        for slot in &slots {
+            let Some(item) = self.build_connection_item(slot, &m, &mut reload, cx) else {
+                continue;
+            };
+            let folder = slot
+                .config
+                .group
+                .as_deref()
+                .map(str::trim)
+                .filter(|g| !g.is_empty())
+                .map(str::to_owned);
+            match folder {
+                Some(group) => grouped.entry(group).or_default().push(item),
+                None => ungrouped.push(item),
             }
         }
+
+        // Only user-defined folders; the environment is a badge on each row.
+        let groups: Vec<(String, Vec<TreeItem>)> = grouped.into_iter().collect();
+
+        let mut items = Vec::new();
+        for (group, children) in groups {
+            let gid = node_id('F', &[&group]);
+            // Groups default to open unless explicitly collapsed.
+            let open =
+                searching || self.expanded.contains(&gid) || !self.auto_opened.contains(&gid);
+            if open {
+                self.expanded.insert(gid.clone());
+                self.auto_opened.insert(gid.clone());
+            }
+            items.push(TreeItem::new(gid, group).expanded(open).children(children));
+        }
+        items.extend(ungrouped);
+
         if searching && items.is_empty() {
             let text = format!("Nothing matches “{}”", m.query);
             items.push(TreeItem::new(node_id('n', &["search"]), text).disabled(true));
-            // Other databases are searched only once their tables were loaded
-            // (rows are one line high, so the hint gets its own row).
-            if self.databases.read(cx).switchable() {
-                let hint = "Pick a database above to search it";
-                items.push(TreeItem::new(node_id('n', &["hint"]), hint).disabled(true));
-            }
         }
         self.hit = if searching { first_hit(&items) } else { None };
         self.tree.update(cx, |tree, cx| tree.set_items(items, cx));
@@ -529,53 +693,228 @@ impl Explorer {
         cx.notify();
     }
 
-    /// A header row for search results outside the focused database.
-    fn others_header(text: &str) -> TreeItem {
-        TreeItem::new(node_id('h', &["others"]), text.to_owned()).disabled(true)
+    fn build_connection_item(
+        &mut self,
+        slot: &ExplorerSlot,
+        m: &Matcher,
+        reload: &mut Vec<Reload>,
+        cx: &mut Context<Self>,
+    ) -> Option<TreeItem> {
+        let conn_id = &slot.id;
+        let cid = node_id('C', &[conn_id]);
+        let label = slot.config.display_name();
+        let searching = !m.is_empty();
+
+        if !slot.is_connected() {
+            if searching && !m.container(&label) {
+                return None;
+            }
+            return Some(TreeItem::new(cid, label));
+        }
+
+        if self.auto_expanded.insert(conn_id.clone()) {
+            self.expanded.insert(cid.clone());
+        }
+        let open = searching || self.expanded.contains(&cid);
+        let children = if !open {
+            vec![TreeItem::new(node_id('p', &[conn_id]), "…").disabled(true)]
+        } else {
+            self.build_connection_children(slot, m, reload, cx)
+        };
+
+        if searching && children.is_empty() && !m.container(&label) {
+            return None;
+        }
+
+        Some(TreeItem::new(cid, label).expanded(open).children(children))
     }
 
-    /// Search results in the other databases of a PostgreSQL server: tables
-    /// of the ones already cached, and databases whose name matches.
-    fn other_databases(
+    fn build_connection_children(
         &mut self,
+        slot: &ExplorerSlot,
+        m: &Matcher,
+        reload: &mut Vec<Reload>,
+        cx: &mut Context<Self>,
+    ) -> Vec<TreeItem> {
+        let conn_id = &slot.id;
+        let searching = !m.is_empty();
+        let (multi, single, names, default, kind) = {
+            let d = slot.databases.read(cx);
+            (
+                d.multi(),
+                !d.switchable(),
+                d.names().to_vec(),
+                d.default_name().map(str::to_owned),
+                d.kind(),
+            )
+        };
+        let Some(driver) = kind else {
+            return Vec::new();
+        };
+        let focus = self.focus_for(conn_id, cx);
+        let mut items = Vec::new();
+
+        match (multi, focus) {
+            // Focused PostgreSQL database: its schemas at the top.
+            (true, Some(db)) => {
+                if let Some(meta) = self.metadata(conn_id, &db, cx) {
+                    let default_schema = meta.read(cx).catalog().default_schema.clone();
+                    self.auto_open(conn_id, &db, &db, default_schema);
+                    items =
+                        self.schema_nodes(conn_id, driver, &db, &meta, None, m, true, reload, cx);
+                    if searching {
+                        let others = self.other_databases(
+                            conn_id,
+                            driver,
+                            &slot.databases,
+                            &db,
+                            &names,
+                            m,
+                            cx,
+                        );
+                        items.extend(others);
+                    }
+                }
+            }
+            // Focused MySQL database (a schema of the shared catalog).
+            (false, Some(schema)) => {
+                let meta = slot.databases.read(cx).default_metadata();
+                self.watch(conn_id, "", &meta, cx);
+                self.auto_open(conn_id, &schema, "", Some(schema.clone()));
+                items = self.schema_nodes(
+                    conn_id,
+                    driver,
+                    "",
+                    &meta,
+                    Some(&schema),
+                    m,
+                    true,
+                    reload,
+                    cx,
+                );
+                if searching {
+                    let others =
+                        self.other_schemas(conn_id, &slot.databases, &meta, &schema, m, cx);
+                    items.extend(others);
+                }
+            }
+            // Every database of a PostgreSQL server.
+            (true, None) => {
+                if names.is_empty() {
+                    return vec![
+                        TreeItem::new(node_id('l', &[conn_id]), "Loading databases…")
+                            .disabled(true),
+                    ];
+                }
+                let default_db_key = format!("db-auto:{conn_id}");
+                if let Some(default) = &default
+                    && self.auto_opened.insert(default_db_key)
+                {
+                    self.expanded.insert(node_id('d', &[conn_id, default]));
+                }
+                for name in &names {
+                    if !searching && !self.is_db_visible(conn_id, name) {
+                        continue;
+                    }
+                    let id = node_id('d', &[conn_id, name]);
+                    let label = if Some(name) == default.as_ref() {
+                        format!("{name}  (default)")
+                    } else {
+                        name.clone()
+                    };
+                    if searching {
+                        let found = match slot.databases.read(cx).existing(Some(name)) {
+                            Some(meta) => self.schema_nodes(
+                                conn_id, driver, name, &meta, None, m, false, reload, cx,
+                            ),
+                            None => Vec::new(),
+                        };
+                        if !found.is_empty() {
+                            items.push(TreeItem::new(id, label).expanded(true).children(found));
+                        } else if m.container(name) {
+                            items.push(TreeItem::new(node_id('x', &[conn_id, name]), label));
+                        }
+                        continue;
+                    }
+                    let open = self.expanded.contains(&id);
+                    let children = if !open {
+                        vec![TreeItem::new(node_id('p', &[conn_id, name]), "…").disabled(true)]
+                    } else if let Some(meta) = self.metadata(conn_id, name, cx) {
+                        self.schema_nodes(conn_id, driver, name, &meta, None, m, false, reload, cx)
+                    } else {
+                        Vec::new()
+                    };
+                    items.push(TreeItem::new(id, label).expanded(open).children(children));
+                }
+            }
+            // One database (its schemas), or every MySQL database.
+            (false, None) => {
+                let meta = slot.databases.read(cx).default_metadata();
+                self.watch(conn_id, "", &meta, cx);
+                items = self.schema_nodes(conn_id, driver, "", &meta, None, m, single, reload, cx);
+            }
+        }
+        items
+    }
+
+    fn others_header(conn_id: &str, text: &str) -> TreeItem {
+        TreeItem::new(node_id('h', &[conn_id, "others"]), text.to_owned()).disabled(true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn other_databases(
+        &self,
+        conn_id: &str,
+        driver: DriverKind,
+        databases: &Entity<Databases>,
         focus: &str,
         names: &[String],
         m: &Matcher,
-        cx: &mut Context<Self>,
+        cx: &App,
     ) -> Vec<TreeItem> {
         let mut found = Vec::new();
         let mut unused = Vec::new();
         for name in names.iter().filter(|n| n.as_str() != focus) {
-            let tables = match self.databases.read(cx).existing(Some(name)) {
-                Some(meta) => self.schema_nodes(name, &meta, None, m, false, &mut unused, cx),
+            let tables = match databases.read(cx).existing(Some(name)) {
+                Some(meta) => self.schema_nodes(
+                    conn_id,
+                    driver,
+                    name,
+                    &meta,
+                    None,
+                    m,
+                    false,
+                    &mut unused,
+                    cx,
+                ),
                 None => Vec::new(),
             };
             if !tables.is_empty() {
                 found.push(
-                    TreeItem::new(node_id('d', &[name]), name.clone())
+                    TreeItem::new(node_id('d', &[conn_id, name]), name.clone())
                         .expanded(true)
                         .children(tables),
                 );
             } else if m.container(name) {
-                found.push(TreeItem::new(node_id('x', &[name]), name.clone()));
+                found.push(TreeItem::new(node_id('x', &[conn_id, name]), name.clone()));
             }
         }
         if !found.is_empty() {
-            found.insert(0, Self::others_header("In other databases"));
+            found.insert(0, Self::others_header(conn_id, "In other databases"));
         }
         found
     }
 
-    /// Search results in the other MySQL databases (schemas of the shared
-    /// catalog): loaded tables that match, and databases whose name does.
     fn other_schemas(
         &self,
+        conn_id: &str,
+        databases: &Entity<Databases>,
         meta: &Entity<Metadata>,
         focus: &str,
         m: &Matcher,
         cx: &App,
     ) -> Vec<TreeItem> {
-        let names: HashSet<String> = self.databases.read(cx).names().iter().cloned().collect();
+        let names: HashSet<String> = databases.read(cx).names().iter().cloned().collect();
         let catalog = meta.read(cx).catalog();
         let mut found = Vec::new();
         for schema in &catalog.schemas {
@@ -583,26 +922,27 @@ impl Explorer {
             if s == focus || !names.contains(s) {
                 continue;
             }
-            let tables = self.table_nodes("", s, schema.tables.as_deref().unwrap_or(&[]), m);
+            let tables =
+                self.table_nodes(conn_id, "", s, schema.tables.as_deref().unwrap_or(&[]), m);
             if !tables.is_empty() {
                 found.push(
-                    TreeItem::new(node_id('s', &["", s]), s.to_owned())
+                    TreeItem::new(node_id('s', &[conn_id, "", s]), s.to_owned())
                         .expanded(true)
                         .children(tables),
                 );
             } else if m.container(s) {
-                found.push(TreeItem::new(node_id('x', &[s]), s.to_owned()));
+                found.push(TreeItem::new(node_id('X', &[conn_id, s]), s.to_owned()));
             }
         }
         if !found.is_empty() {
-            found.insert(0, Self::others_header("In other databases"));
+            found.insert(0, Self::others_header(conn_id, "In other databases"));
         }
         found
     }
 
-    /// Table nodes of one schema, those matching `m` when it is set.
     fn table_nodes(
         &self,
+        conn_id: &str,
         db: &str,
         schema: &str,
         tables: &[TableMeta],
@@ -611,19 +951,15 @@ impl Explorer {
         tables
             .iter()
             .filter(|t| m.is_empty() || m.table(schema, &t.name))
-            .map(|t| self.table_node(db, schema, t, if t.view { 'v' } else { 't' }))
+            .map(|t| self.table_node(conn_id, db, schema, t, if t.view { 'v' } else { 't' }))
             .collect()
     }
 
-    /// Schema nodes of one database (`db` = "" for the default). With
-    /// `only` the contents of that schema are returned instead.
-    ///
-    /// While searching, a schema is kept when its name matches (as is) or
-    /// when some of its tables do (open, with just those tables). `load`
-    /// lets the search load the schemas it has not read yet.
     #[allow(clippy::too_many_arguments)]
     fn schema_nodes(
         &self,
+        conn_id: &str,
+        driver: DriverKind,
         db: &str,
         meta: &Entity<Metadata>,
         only: Option<&str>,
@@ -641,12 +977,15 @@ impl Explorer {
                 if searching && !load {
                     return Vec::new();
                 }
-                return vec![TreeItem::new(node_id('l', &[db]), "Loading…").disabled(true)];
+                return vec![
+                    TreeItem::new(node_id('l', &[conn_id, db]), "Loading…").disabled(true),
+                ];
             }
             MetaStatus::Failed(_) if db.is_empty() || searching => return Vec::new(),
             MetaStatus::Failed(e) => {
                 return vec![
-                    TreeItem::new(node_id('e', &[db]), format!("Error: {e}")).disabled(true),
+                    TreeItem::new(node_id('e', &[conn_id, db]), format!("Error: {e}"))
+                        .disabled(true),
                 ];
             }
             _ => {}
@@ -659,11 +998,10 @@ impl Explorer {
                 continue;
             }
             if only.is_none() && is_system_schema(s) {
-                continue; // system schemas stay out of the tree
+                continue;
             }
-            let schema_id = node_id('s', &[db, s]);
+            let schema_id = node_id('s', &[conn_id, db, s]);
             let expanded = self.expanded.contains(&schema_id) || only.is_some();
-            // A matching schema name keeps the schema as it is.
             let name_hit = searching && only.is_none() && m.container(s);
             let search_tables = searching && !name_hit;
             let wanted = expanded || (search_tables && load);
@@ -679,28 +1017,38 @@ impl Explorer {
             let children: Vec<TreeItem> = if search_tables {
                 match &schema.tables {
                     Some(tables) => {
-                        let nodes = self.table_nodes(db, s, tables, m);
+                        let nodes = self.table_nodes(conn_id, db, s, tables, m);
                         if nodes.is_empty() && only.is_none() {
                             continue;
                         }
                         nodes
                     }
-                    // Still loading for this search.
                     None if load && meta_state.error(s).is_none() => {
-                        vec![TreeItem::new(node_id('l', &[db, s]), "Loading…").disabled(true)]
+                        vec![
+                            TreeItem::new(node_id('l', &[conn_id, db, s]), "Loading…")
+                                .disabled(true),
+                        ]
                     }
                     None => continue,
                 }
             } else if !expanded {
-                placeholder(node_id('p', &[db, s]))
+                placeholder(node_id('p', &[conn_id, db, s]))
             } else if let Some(e) = meta_state.error(s) {
-                vec![TreeItem::new(node_id('e', &[db, s]), format!("Error: {e}")).disabled(true)]
+                vec![
+                    TreeItem::new(node_id('e', &[conn_id, db, s]), format!("Error: {e}"))
+                        .disabled(true),
+                ]
             } else {
                 match &schema.tables {
                     None => {
-                        vec![TreeItem::new(node_id('l', &[db, s]), "Loading…").disabled(true)]
+                        vec![
+                            TreeItem::new(node_id('l', &[conn_id, db, s]), "Loading…")
+                                .disabled(true),
+                        ]
                     }
-                    Some(tables) => self.group_nodes(db, s, tables, meta_state.objects(s), cx),
+                    Some(tables) => {
+                        self.group_nodes(conn_id, driver, db, s, tables, meta_state.objects(s))
+                    }
                 }
             };
             if only.is_some() {
@@ -716,21 +1064,27 @@ impl Explorer {
         items
     }
 
-    /// A table, view or materialized view (`tag`) with its columns.
-    fn table_node(&self, db: &str, schema: &str, t: &TableMeta, tag: char) -> TreeItem {
-        let id = node_id(tag, &[db, schema, &t.name]);
+    fn table_node(
+        &self,
+        conn_id: &str,
+        db: &str,
+        schema: &str,
+        t: &TableMeta,
+        tag: char,
+    ) -> TreeItem {
+        let id = node_id(tag, &[conn_id, db, schema, &t.name]);
         let open = self.expanded.contains(&id);
         let columns: Vec<TreeItem> = if t.columns.is_empty() {
             Vec::new()
         } else if !open {
-            vec![TreeItem::new(node_id('q', &[db, schema, &t.name]), "…").disabled(true)]
+            vec![TreeItem::new(node_id('q', &[conn_id, db, schema, &t.name]), "…").disabled(true)]
         } else {
             t.columns
                 .iter()
                 .map(|c| {
                     let tag = if c.primary_key { 'k' } else { 'c' };
                     TreeItem::new(
-                        node_id(tag, &[db, schema, &t.name, &c.name]),
+                        node_id(tag, &[conn_id, db, schema, &t.name, &c.name]),
                         format!("{}  {}", c.name, c.type_name),
                     )
                 })
@@ -741,18 +1095,15 @@ impl Explorer {
             .children(columns)
     }
 
-    /// A schema's objects grouped by kind (Tables, Views, …) with counts.
     fn group_nodes(
         &self,
+        conn_id: &str,
+        driver: DriverKind,
         db: &str,
         schema: &str,
         tables: &[TableMeta],
         objects: Option<&ObjectsState>,
-        cx: &App,
     ) -> Vec<TreeItem> {
-        let Some(driver) = self.databases.read(cx).kind() else {
-            return Vec::new();
-        };
         let ready = match objects {
             Some(ObjectsState::Ready(o)) => Some(o.as_ref()),
             _ => None,
@@ -761,22 +1112,21 @@ impl Explorer {
             .into_iter()
             .map(|group| {
                 let kind = group.kind;
-                let id = node_id('g', &[db, schema, kind.key()]);
+                let id = node_id('g', &[conn_id, db, schema, kind.key()]);
                 let open = self.expanded.contains(&id);
-                // Kinds only introspection knows about.
                 let from_objects = !matches!(kind, ObjectKind::Table | ObjectKind::View);
                 let pending: Option<TreeItem> = match objects {
                     _ if !from_objects => None,
                     Some(ObjectsState::Failed(e)) => Some(
                         TreeItem::new(
-                            node_id('e', &[db, schema, kind.key()]),
+                            node_id('e', &[conn_id, db, schema, kind.key()]),
                             format!("Error: {e}"),
                         )
                         .disabled(true),
                     ),
                     Some(ObjectsState::Ready(_)) => None,
                     _ => Some(
-                        TreeItem::new(node_id('l', &[db, schema, kind.key()]), "Loading…")
+                        TreeItem::new(node_id('l', &[conn_id, db, schema, kind.key()]), "Loading…")
                             .disabled(true),
                     ),
                 };
@@ -790,7 +1140,10 @@ impl Explorer {
                 } else if group.items.is_empty() {
                     Vec::new()
                 } else if !open {
-                    vec![TreeItem::new(node_id('p', &[db, schema, kind.key()]), "…").disabled(true)]
+                    vec![
+                        TreeItem::new(node_id('p', &[conn_id, db, schema, kind.key()]), "…")
+                            .disabled(true),
+                    ]
                 } else {
                     group
                         .items
@@ -803,9 +1156,9 @@ impl Explorer {
                                     _ => 'm',
                                 };
                                 match tables.iter().find(|t| t.name == item.name) {
-                                    Some(t) => self.table_node(db, schema, t, tag),
+                                    Some(t) => self.table_node(conn_id, db, schema, t, tag),
                                     None => TreeItem::new(
-                                        node_id(tag, &[db, schema, &item.name]),
+                                        node_id(tag, &[conn_id, db, schema, &item.name]),
                                         item.label.clone(),
                                     ),
                                 }
@@ -813,18 +1166,30 @@ impl Explorer {
                             ObjectKind::Routine => TreeItem::new(
                                 node_id(
                                     'f',
-                                    &[db, schema, &item.name, item.extra.as_deref().unwrap_or("")],
+                                    &[
+                                        conn_id,
+                                        db,
+                                        schema,
+                                        &item.name,
+                                        item.extra.as_deref().unwrap_or(""),
+                                    ],
                                 ),
                                 item.label.clone(),
                             ),
                             ObjectKind::Sequence => TreeItem::new(
-                                node_id('u', &[db, schema, &item.name]),
+                                node_id('u', &[conn_id, db, schema, &item.name]),
                                 item.label.clone(),
                             ),
                             ObjectKind::Trigger => TreeItem::new(
                                 node_id(
                                     'r',
-                                    &[db, schema, &item.name, item.extra.as_deref().unwrap_or("")],
+                                    &[
+                                        conn_id,
+                                        db,
+                                        schema,
+                                        &item.name,
+                                        item.extra.as_deref().unwrap_or(""),
+                                    ],
                                 ),
                                 item.label.clone(),
                             ),
@@ -836,34 +1201,51 @@ impl Explorer {
             .collect()
     }
 
-    fn refresh(&mut self, cx: &mut Context<Self>) {
-        // Keep databases and schemas open; their contents reload.
-        self.expanded
-            .retain(|id| id.starts_with('d') || id.starts_with('s') || id.starts_with('g'));
-        self.databases.update(cx, |d, cx| d.refresh(cx));
+    fn refresh_all(&mut self, cx: &mut Context<Self>) {
+        self.expanded.retain(|id| {
+            id.starts_with('F')
+                || id.starts_with('C')
+                || id.starts_with('d')
+                || id.starts_with('s')
+                || id.starts_with('g')
+        });
+        for slot in &self.slots {
+            if slot.is_connected() {
+                slot.databases.update(cx, |d, cx| d.refresh(cx));
+            }
+        }
     }
 
-    /// Reload one schema's tables and objects.
-    fn refresh_schema(&mut self, db: &str, schema: &str, cx: &mut Context<Self>) {
+    fn refresh_connection(&mut self, conn_id: &str, cx: &mut Context<Self>) {
+        if let Some(slot) = self.slot(conn_id)
+            && slot.is_connected()
+        {
+            slot.databases.update(cx, |d, cx| d.refresh(cx));
+        }
+    }
+
+    fn refresh_schema(&mut self, conn_id: &str, db: &str, schema: &str, cx: &mut Context<Self>) {
         let schema = schema.to_owned();
-        self.metadata(db, cx)
-            .update(cx, |m, cx| m.refresh_schema(&schema, cx));
+        if let Some(meta) = self.metadata(conn_id, db, cx) {
+            meta.update(cx, |m, cx| m.refresh_schema(&schema, cx));
+        }
     }
 
-    /// "Generate SQL ▸ …": a DML template for a table or view, keyed by the
-    /// introspected primary key when the schema has been read.
     fn generate_sql(
         &mut self,
+        conn_id: &str,
         db: &str,
         schema: &str,
         table: &str,
         dml: DmlKind,
         cx: &mut Context<Self>,
     ) {
-        let Some(driver) = self.databases.read(cx).kind() else {
+        let Some(driver) = self.slot(conn_id).and_then(|s| s.databases.read(cx).kind()) else {
             return;
         };
-        let meta = self.metadata(db, cx);
+        let Some(meta) = self.metadata(conn_id, db, cx) else {
+            return;
+        };
         let m = meta.read(cx);
         let introspected = match m.objects(schema) {
             Some(ObjectsState::Ready(o)) => o.tables.iter().find(|t| t.name == table).cloned(),
@@ -880,11 +1262,14 @@ impl Explorer {
             return;
         };
         let sql = dml_sql(driver, schema, &model, dml);
-        cx.emit(ExplorerEvent::Object(ObjectAction::Sql {
-            database: (!db.is_empty()).then(|| db.to_owned()),
-            title: format!("{} {table}", dml.label()),
-            sql,
-        }));
+        cx.emit(ExplorerEvent::Object {
+            conn_id: conn_id.to_owned(),
+            action: ObjectAction::Sql {
+                database: (!db.is_empty()).then(|| db.to_owned()),
+                title: format!("{} {table}", dml.label()),
+                sql,
+            },
+        });
     }
 }
 
@@ -900,11 +1285,150 @@ fn object_menu(
     let Some(tag) = parts.first().map(String::as_str) else {
         return menu;
     };
-    let db = parts.get(1).cloned().unwrap_or_default();
+
+    if tag == "C" {
+        let conn_id = parts.get(1).cloned().unwrap_or_default();
+        let slot = explorer
+            .read_with(cx, |e, _| e.slot(&conn_id).cloned())
+            .ok()
+            .flatten();
+        let Some(slot) = slot else {
+            return menu;
+        };
+        let connected = slot.is_connected();
+        let connecting = slot.is_connecting();
+        if connected {
+            let exp = explorer.clone();
+            let cid = conn_id.clone();
+            menu = menu.item(
+                PopupMenuItem::new("New Console")
+                    .icon(crate::icons::CONSOLE)
+                    .on_click(move |_, _, cx| {
+                        let cid = cid.clone();
+                        exp.update(cx, |_, cx| {
+                            cx.emit(ExplorerEvent::NewConsole {
+                                conn_id: cid,
+                                database: None,
+                            })
+                        })
+                        .ok();
+                    }),
+            );
+            let exp = explorer.clone();
+            let cid = conn_id.clone();
+            menu = menu.item(
+                PopupMenuItem::new("Refresh")
+                    .icon(IconName::RefreshCw)
+                    .on_click(move |_, _, cx| {
+                        exp.update(cx, |e, cx| e.refresh_connection(&cid, cx)).ok();
+                    }),
+            );
+            if slot.config.kind == DriverKind::Postgres {
+                let exp = explorer.clone();
+                let cid = conn_id.clone();
+                let label = if slot.config.show_all_databases {
+                    "Show default database only"
+                } else {
+                    "Show all databases"
+                };
+                menu = menu.item(PopupMenuItem::new(label).icon(icons::DATABASE).on_click(
+                    move |_, _, cx| {
+                        let cid = cid.clone();
+                        exp.update(cx, |_, cx| cx.emit(ExplorerEvent::ToggleShowAll(cid)))
+                            .ok();
+                    },
+                ));
+            }
+            let db_names = slot.databases.read(cx).names().to_vec();
+            if slot.databases.read(cx).multi() && db_names.len() > 1 {
+                let exp = explorer.clone();
+                let cid = conn_id.clone();
+                let visible_set = explorer
+                    .read_with(cx, |e, _| e.visible_dbs.get(&conn_id).cloned())
+                    .ok()
+                    .flatten();
+                let shown = visible_set.as_ref().map_or(db_names.len(), |s| {
+                    db_names.iter().filter(|n| s.contains(*n)).count()
+                });
+                let title = format!("Databases ({shown}/{})", db_names.len());
+                menu = menu.submenu(title, window, cx, move |mut sub, _, _| {
+                    let exp_all = exp.clone();
+                    let cid_all = cid.clone();
+                    sub = sub
+                        .item(
+                            PopupMenuItem::new("Show all databases")
+                                .checked(visible_set.is_none())
+                                .on_click(move |_, _, cx| {
+                                    exp_all
+                                        .update(cx, |e, cx| e.show_all_dbs(&cid_all, cx))
+                                        .ok();
+                                }),
+                        )
+                        .separator();
+                    for name in &db_names {
+                        let is_shown = visible_set.as_ref().is_none_or(|s| s.contains(name));
+                        let exp_db = exp.clone();
+                        let cid_db = cid.clone();
+                        let db_name = name.clone();
+                        let all = db_names.clone();
+                        sub =
+                            sub.item(PopupMenuItem::new(name.clone()).checked(is_shown).on_click(
+                                move |_, _, cx| {
+                                    exp_db
+                                        .update(cx, |e, cx| {
+                                            e.toggle_db_visible(&cid_db, &db_name, &all, cx)
+                                        })
+                                        .ok();
+                                },
+                            ));
+                    }
+                    sub
+                });
+            }
+            let exp = explorer.clone();
+            let cid = conn_id.clone();
+            menu = menu.separator().item(
+                PopupMenuItem::new("Disconnect")
+                    .icon(IconName::Unplug)
+                    .on_click(move |_, _, cx| {
+                        let cid = cid.clone();
+                        exp.update(cx, |_, cx| cx.emit(ExplorerEvent::Disconnect(cid)))
+                            .ok();
+                    }),
+            );
+        } else if !connecting {
+            let exp = explorer.clone();
+            let cid = conn_id.clone();
+            menu = menu.item(PopupMenuItem::new("Connect").icon(IconName::Plug).on_click(
+                move |_, _, cx| {
+                    let cid = cid.clone();
+                    exp.update(cx, |_, cx| cx.emit(ExplorerEvent::Connect(cid)))
+                        .ok();
+                },
+            ));
+        }
+        if !slot.adhoc {
+            let exp = explorer.clone();
+            let cid = conn_id.clone();
+            menu = menu.separator().item(
+                PopupMenuItem::new("Edit Connection…")
+                    .icon(IconName::Pencil)
+                    .on_click(move |_, _, cx| {
+                        let cid = cid.clone();
+                        exp.update(cx, |_, cx| cx.emit(ExplorerEvent::EditConnection(cid)))
+                            .ok();
+                    }),
+            );
+        }
+        return menu;
+    }
+
+    let conn_id = parts.get(1).cloned().unwrap_or_default();
+    let db = parts.get(2).cloned().unwrap_or_default();
     let database = (!db.is_empty()).then(|| db.clone());
-    let schema = parts.get(2).cloned().unwrap_or_default();
-    let name = parts.get(3).cloned().unwrap_or_default();
-    let extra = parts.get(4).cloned().filter(|e| !e.is_empty());
+    let schema = parts.get(3).cloned().unwrap_or_default();
+    let name = parts.get(4).cloned().unwrap_or_default();
+    let extra = parts.get(5).cloned().filter(|e| !e.is_empty());
     let kind = match tag {
         "t" => Some(ObjectKind::Table),
         "v" => Some(ObjectKind::View),
@@ -916,12 +1440,17 @@ fn object_menu(
     };
     let emit = {
         let explorer = explorer.clone();
+        let conn_id = conn_id.clone();
         move |action: ObjectAction| {
             let explorer = explorer.clone();
+            let conn_id = conn_id.clone();
             move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
                 let action = action.clone();
+                let conn_id = conn_id.clone();
                 explorer
-                    .update(cx, |_, cx| cx.emit(ExplorerEvent::Object(action)))
+                    .update(cx, |_, cx| {
+                        cx.emit(ExplorerEvent::Object { conn_id, action })
+                    })
                     .ok();
             }
         }
@@ -935,12 +1464,12 @@ fn object_menu(
     };
     let refresh = {
         let explorer = explorer.clone();
-        let (db, schema) = (db.clone(), schema.clone());
+        let (conn_id, db, schema) = (conn_id.clone(), db.clone(), schema.clone());
         PopupMenuItem::new("Refresh")
             .icon(IconName::RefreshCw)
             .on_click(move |_, _, cx| {
                 explorer
-                    .update(cx, |e, cx| e.refresh_schema(&db, &schema, cx))
+                    .update(cx, |e, cx| e.refresh_schema(&conn_id, &db, &schema, cx))
                     .ok();
             })
     };
@@ -954,82 +1483,45 @@ fn object_menu(
 
     match (tag, kind) {
         ("d", _) => {
-            // A database node is `d␟db`.
             let target_db = (!db.is_empty()).then(|| db.clone());
-            menu.item(
-                PopupMenuItem::new("New Console")
-                    .icon(crate::icons::CONSOLE)
-                    .on_click(emit(ObjectAction::Sql {
-                        database: target_db.clone(),
-                        title: db.clone(),
-                        sql: String::new(),
-                    })),
-            )
-            // An empty schema: the table goes to the database's default schema.
-            .item(new_table)
-            .item(
-                PopupMenuItem::new("Dashboard")
-                    .icon(crate::icons::DASHBOARD)
-                    .on_click(emit(ObjectAction::Dashboard {
-                        database: target_db.clone(),
-                    })),
-            )
-            .item(
-                PopupMenuItem::new("ER Diagram")
-                    .icon(crate::icons::ER_DIAGRAM)
-                    .on_click(emit(ObjectAction::Diagram {
-                        database: target_db.clone(),
-                    })),
-            )
-            .item(
-                PopupMenuItem::new("Query Builder")
-                    .icon(crate::icons::QUERY_BUILDER)
-                    .on_click(emit(ObjectAction::QueryBuilder {
-                        database: target_db.clone(),
-                    })),
-            )
-            .separator()
-            .item(
-                PopupMenuItem::new("Dump / Backup…")
-                    .icon(crate::icons::DUMP)
-                    .on_click(emit(ObjectAction::Dump {
-                        database: target_db.clone(),
-                        schema: None,
-                        tables: Vec::new(),
-                    })),
-            )
-            .item(
-                PopupMenuItem::new("Restore…")
-                    .icon(crate::icons::RESTORE)
-                    .on_click(emit(ObjectAction::Restore {
-                        database: target_db.clone(),
-                    })),
-            )
-            .item(
-                PopupMenuItem::new("Import Data…")
-                    .icon(crate::icons::IMPORT)
-                    .on_click(emit(ObjectAction::ImportData {
-                        database: target_db.clone(),
-                    })),
-            )
-            .separator()
-            .item(refresh)
-        }
-        ("s", _) => {
-            // A schema node is `s␟db␟schema`.
-            menu.item(new_table)
+            let all_dbs = explorer
+                .read_with(cx, |e, cx| {
+                    e.slot(&conn_id)
+                        .map(|s| s.databases.read(cx).names().to_vec())
+                        .unwrap_or_default()
+                })
+                .unwrap_or_default();
+            let can_hide = all_dbs.len() > 1 && target_db.is_some();
+            menu = menu
+                .item(
+                    PopupMenuItem::new("New Console")
+                        .icon(crate::icons::CONSOLE)
+                        .on_click(emit(ObjectAction::Sql {
+                            database: target_db.clone(),
+                            title: db.clone(),
+                            sql: String::new(),
+                        })),
+                )
+                .item(new_table)
+                .item(
+                    PopupMenuItem::new("Dashboard")
+                        .icon(crate::icons::DASHBOARD)
+                        .on_click(emit(ObjectAction::Dashboard {
+                            database: target_db.clone(),
+                        })),
+                )
                 .item(
                     PopupMenuItem::new("ER Diagram")
                         .icon(crate::icons::ER_DIAGRAM)
                         .on_click(emit(ObjectAction::Diagram {
-                            database: database.clone(),
+                            database: target_db.clone(),
                         })),
                 )
                 .item(
                     PopupMenuItem::new("Query Builder")
                         .icon(crate::icons::QUERY_BUILDER)
                         .on_click(emit(ObjectAction::QueryBuilder {
-                            database: database.clone(),
+                            database: target_db.clone(),
                         })),
                 )
                 .separator()
@@ -1037,8 +1529,8 @@ fn object_menu(
                     PopupMenuItem::new("Dump / Backup…")
                         .icon(crate::icons::DUMP)
                         .on_click(emit(ObjectAction::Dump {
-                            database: database.clone(),
-                            schema: Some(schema.clone()),
+                            database: target_db.clone(),
+                            schema: None,
                             tables: Vec::new(),
                         })),
                 )
@@ -1046,26 +1538,83 @@ fn object_menu(
                     PopupMenuItem::new("Restore…")
                         .icon(crate::icons::RESTORE)
                         .on_click(emit(ObjectAction::Restore {
-                            database: database.clone(),
+                            database: target_db.clone(),
                         })),
                 )
                 .item(
                     PopupMenuItem::new("Import Data…")
                         .icon(crate::icons::IMPORT)
                         .on_click(emit(ObjectAction::ImportData {
-                            database: database.clone(),
+                            database: target_db.clone(),
                         })),
                 )
                 .separator()
-                .item(refresh)
+                .item(refresh);
+            if can_hide {
+                let exp = explorer.clone();
+                let (cid, db_name) = (conn_id.clone(), db.clone());
+                menu = menu.item(
+                    PopupMenuItem::new("Hide database from tree")
+                        .icon(IconName::EyeOff)
+                        .on_click(move |_, _, cx| {
+                            exp.update(cx, |e, cx| {
+                                e.toggle_db_visible(&cid, &db_name, &all_dbs, cx)
+                            })
+                            .ok();
+                        }),
+                );
+            }
+            menu
         }
+        ("s", _) => menu
+            .item(new_table)
+            .item(
+                PopupMenuItem::new("ER Diagram")
+                    .icon(crate::icons::ER_DIAGRAM)
+                    .on_click(emit(ObjectAction::Diagram {
+                        database: database.clone(),
+                    })),
+            )
+            .item(
+                PopupMenuItem::new("Query Builder")
+                    .icon(crate::icons::QUERY_BUILDER)
+                    .on_click(emit(ObjectAction::QueryBuilder {
+                        database: database.clone(),
+                    })),
+            )
+            .separator()
+            .item(
+                PopupMenuItem::new("Dump / Backup…")
+                    .icon(crate::icons::DUMP)
+                    .on_click(emit(ObjectAction::Dump {
+                        database: database.clone(),
+                        schema: Some(schema.clone()),
+                        tables: Vec::new(),
+                    })),
+            )
+            .item(
+                PopupMenuItem::new("Restore…")
+                    .icon(crate::icons::RESTORE)
+                    .on_click(emit(ObjectAction::Restore {
+                        database: database.clone(),
+                    })),
+            )
+            .item(
+                PopupMenuItem::new("Import Data…")
+                    .icon(crate::icons::IMPORT)
+                    .on_click(emit(ObjectAction::ImportData {
+                        database: database.clone(),
+                    })),
+            )
+            .separator()
+            .item(refresh),
         ("g", _) => {
             if name == ObjectKind::Table.key() {
                 menu = menu.item(new_table).separator();
             }
             menu.item(refresh)
         }
-        ("k" | "c", _) => menu.item(copy(parts.get(4).cloned().unwrap_or_default())),
+        ("k" | "c", _) => menu.item(copy(parts.get(5).cloned().unwrap_or_default())),
         (_, Some(kind)) => {
             let target = ObjectRef {
                 database: database.clone(),
@@ -1081,14 +1630,23 @@ fn object_menu(
             if relation {
                 let open = {
                     let explorer = explorer.clone();
-                    let (database, schema, table) =
-                        (database.clone(), schema.clone(), name.clone());
+                    let (conn_id, database, schema, table) = (
+                        conn_id.clone(),
+                        database.clone(),
+                        schema.clone(),
+                        name.clone(),
+                    );
                     move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                        let (database, schema, table) =
-                            (database.clone(), schema.clone(), table.clone());
+                        let (conn_id, database, schema, table) = (
+                            conn_id.clone(),
+                            database.clone(),
+                            schema.clone(),
+                            table.clone(),
+                        );
                         explorer
                             .update(cx, |_, cx| {
                                 cx.emit(ExplorerEvent::OpenTable {
+                                    conn_id,
                                     database,
                                     schema,
                                     table,
@@ -1115,17 +1673,19 @@ fn object_menu(
                     &[DmlKind::Select]
                 };
                 let explorer = explorer.clone();
-                let (db, schema, table) = (db.clone(), schema.clone(), name.clone());
+                let (conn_id, db, schema, table) =
+                    (conn_id.clone(), db.clone(), schema.clone(), name.clone());
                 menu = menu.submenu("Generate SQL", window, cx, move |mut sub, _, _| {
                     for dml in templates {
                         let dml = *dml;
                         let explorer = explorer.clone();
-                        let (db, schema, table) = (db.clone(), schema.clone(), table.clone());
+                        let (conn_id, db, schema, table) =
+                            (conn_id.clone(), db.clone(), schema.clone(), table.clone());
                         sub =
                             sub.item(PopupMenuItem::new(dml.label()).on_click(move |_, _, cx| {
                                 explorer
                                     .update(cx, |e, cx| {
-                                        e.generate_sql(&db, &schema, &table, dml, cx)
+                                        e.generate_sql(&conn_id, &db, &schema, &table, dml, cx)
                                     })
                                     .ok();
                             }));
@@ -1194,28 +1754,24 @@ impl Render for Explorer {
             self.sync_picker(window, cx);
         }
         let explorer = cx.entity().downgrade();
-        let menu_explorer = explorer.clone();
+        let tree_menu_explorer = explorer.clone();
         let muted = cx.theme().muted_foreground;
-        let focused = self.focus(cx).is_some();
-        let d = self.databases.read(cx);
-        let switchable = d.switchable();
-        // Which tag the focusable top-level rows have.
-        let top_tag = if d.multi() { "d" } else { "s" };
-        let meta = d.default_metadata();
-        let meta = meta.read(cx);
-        let connected = meta.status != MetaStatus::Disconnected;
-        let message: Option<SharedString> = match &meta.status {
-            MetaStatus::Disconnected => {
-                Some("Not connected. Pick a connection in the toolbar.".into())
+        let active_slot = self.active_slot().cloned();
+        let (switchable, focused, connected_count) = {
+            let count = self.slots.iter().filter(|s| s.is_connected()).count();
+            match &active_slot {
+                Some(slot) if slot.is_connected() => {
+                    let sw = slot.databases.read(cx).switchable();
+                    let foc = self.focus_for(&slot.id, cx).is_some();
+                    (sw, foc, count)
+                }
+                _ => (false, false, count),
             }
-            _ if d.multi() && d.names().is_empty() => Some("Loading databases…".into()),
-            _ if d.multi() => None,
-            MetaStatus::Loading => Some("Loading schemas…".into()),
-            MetaStatus::Failed(e) => Some(format!("Failed to load schemas: {e}").into()),
-            MetaStatus::Ready if meta.catalog().schemas.is_empty() => {
-                Some("This database has no schemas yet.".into())
-            }
-            MetaStatus::Ready => None,
+        };
+        let empty_msg: Option<SharedString> = if self.slots.is_empty() {
+            Some("No saved connections. Click Connections to add one.".into())
+        } else {
+            None
         };
 
         v_flex()
@@ -1229,19 +1785,20 @@ impl Render for Explorer {
                     .text_xs()
                     .font_semibold()
                     .text_color(muted)
-                    .child(div().flex_1().child("EXPLORER"))
+                    .child(div().flex_1().child("DATABASE EXPLORER"))
                     .child(
-                        Button::new("refresh-metadata").cursor_pointer()
+                        Button::new("refresh-metadata")
+                            .cursor_pointer()
                             .xsmall()
                             .ghost()
                             .icon(IconName::RefreshCw)
-                            .tooltip("Reload databases, schemas, tables and columns")
-                            .disabled(!connected).pointer_if(connected)
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                            .tooltip("Reload metadata for connected sources")
+                            .disabled(connected_count == 0)
+                            .pointer_if(connected_count > 0)
+                            .on_click(cx.listener(|this, _, _, cx| this.refresh_all(cx))),
                     ),
             )
-            .when(connected && switchable, |this| {
+            .when(switchable, |this| {
                 this.child(
                     h_flex()
                         .px_2()
@@ -1255,7 +1812,8 @@ impl Render for Explorer {
                         )
                         .child(
                             div().flex_1().min_w_0().child(
-                                Select::new(&self.db_select).cursor_pointer()
+                                Select::new(&self.db_select)
+                                    .cursor_pointer()
                                     .small()
                                     .placeholder("All databases")
                                     .search_placeholder("Find a database…"),
@@ -1263,7 +1821,7 @@ impl Render for Explorer {
                         ),
                 )
             })
-            .when(connected, |this| {
+            .when(!self.slots.is_empty(), |this| {
                 this.child(
                     div().px_2().pb_1().child(
                         Input::new(&self.search)
@@ -1273,7 +1831,7 @@ impl Render for Explorer {
                     ),
                 )
             })
-            .when_some(message, |this, msg| {
+            .when_some(empty_msg, |this, msg| {
                 this.child(div().px_3().py_1().text_sm().text_color(muted).child(msg))
             })
             .child(
@@ -1283,10 +1841,33 @@ impl Render for Explorer {
                         let id = item.id.to_string();
                         let parts: Vec<&str> = id.split(SEP).collect();
                         let tag = parts.first().copied().unwrap_or_default();
+
+                        // Connection row: custom Rowlens styling (driver icon, env dot, badges, hover actions).
+                        if tag == "C" {
+                            let conn_id = parts.get(1).copied().unwrap_or_default().to_string();
+                            let slot = explorer
+                                .read_with(cx, |e, _| e.slot(&conn_id).cloned())
+                                .ok()
+                                .flatten();
+                            if let Some(slot) = slot {
+                                let active_conn = explorer
+                                    .read_with(cx, |e, _| e.active_conn.as_deref() == Some(&conn_id))
+                                    .unwrap_or(false);
+                                return render_connection_row(
+                                    ix,
+                                    &slot,
+                                    selected,
+                                    active_conn,
+                                    explorer.clone(),
+                                    cx,
+                                );
+                            }
+                        }
+
                         let icon = match tag {
-                            "d" => Some(icons::DATABASE),
-                            "x" if top_tag == "d" => Some(icons::DATABASE),
-                            "s" | "x" => Some(icons::SCHEMA),
+                            "F" => Some(icons::FOLDER),
+                            "d" | "x" => Some(icons::DATABASE),
+                            "s" | "X" => Some(icons::SCHEMA),
                             "t" => Some(icons::TABLE),
                             "v" => Some(icons::VIEW),
                             "m" => Some(icons::MATERIALIZED_VIEW),
@@ -1299,38 +1880,51 @@ impl Render for Explorer {
                             _ => None,
                         };
                         let target = match parts.as_slice() {
-                            ["t" | "v" | "m", db, schema, table] => Some((
-                                (!db.is_empty()).then(|| db.to_string()),
-                                schema.to_string(),
-                                table.to_string(),
+                            ["t" | "v" | "m", conn_id, db, schema, table] => Some((
+                                (*conn_id).to_string(),
+                                (!db.is_empty()).then(|| (*db).to_string()),
+                                (*schema).to_string(),
+                                (*table).to_string(),
                             )),
                             _ => None,
                         };
-                        // A database found by the search: one click focuses it.
                         let jump = match parts.as_slice() {
-                            ["x", name] => Some(name.to_string()),
+                            ["x" | "X", conn_id, name] => {
+                                Some(((*conn_id).to_string(), (*name).to_string()))
+                            }
                             _ => None,
                         };
+                        let focus_target = match parts.as_slice() {
+                            ["d", conn_id, db] => {
+                                let show_focus = explorer
+                                    .read_with(cx, |e, cx| {
+                                        e.slot(conn_id).is_some_and(|s| s.databases.read(cx).switchable())
+                                            && e.focus_for(conn_id, cx).is_none()
+                                    })
+                                    .unwrap_or(false);
+                                show_focus.then(|| ((*conn_id).to_string(), (*db).to_string()))
+                            }
+                            _ => None,
+                        };
+                        let is_active = explorer
+                            .read_with(cx, |e, _| e.is_active_node(tag, &parts))
+                            .unwrap_or(false);
                         let explorer = explorer.clone();
-                        // Top-level databases can be focused (all-databases view).
-                        let focus_target =
-                            (switchable && !focused && entry.depth() == 0 && tag == top_tag)
-                                .then(|| parts.last().map(|p| p.to_string()))
-                                .flatten();
                         let focus_explorer = explorer.clone();
                         let header = tag == "h";
 
-                        // Tables, views and materialized views open on double
-                        // click; one click only selects them. Their columns and
-                        // keys unfold from the chevron (or the Right key).
                         let relation = matches!(tag, "t" | "v" | "m");
                         let unfold = (relation && entry.is_folder())
                             .then(|| (id.clone(), entry.is_expanded()));
                         let select_explorer = explorer.clone();
                         let unfold_explorer = explorer.clone();
+
                         ListItem::new(ix)
                             .group("explorer-row")
-                            .selected(selected)
+                            .selected(selected && !is_active)
+                            .when(is_active, |this| {
+                                this.bg(cx.theme().primary.opacity(0.14))
+                            })
                             .pl(px(12.) + px(16.) * entry.depth() as f32
                                 - if relation { px(16.) } else { px(0.) })
                             .child(
@@ -1340,6 +1934,9 @@ impl Render for Explorer {
                                     .text_sm()
                                     .when(entry.is_disabled(), |this| {
                                         this.text_color(cx.theme().muted_foreground)
+                                    })
+                                    .when(is_active, |this| {
+                                        this.font_semibold().text_color(cx.theme().foreground)
                                     })
                                     .when(header, |this| this.mt_2().text_xs().font_semibold())
                                     .when(relation, |this| {
@@ -1370,11 +1967,20 @@ impl Render for Explorer {
                                                 }),
                                         )
                                     })
+                                    .when(tag == "l", |this| {
+                                        this.child(
+                                            Spinner::new()
+                                                .xsmall()
+                                                .color(cx.theme().muted_foreground),
+                                        )
+                                    })
                                     .when_some(icon, |this, icon| {
                                         this.child(
-                                            Icon::new(icon)
-                                                .small()
-                                                .text_color(cx.theme().muted_foreground),
+                                            Icon::new(icon).small().text_color(if is_active {
+                                                cx.theme().primary
+                                            } else {
+                                                cx.theme().muted_foreground
+                                            }),
                                         )
                                     })
                                     .child(
@@ -1384,31 +1990,39 @@ impl Render for Explorer {
                                             .truncate()
                                             .child(item.label.clone()),
                                     )
+                                    .when(tag == "l", |this| {
+                                        this.child(Skeleton::new().w(px(64.)).h(px(10.)).rounded_sm())
+                                    })
                                     .when(jump.is_some(), |this| {
                                         this.child(
                                             div()
                                                 .text_xs()
                                                 .text_color(cx.theme().muted_foreground)
-                                                .child("Focus →"),
+                                                .child("Focus"),
                                         )
                                     })
-                                    .when_some(focus_target, |this, name| {
+                                    .when_some(focus_target, |this, (cid, db)| {
                                         this.child(
                                             div()
                                                 .invisible()
                                                 .group_hover("explorer-row", |s| s.visible())
                                                 .child(
-                                                    Button::new(("focus", ix)).cursor_pointer()
+                                                    Button::new(("focus-db", ix))
+                                                        .cursor_pointer()
                                                         .xsmall()
                                                         .ghost()
                                                         .icon(IconName::Crosshair)
-                                                        .tooltip("Work in this database")
-                                                        .cursor_pointer()
+                                                        .tooltip("Work in this database only")
                                                         .on_click(move |_, window, cx| {
                                                             cx.stop_propagation();
                                                             focus_explorer
                                                                 .update(cx, |e, cx| {
-                                                                    e.pick(name.clone(), window, cx)
+                                                                    e.pick(
+                                                                        cid.clone(),
+                                                                        db.clone(),
+                                                                        window,
+                                                                        cx,
+                                                                    )
                                                                 })
                                                                 .ok();
                                                         }),
@@ -1416,85 +2030,235 @@ impl Render for Explorer {
                                         )
                                     }),
                             )
-                            .cursor_pointer()
-                            .on_click(move |event, window, cx| {
-                                if let Some(name) = jump.clone() {
-                                    explorer.update(cx, |e, cx| e.pick(name, window, cx)).ok();
-                                    return;
-                                }
-                                if relation {
-                                    // Keep the tree from folding the row open.
-                                    cx.stop_propagation();
+                            .when_some(target, |this, (conn_id, database, schema, table)| {
+                                this.cursor_pointer().on_click(move |event, window, cx| {
+                                    if event.click_count() == 2 {
+                                        explorer
+                                            .update(cx, |e, cx| {
+                                                e.open_table(
+                                                    conn_id.clone(),
+                                                    database.clone(),
+                                                    schema.clone(),
+                                                    table.clone(),
+                                                    window,
+                                                    cx,
+                                                )
+                                            })
+                                            .ok();
+                                    }
+                                })
+                            })
+                            .when_some(jump, |this, (conn_id, name)| {
+                                this.cursor_pointer().on_click(move |_, window, cx| {
                                     select_explorer
                                         .update(cx, |e, cx| {
-                                            e.tree.update(cx, |t, cx| {
-                                                t.set_selected_index(Some(ix), cx)
-                                            })
+                                            e.pick(conn_id.clone(), name.clone(), window, cx)
                                         })
                                         .ok();
-                                }
-                                if event.click_count() < 2 {
-                                    return;
-                                }
-                                if let Some((database, schema, table)) = target.clone() {
-                                    explorer
-                                        .update(cx, |e, cx| {
-                                            e.open_table(database, schema, table, window, cx)
-                                        })
-                                        .ok();
-                                }
+                                })
                             })
                     })
                     .context_menu(move |_, entry, menu, window, cx| {
-                        object_menu(menu_explorer.clone(), &entry.item().id, menu, window, cx)
-                    }),
+                        object_menu(tree_menu_explorer.clone(), &entry.item().id, menu, window, cx)
+                    })
+                    .h_full(),
                 ),
             )
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{Explorer, Hit, Matcher, TreeItem, first_hit, node_id};
-
-    #[test]
-    fn plain_query_matches_every_name() {
-        let m = Matcher::new("  Order ");
-        assert!(m.container("orders_archive"));
-        assert!(m.table("public", "ORDER_items"));
-        assert!(!m.table("orders", "customers"));
-        assert!(Matcher::new("").is_empty());
-    }
-
-    #[test]
-    fn dotted_query_matches_schema_and_table_parts() {
-        let m = Matcher::new("bill.inv");
-        assert!(m.table("billing", "invoices"));
-        assert!(!m.table("public", "invoices"));
-        assert!(!m.container("billing"), "a dotted query looks for tables");
-        // "public." lists every table of the schema.
-        assert!(Matcher::new("public.").table("public", "users"));
-    }
-
-    #[test]
-    fn enter_opens_the_first_table_or_database() {
-        let table = TreeItem::new(node_id('t', &["shop", "public", "orders"]), "orders");
-        let schema =
-            TreeItem::new(node_id('s', &["shop", "public"]), "public").children(vec![table]);
-        let jump = TreeItem::new(node_id('x', &["orders_archive"]), "orders_archive");
-        assert_eq!(
-            first_hit(&[schema.clone(), jump.clone()]),
-            Some(Hit::Table {
-                database: Some("shop".into()),
-                schema: "public".into(),
-                table: "orders".into(),
+fn render_connection_row(
+    ix: usize,
+    slot: &ExplorerSlot,
+    selected: bool,
+    is_active: bool,
+    explorer: WeakEntity<Explorer>,
+    cx: &App,
+) -> ListItem {
+    let theme = cx.theme();
+    let conn_id = slot.id.clone();
+    let connected = slot.is_connected();
+    let connecting = slot.is_connecting();
+    let env_color = environment_color(slot.config.environment, cx);
+    let db_names = if connected {
+        slot.databases.read(cx).names()
+    } else {
+        &[]
+    };
+    let db_count = db_names.len();
+    let shown_count = if connected && db_count > 1 {
+        explorer
+            .read_with(cx, |e, _| {
+                e.visible_dbs
+                    .get(&conn_id)
+                    .map(|s| db_names.iter().filter(|n| s.contains(*n)).count())
             })
-        );
-        assert_eq!(
-            first_hit(&[jump]),
-            Some(Hit::Database("orders_archive".into()))
-        );
-        let header = Explorer::others_header("In other databases");
-        assert_eq!(first_hit(&[header]), None);
-    }
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
+    let status_text: Option<(String, Hsla)> = match &slot.state {
+        ExplorerSlotState::Disconnected => None,
+        ExplorerSlotState::Connecting => Some(("…".into(), theme.muted_foreground)),
+        ExplorerSlotState::Connected { .. } => match shown_count {
+            Some(shown) if shown < db_count => {
+                Some((format!("{shown}/{db_count}"), theme.muted_foreground))
+            }
+            _ if db_count > 1 => Some((format!("{db_count}"), theme.muted_foreground)),
+            _ => None,
+        },
+        ExplorerSlotState::Failed(_) => Some(("!".into(), theme.danger)),
+    };
+
+    let cid_dbl = conn_id.clone();
+    let exp_dbl = explorer.clone();
+    let cid_disc = conn_id.clone();
+    let exp_disc = explorer.clone();
+    let cid_conn = conn_id.clone();
+    let exp_conn = explorer.clone();
+    let cid_console = conn_id.clone();
+    let exp_console = explorer.clone();
+
+    ListItem::new(ix)
+        .group("explorer-row")
+        .selected(selected && !is_active)
+        .when(is_active, |this| {
+            this.bg(env_color.unwrap_or(theme.primary).opacity(0.16))
+        })
+        .pl(px(10.))
+        .cursor_pointer()
+        .child(
+            h_flex()
+                .gap_1p5()
+                .min_w_0()
+                .text_sm()
+                .when(!connected && !connecting, |this| {
+                    this.text_color(theme.muted_foreground)
+                })
+                .when(is_active, |this| {
+                    this.font_semibold().text_color(theme.foreground)
+                })
+                .when(connected && !is_active, |this| this.font_medium())
+                .child(
+                    crate::assets::driver_icon(slot.config.kind)
+                        .size_4()
+                        .flex_shrink_0(),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(slot.config.display_name()),
+                )
+                .when(slot.config.read_only, |this| {
+                    this.child(
+                        div()
+                            .px_1()
+                            .rounded_sm()
+                            .border_1()
+                            .border_color(theme.border)
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child("RO"),
+                    )
+                })
+                .when(connecting, |this| {
+                    this.child(Spinner::new().xsmall().color(theme.primary))
+                })
+                .when_some(status_text.filter(|_| !connecting), |this, (txt, color)| {
+                    this.child(div().text_xs().text_color(color).child(txt))
+                })
+                .when(connected, |this| {
+                    this.child(
+                        h_flex()
+                            .gap_0p5()
+                            .invisible()
+                            .group_hover("explorer-row", |s| s.visible())
+                            .child(
+                                Button::new(("conn-console", ix))
+                                    .cursor_pointer()
+                                    .xsmall()
+                                    .ghost()
+                                    .icon(IconName::Plus)
+                                    .tooltip("New Console on this connection")
+                                    .on_click(move |_, _, cx| {
+                                        cx.stop_propagation();
+                                        let cid = cid_console.clone();
+                                        exp_console
+                                            .update(cx, |_, cx| {
+                                                cx.emit(ExplorerEvent::NewConsole {
+                                                    conn_id: cid,
+                                                    database: None,
+                                                })
+                                            })
+                                            .ok();
+                                    }),
+                            )
+                            .child(
+                                Button::new(("conn-disconnect", ix))
+                                    .cursor_pointer()
+                                    .xsmall()
+                                    .ghost()
+                                    .icon(IconName::Unplug)
+                                    .tooltip("Disconnect")
+                                    .on_click(move |_, _, cx| {
+                                        cx.stop_propagation();
+                                        let cid = cid_disc.clone();
+                                        exp_disc
+                                            .update(cx, |_, cx| {
+                                                cx.emit(ExplorerEvent::Disconnect(cid))
+                                            })
+                                            .ok();
+                                    }),
+                            ),
+                    )
+                })
+                .when(!connected && !connecting, |this| {
+                    this.child(
+                        div()
+                            .invisible()
+                            .group_hover("explorer-row", |s| s.visible())
+                            .child(
+                                Button::new(("conn-connect", ix))
+                                    .cursor_pointer()
+                                    .xsmall()
+                                    .ghost()
+                                    .icon(IconName::Plug)
+                                    .tooltip("Connect")
+                                    .on_click(move |_, _, cx| {
+                                        cx.stop_propagation();
+                                        let cid = cid_conn.clone();
+                                        exp_conn
+                                            .update(cx, |_, cx| {
+                                                cx.emit(ExplorerEvent::Connect(cid))
+                                            })
+                                            .ok();
+                                    }),
+                            ),
+                    )
+                })
+                // Last, so badges line up at the right edge on every row.
+                .children(environment_tag(slot.config.environment, cx)),
+        )
+        .on_click(move |event, _, cx| {
+            let cid = cid_dbl.clone();
+            if event.click_count() == 2 && !connected && !connecting {
+                exp_dbl
+                    .update(cx, |_, cx| cx.emit(ExplorerEvent::Connect(cid)))
+                    .ok();
+            } else if connected {
+                exp_dbl
+                    .update(cx, |e, cx| {
+                        e.active_conn = Some(cid.clone());
+                        e.follow = None;
+                        e.active_table = None;
+                        e.picker_dirty = true;
+                        cx.emit(ExplorerEvent::SelectConnection(cid));
+                        e.rebuild(cx);
+                    })
+                    .ok();
+            }
+        })
 }

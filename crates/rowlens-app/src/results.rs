@@ -15,6 +15,8 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
+use gpui_kit::component::skeleton::Skeleton;
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::table::{
     Column as TableColumn, ColumnSort, DataTable, TableDelegate, TableEvent, TableSelection,
     TableState,
@@ -3371,6 +3373,11 @@ impl ResultsPanel {
                             .h_full()
                             .map(|this| match (&set.plan, set.show_plan) {
                                 (Some(plan), true) => this.child(render_plan(plan, cx)),
+                                _ if set.summary.is_none()
+                                    && set.table.read(cx).delegate().data.columns.is_empty() =>
+                                {
+                                    this.child(render_grid_skeleton(cx))
+                                }
                                 _ => this.child(
                                     DataTable::new(&set.table)
                                         .stripe(true)
@@ -3420,6 +3427,7 @@ impl ResultsPanel {
                     LogStatus::Info => (String::new(), theme.muted_foreground),
                 };
                 let is_info = matches!(entry.status, LogStatus::Info);
+                let is_running = matches!(entry.status, LogStatus::Running);
                 v_flex()
                     .child(
                         div()
@@ -3427,7 +3435,16 @@ impl ResultsPanel {
                             .child(entry.text.clone()),
                     )
                     .when(!status.is_empty(), |this| {
-                        this.child(div().pl_4().text_color(color).child(status))
+                        this.child(
+                            h_flex()
+                                .pl_4()
+                                .gap_1p5()
+                                .items_center()
+                                .when(is_running, |row| {
+                                    row.child(Spinner::new().xsmall().color(theme.primary))
+                                })
+                                .child(div().text_color(color).child(status)),
+                        )
                     })
             }))
     }
@@ -3708,6 +3725,7 @@ fn preview(sql: &str) -> String {
 
 impl Render for ResultsPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let running = self.active > 0 && self.sets[self.active - 1].summary.is_none();
         let summary: SharedString = match self.active {
             0 => {
                 let failed = self
@@ -3737,16 +3755,54 @@ impl Render for ResultsPanel {
                 n => this.child(self.render_grid(n - 1, cx)).into_any_element(),
             }))
             .child(
-                div()
+                h_flex()
+                    .gap_1p5()
+                    .items_center()
                     .px_3()
                     .py_1()
                     .border_t_1()
                     .border_color(cx.theme().border)
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
+                    .when(running, |row| {
+                        row.child(Spinner::new().xsmall().color(cx.theme().primary))
+                    })
                     .child(summary),
             )
     }
+}
+
+fn render_grid_skeleton(cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    let widths = [px(70.), px(160.), px(220.), px(140.), px(110.)];
+    v_flex()
+        .size_full()
+        .p_3()
+        .gap_2p5()
+        .child(
+            h_flex()
+                .gap_3()
+                .pb_2()
+                .border_b_1()
+                .border_color(theme.border)
+                .children(
+                    widths
+                        .iter()
+                        .map(|w| Skeleton::new().w(*w).h(px(14.)).rounded_sm()),
+                ),
+        )
+        .children((0..8).map(|row| {
+            h_flex()
+                .gap_3()
+                .children(widths.iter().enumerate().map(|(col, w)| {
+                    let factor = if (row + col) % 3 == 0 { 0.7 } else { 0.9 };
+                    Skeleton::new()
+                        .secondary()
+                        .w(px(f32::from(*w) * factor))
+                        .h(px(12.))
+                        .rounded_sm()
+                }))
+        }))
 }
 
 /// Unwrap trivial `SELECT * FROM (SELECT * FROM t) _rowlens_q ...` wrappers

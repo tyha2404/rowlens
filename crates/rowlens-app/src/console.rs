@@ -110,6 +110,8 @@ pub struct ConsoleTab {
     /// `ConnectionConfig::identity` of the connection the data view was
     /// loaded from; a restored data view reloads by itself only there.
     pub connection: Option<String>,
+    /// Workspace slot ID this console is bound to.
+    pub slot_id: Option<String>,
     /// A restored data view not loaded yet (it waits for its connection).
     awaiting_reload: bool,
     editor: Entity<EditorState>,
@@ -150,6 +152,8 @@ pub struct ConsoleTab {
     param_values: HashMap<String, String>,
     /// Set when the tab shows a table's data instead of an SQL editor.
     table_view: Option<TableView>,
+    db_picker_dirty: bool,
+    db_sub: Subscription,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -214,9 +218,6 @@ impl ConsoleTab {
                     }
                 },
             ),
-            cx.observe_in(&databases, window, |this, _, window, cx| {
-                this.sync_database_picker(window, cx);
-            }),
             cx.subscribe_in(
                 &results,
                 window,
@@ -286,10 +287,15 @@ impl ConsoleTab {
                 },
             ),
         ];
+        let db_sub = cx.observe(&databases, |this, _, cx| {
+            this.db_picker_dirty = true;
+            cx.notify();
+        });
         let mut this = Self {
             title: title.into(),
             table: None,
             connection: None,
+            slot_id: None,
             awaiting_reload: false,
             editor,
             results,
@@ -318,6 +324,8 @@ impl ConsoleTab {
             inspect_task: None,
             param_values: HashMap::new(),
             table_view: None,
+            db_picker_dirty: true,
+            db_sub,
             _subscriptions: subscriptions,
         };
         this.schedule_inspect(cx);
@@ -557,6 +565,24 @@ impl ConsoleTab {
             e.focus(window, cx);
         });
         cx.emit(ConsoleEvent::TextChanged);
+    }
+
+    pub fn source(&self) -> Option<&Arc<Source>> {
+        self.source.as_ref()
+    }
+
+    pub fn set_databases(&mut self, databases: Entity<Databases>, cx: &mut Context<Self>) {
+        if self.databases == databases {
+            return;
+        }
+        self.databases = databases.clone();
+        self.db_sub = cx.observe(&databases, |this, _, cx| {
+            this.db_picker_dirty = true;
+            cx.notify();
+        });
+        self.db_picker_dirty = true;
+        self.bind_database(cx);
+        cx.notify();
     }
 
     /// Point the console at a data source (or none). Any open session is
@@ -1686,54 +1712,6 @@ impl ConsoleTab {
         self.results.update(cx, |r, cx| r.fail(error, location, cx));
     }
 
-    /// A colored strip naming the environment, on every console of a
-    /// Staging or Production connection, so it is right where Run is.
-    fn render_environment(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let source = self.source.as_ref()?;
-        if !matches!(
-            source.environment,
-            Environment::Production | Environment::Staging
-        ) {
-            return None;
-        }
-        let color = crate::connections::environment_color(source.environment, cx)?;
-        let database = self
-            .database
-            .clone()
-            .or_else(|| self.databases.read(cx).default_name().map(str::to_owned));
-        let mut text = format!(
-            "{} · {}",
-            source.environment.to_string().to_uppercase(),
-            source.display_name()
-        );
-        if let Some(db) = database {
-            text.push_str(&format!(" / {db}"));
-        }
-        if source.read_only {
-            text.push_str(" · read-only");
-        } else {
-            text.push_str(match self.tx_mode {
-                TxMode::Manual => " · writes wait for Commit",
-                TxMode::Auto => " · auto-commit: writes are final at once",
-            });
-        }
-        Some(
-            div()
-                .w_full()
-                .px_2()
-                .py_0p5()
-                .bg(color)
-                .text_color(cx.theme().background)
-                .text_xs()
-                .font_semibold()
-                .overflow_hidden()
-                .text_ellipsis()
-                .whitespace_nowrap()
-                .child(text)
-                .into_any_element(),
-        )
-    }
-
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let connected = self.source.is_some();
         let running = self.running.is_some();
@@ -2027,13 +2005,16 @@ impl ConsoleTab {
 
 impl Render for ConsoleTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.db_picker_dirty {
+            self.db_picker_dirty = false;
+            self.sync_database_picker(window, cx);
+        }
         self.track_transaction(window, cx);
         if let Some(view) = &self.table_view {
             // Data view: the grid takes the whole tab; the SQL is optional.
             let show_sql = view.show_sql;
             return v_flex()
                 .size_full()
-                .children(self.render_environment(cx))
                 .child(self.render_header(cx))
                 .when(show_sql, |this| {
                     this.child(
@@ -2050,7 +2031,6 @@ impl Render for ConsoleTab {
         }
         v_flex()
             .size_full()
-            .children(self.render_environment(cx))
             .child(self.render_header(cx))
             .child(
                 div().flex_1().min_h_0().child(

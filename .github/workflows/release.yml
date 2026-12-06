@@ -13,6 +13,9 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # minisign public key for the in-app updater (repository variable; empty
+  # means unsigned releases). See the "Sign SHA256SUMS" step below.
+  ROWLENS_UPDATE_PUBKEY: ${{ vars.ROWLENS_UPDATE_PUBKEY }}
 
 permissions:
   contents: write
@@ -164,6 +167,29 @@ jobs:
           (cd dist && sha256sum *.tar.gz *.deb *.zip *.dmg *.exe 2>/dev/null > SHA256SUMS)
           chmod +x scripts/generate-manifests.sh
           scripts/generate-manifests.sh "${GITHUB_REF_NAME#v}"
+      - name: Sign SHA256SUMS for the in-app updater (minisign)
+        # The public key is the repository variable ROWLENS_UPDATE_PUBKEY,
+        # embedded into the builds above; the secret key signs here. Builds
+        # with a key refuse unsigned releases, so both must be set together.
+        env:
+          PUBKEY: ${{ vars.ROWLENS_UPDATE_PUBKEY }}
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
+        run: |
+          if [ -z "$PUBKEY" ]; then
+            echo "ROWLENS_UPDATE_PUBKEY not set: SHA256SUMS is not signed."
+            exit 0
+          fi
+          if [ -z "$MINISIGN_SECRET_KEY" ]; then
+            echo "::error::ROWLENS_UPDATE_PUBKEY is set but MINISIGN_SECRET_KEY is missing; the in-app updater would reject this release."
+            exit 1
+          fi
+          sudo apt-get update
+          sudo apt-get install -y minisign
+          printf '%s\n' "$MINISIGN_SECRET_KEY" > "$RUNNER_TEMP/minisign.key"
+          printf '%s\n' "$MINISIGN_PASSWORD" | minisign -S -s "$RUNNER_TEMP/minisign.key" -m dist/SHA256SUMS
+          rm -f "$RUNNER_TEMP/minisign.key"
+          minisign -V -P "$PUBKEY" -m dist/SHA256SUMS
       - uses: softprops/action-gh-release@v2
         with:
           draft: false
@@ -175,6 +201,7 @@ jobs:
             dist/*.dmg
             dist/*-setup.exe
             dist/SHA256SUMS
+            dist/SHA256SUMS.minisig
             dist/manifests/homebrew/Casks/rowlens.rb
             dist/manifests/scoop/rowlens.json
             dist/manifests/winget/Rowlens.Rowlens.yaml

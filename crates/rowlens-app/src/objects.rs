@@ -560,15 +560,16 @@ pub fn handle(
         } => {
             let has_db = database.is_some();
             ws.add_console(Some(title), "", database, window, cx);
-            let console = ws.active_console().clone();
-            console.update(cx, |c, cx| {
-                if !sql.is_empty() {
-                    c.insert_statement(&sql, window, cx);
-                } else if has_db {
-                    c.pin_database(cx);
-                }
-                c.focus_editor(window, cx);
-            });
+            if let Some(console) = ws.active_console().cloned() {
+                console.update(cx, |c, cx| {
+                    if !sql.is_empty() {
+                        c.insert_statement(&sql, window, cx);
+                    } else if has_db {
+                        c.pin_database(cx);
+                    }
+                    c.focus_editor(window, cx);
+                });
+            }
         }
         ObjectAction::EditTable {
             database,

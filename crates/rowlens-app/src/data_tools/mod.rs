@@ -142,7 +142,7 @@ impl Workspace {
     pub fn open_sql_diff(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let workspace = cx.entity().downgrade();
         let consoles = self.console_sources(cx);
-        self.open_tool("sql-diff", "SQL Diff", window, cx, move |window, cx| {
+        self.open_global_tool("sql-diff", "SQL Diff", window, cx, move |window, cx| {
             cx.new(|cx| sql_diff::SqlDiffPanel::new(workspace, consoles, window, cx))
         });
     }

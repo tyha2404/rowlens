@@ -6,8 +6,10 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::{
-    ActiveTheme as _, IndexPath, Sizable as _, StyledExt as _, Theme, ThemeMode, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, StyledExt as _, Theme, ThemeMode,
+    h_flex, v_flex,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rowlens_ai::AiProvider;
 use rowlens_config::{AiProviderChoice, Settings, ThemeChoice};
@@ -188,6 +190,12 @@ impl SettingsPanel {
             },
         )
         .detach();
+        if let Some(updater) = cx
+            .try_global::<crate::updater::AppUpdater>()
+            .map(|g| g.0.clone())
+        {
+            cx.observe(&updater, |_, _, cx| cx.notify()).detach();
+        }
         this.load(settings(cx).clone(), window, cx);
         this.check_ai_key(cx);
         this
@@ -417,6 +425,103 @@ impl SettingsPanel {
                 update(&mut this.draft, *checked);
                 cx.notify();
             }))
+    }
+
+    fn render_update_controls(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let current = rowlens_updater::current_version();
+        let Some(updater) = cx
+            .try_global::<crate::updater::AppUpdater>()
+            .map(|g| g.0.clone())
+        else {
+            return div()
+                .text_sm()
+                .child(format!("v{current}"))
+                .into_any_element();
+        };
+
+        let state = updater.read(cx).state().clone();
+        let checking = matches!(state, crate::updater::UpdateState::Checking);
+        let downloading = matches!(state, crate::updater::UpdateState::Downloading { .. });
+
+        let u_check = updater.clone();
+        let u_install = updater.clone();
+
+        let (status_text, status_color) = match &state {
+            crate::updater::UpdateState::Idle => (String::new(), theme.muted_foreground),
+            crate::updater::UpdateState::Checking => ("Checking…".into(), theme.muted_foreground),
+            crate::updater::UpdateState::UpToDate => {
+                ("You are on the latest version.".into(), theme.success)
+            }
+            crate::updater::UpdateState::NoReleases => (
+                "No published releases found yet.".into(),
+                theme.muted_foreground,
+            ),
+            crate::updater::UpdateState::Available(rel) => {
+                (format!("v{} is available!", rel.version), theme.info)
+            }
+            crate::updater::UpdateState::Downloading {
+                release,
+                downloaded,
+                total,
+            } => {
+                let text = match total {
+                    Some(t) if *t > 0 => {
+                        let pct = (downloaded.saturating_mul(100) / *t).min(100);
+                        format!("Downloading v{}… {pct}%", release.version)
+                    }
+                    _ => format!(
+                        "Downloading v{}… {}",
+                        release.version,
+                        crate::updater::format_bytes(*downloaded)
+                    ),
+                };
+                (text, theme.primary)
+            }
+            crate::updater::UpdateState::Error(e) => (e.clone(), theme.danger),
+        };
+
+        h_flex()
+            .gap_2()
+            .items_center()
+            .flex_wrap()
+            .child(div().text_sm().child(format!("v{current}")))
+            .child(
+                Button::new("settings-check-updates")
+                    .cursor_pointer()
+                    .small()
+                    .outline()
+                    .disabled(checking || downloading)
+                    .icon(crate::icons::REFRESH)
+                    .label("Check for Updates")
+                    .on_click(move |_, _, cx| {
+                        u_check.update(cx, |u, cx| u.check(true, cx));
+                    }),
+            )
+            .when_some(
+                match &state {
+                    crate::updater::UpdateState::Available(rel) => Some(rel.version.clone()),
+                    _ => None,
+                },
+                |row, ver| {
+                    let u_install = u_install.clone();
+                    row.child(
+                        Button::new("settings-install-update")
+                            .cursor_pointer()
+                            .small()
+                            .primary()
+                            .icon(crate::icons::DUMP)
+                            .label(format!("Update & Restart (v{ver})"))
+                            .on_click(move |_, window, cx| {
+                                crate::updater::request_install(&u_install, window, cx);
+                            }),
+                    )
+                },
+            )
+            .when(!status_text.is_empty(), |row| {
+                row.child(div().text_xs().text_color(status_color).child(status_text))
+            })
+            .into_any_element()
     }
 }
 
@@ -707,6 +812,19 @@ impl Render for SettingsPanel {
                                     .into_any_element(),
                             )),
                     )
+                    .child(section("UPDATES"))
+                    .child(field(
+                        "",
+                        self.checkbox(
+                            "update-auto-check",
+                            "Automatically check for updates on startup",
+                            d.update.auto_check,
+                            |s, v| s.update.auto_check = v,
+                            cx,
+                        )
+                        .into_any_element(),
+                    ))
+                    .child(field("Version", self.render_update_controls(cx)))
                     .child(section("ABOUT"))
                     .child(div().text_xs().text_color(muted).child(format!(
                         "Rowlens {} · settings in {}",

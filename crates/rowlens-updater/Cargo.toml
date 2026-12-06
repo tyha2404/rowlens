@@ -1,0 +1,23 @@
+[package]
+name = "rowlens-updater"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Self-update and GitHub release checker for Rowlens"
+
+[dependencies]
+futures.workspace = true
+hex = "0.4"
+minisign-verify = "0.3"
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "stream", "json"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+semver = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+zip = { version = "7", default-features = false, features = ["deflate"] }
+
