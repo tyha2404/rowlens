@@ -34,7 +34,7 @@ impl Driver for PostgresDriver {
 
     async fn connect(&self, config: &ConnectionConfig) -> Result<Arc<dyn Connection>> {
         config.validate()?;
-        let pg_config = to_pg_config(config)?;
+        let pg_config = to_pg_config(config);
         let tls = match config.ssl_mode {
             SslMode::Disable => None,
             mode => Some(MakeRustlsConnect::new(crate::tls::client_config(
@@ -87,7 +87,7 @@ where
     }
 }
 
-fn to_pg_config(config: &ConnectionConfig) -> Result<tokio_postgres::Config> {
+fn to_pg_config(config: &ConnectionConfig) -> tokio_postgres::Config {
     let mut pg = tokio_postgres::Config::new();
     pg.host(if config.host.is_empty() {
         "localhost"
@@ -131,7 +131,7 @@ fn to_pg_config(config: &ConnectionConfig) -> Result<tokio_postgres::Config> {
     pg.keepalives_idle(Duration::from_secs(30));
     pg.keepalives_interval(Duration::from_secs(10));
     pg.keepalives_retries(3);
-    Ok(pg)
+    pg
 }
 
 /// Startup `options` (`-c name=value …`): read-only mode and the session

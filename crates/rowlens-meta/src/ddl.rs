@@ -4,16 +4,7 @@ use rowlens_sql::Dialect;
 
 use crate::{Column, Constraint, ConstraintKind, DmlTemplates, Index, Table, View};
 
-/// Quote an identifier for `dialect`, escaping embedded quote characters
-/// (MySQL backticks, double quotes everywhere else).
-pub fn quote_ident(dialect: Dialect, ident: &str) -> String {
-    match dialect {
-        Dialect::MySql => format!("`{}`", ident.replace('`', "``")),
-        Dialect::Generic | Dialect::Postgres | Dialect::Sqlite => {
-            format!("\"{}\"", ident.replace('"', "\"\""))
-        }
-    }
-}
+pub use rowlens_sql::quote_ident;
 
 /// Quote `name`, qualified by `schema` when one is given (and non-empty).
 pub fn qual_name(dialect: Dialect, schema: Option<&str>, name: &str) -> String {

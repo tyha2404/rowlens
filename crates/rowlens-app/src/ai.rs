@@ -32,7 +32,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rowlens_ai::{AiConfig, AiContext, AiError, AiProvider, Answer, Exchange, Task as AiTask};
-use rowlens_config::{AiProviderChoice, KeyringSecrets, SecretStore};
+use rowlens_config::{AiProviderChoice, shared_secret_store};
 use rowlens_core::{DriverKind, Environment, Error};
 use rowlens_sql::{AiSqlValidation, Catalog, Dialect, SchemaContext};
 
@@ -59,9 +59,9 @@ pub fn provider_from_choice(choice: AiProviderChoice) -> AiProvider {
     }
 }
 
-/// The API key for `provider`: keychain first, then provider env vars. Blocking.
+/// The API key for `provider`: the secret store first, then provider env vars. Blocking.
 pub fn stored_key(provider: AiProvider) -> Option<String> {
-    KeyringSecrets::new()
+    shared_secret_store()
         .get(provider.keychain_id())
         .ok()
         .flatten()
@@ -76,7 +76,7 @@ pub fn stored_key(provider: AiProvider) -> Option<String> {
 
 /// Save the key for `provider` (empty: delete it). Blocking.
 pub fn store_key(provider: AiProvider, key: &str) -> Result<(), String> {
-    let store = KeyringSecrets::new();
+    let store = shared_secret_store();
     let id = provider.keychain_id();
     if key.is_empty() {
         store.delete(id)

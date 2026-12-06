@@ -361,9 +361,19 @@ impl TableDelegate for ResultDelegate {
                             _ => None,
                         };
                         let shown = match v {
-                            // One line of JSON, whatever the stored layout.
-                            Value::Json(j) => rowlens_core::structured::compact_json(j)
-                                .unwrap_or_else(|| j.clone()),
+                            // One line of JSON, whatever the stored layout; avoid parsing huge blobs on every frame.
+                            Value::Json(j) if j.len() <= 512 => {
+                                rowlens_core::structured::compact_json(j)
+                                    .unwrap_or_else(|| crate::tools::one_line(j, 512))
+                            }
+                            Value::Json(j) => crate::tools::one_line(j, 512),
+                            Value::Text(s) => match s.find('\n') {
+                                Some(pos) => {
+                                    format!("{} …", crate::tools::truncate_chars(&s[..pos], 512))
+                                }
+                                None if s.len() > 512 => crate::tools::truncate_chars(s, 512),
+                                None => s.clone(),
+                            },
                             v => v.display().into_owned(),
                         };
                         (
@@ -3656,10 +3666,7 @@ fn raw_text(v: &Value) -> String {
     match v {
         Value::Null => String::new(),
         Value::Bytes(b) if b.is_empty() => String::new(),
-        Value::Bytes(b) => format!(
-            "0x{}",
-            b.iter().map(|x| format!("{x:02x}")).collect::<String>()
-        ),
+        Value::Bytes(b) => rowlens_core::format_hex(b),
         v => v.display().into_owned(),
     }
 }
@@ -3713,14 +3720,7 @@ fn with_location(message: &str, location: Option<&str>) -> String {
 
 /// First line of a statement, shortened for the log.
 fn preview(sql: &str) -> String {
-    const MAX: usize = 120;
-    let one_line = sql.split_whitespace().collect::<Vec<_>>().join(" ");
-    if one_line.chars().count() > MAX {
-        let cut: String = one_line.chars().take(MAX).collect();
-        format!("{cut}…")
-    } else {
-        one_line
-    }
+    crate::tools::one_line(sql, 120)
 }
 
 impl Render for ResultsPanel {

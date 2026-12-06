@@ -99,6 +99,23 @@ pub(crate) async fn run_script(
     Ok(statements.len())
 }
 
+/// Build select choices for saved presets of `kind`.
+pub(crate) fn preset_choices(kind: &str) -> Vec<crate::connection_manager::Choice<String>> {
+    presets::list(kind)
+        .into_iter()
+        .map(|n| crate::connection_manager::Choice::new(n.clone(), n))
+        .collect()
+}
+
+/// Read a non-empty trimmed path from a text input field.
+pub(crate) fn input_path(
+    input: &Entity<gpui_kit::component::input::InputState>,
+    cx: &App,
+) -> Option<std::path::PathBuf> {
+    let text = input.read(cx).value().trim().to_string();
+    (!text.is_empty()).then(|| std::path::PathBuf::from(text))
+}
+
 impl Workspace {
     fn data_tool_context(
         &self,

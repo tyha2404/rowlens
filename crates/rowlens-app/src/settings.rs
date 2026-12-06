@@ -104,7 +104,7 @@ pub struct SettingsPanel {
     ai_effort: Entity<SelectState<Vec<Choice<&'static str>>>>,
     ai_base_url: Entity<InputState>,
     ai_key: Entity<InputState>,
-    /// Whether an AI key is in the keychain (`None` while checking).
+    /// Whether an AI key is saved (`None` while checking).
     ai_key_saved: Option<bool>,
     draft: Settings,
     status: Status,
@@ -221,7 +221,7 @@ impl SettingsPanel {
         .detach();
     }
 
-    /// Store (or, with an empty field, delete) the AI key in the keychain.
+    /// Store (or, with an empty field, delete) the AI key.
     fn save_ai_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let provider = self.selected_ai_provider(cx);
         let key = self.ai_key.read(cx).value().trim().to_string();
@@ -237,7 +237,7 @@ impl SettingsPanel {
                         this.ai_key_saved = Some(saved);
                         this.status = Status::Ok(
                             if saved {
-                                "API key saved in the keychain"
+                                "API key saved"
                             } else {
                                 "API key removed"
                             }
@@ -440,7 +440,7 @@ impl SettingsPanel {
         let downloading = matches!(state, crate::updater::UpdateState::Downloading { .. });
 
         let u_check = updater.clone();
-        let u_install = updater.clone();
+        let u_install = updater;
 
         let (status_text, status_color) = match &state {
             crate::updater::UpdateState::Idle => (String::new(), theme.muted_foreground),

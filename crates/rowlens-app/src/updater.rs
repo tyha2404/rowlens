@@ -219,7 +219,7 @@ impl Updater {
         }
 
         let (tx, mut rx) = mpsc::unbounded::<Msg>();
-        let rel_clone = release.clone();
+        let rel_clone = release;
         let tx_done = tx.clone();
 
         // Spawn download + install on the Tokio runtime.

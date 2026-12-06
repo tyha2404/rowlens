@@ -63,13 +63,6 @@ pub struct TransferPanel {
 
 impl EventEmitter<ToolEvent> for TransferPanel {}
 
-fn preset_choices() -> Vec<Choice<String>> {
-    presets::list(presets::TRANSFER)
-        .into_iter()
-        .map(|n| Choice::new(n.clone(), n))
-        .collect()
-}
-
 /// A URL endpoint as stored in a preset (no password).
 fn url_key(url: &str) -> String {
     ConnectionConfig::from_url(url)
@@ -103,8 +96,14 @@ impl TransferPanel {
         let batch = field("batch size", "1000".into(), window, cx);
         let parallel = field("parallel", "1".into(), window, cx);
         let preset_name = field("preset name", String::new(), window, cx);
-        let preset =
-            cx.new(|cx| SelectState::new(preset_choices(), Some(IndexPath::new(0)), window, cx));
+        let preset = cx.new(|cx| {
+            SelectState::new(
+                super::preset_choices(presets::TRANSFER),
+                Some(IndexPath::new(0)),
+                window,
+                cx,
+            )
+        });
         let target = EndpointPicker::new("tr-tgt", ctx.clone(), false, false, window, cx);
         let ddl = cx.new(|cx| {
             EditorState::new(window, cx)
@@ -409,7 +408,7 @@ impl TransferPanel {
         let preset = self.current_preset(cx);
         match presets::save(presets::TRANSFER, &name, &preset) {
             Ok(path) => {
-                let items = preset_choices();
+                let items = super::preset_choices(presets::TRANSFER);
                 let ix = items.iter().position(|c| c.value == name);
                 self.preset.update(cx, |s, cx| {
                     s.set_items(items, window, cx);

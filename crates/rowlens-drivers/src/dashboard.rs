@@ -426,9 +426,9 @@ pub fn format_rate(v: f64) -> String {
     } else if v >= 1_000.0 {
         format!("{:.1}k", v / 1_000.0)
     } else if v >= 100.0 || (v - v.round()).abs() < 0.05 {
-        format!("{:.0}", v)
+        format!("{v:.0}")
     } else {
-        format!("{:.1}", v)
+        format!("{v:.1}")
     }
 }
 

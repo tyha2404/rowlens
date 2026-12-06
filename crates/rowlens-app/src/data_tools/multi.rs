@@ -16,6 +16,7 @@ use rowlens_transfer::{DriverSink, DriverSource, ImportMode, TransferOptions, ru
 
 use super::endpoint::{Progress, Tracked};
 use super::logic::{dependency_levels, foreign_key_statements, prepare_names, transfer_table};
+use super::query;
 use crate::tools::dialect_of;
 
 /// Opens a new session (and whatever must stay alive with it, e.g. an SSH
@@ -111,10 +112,6 @@ impl MultiRun {
             f(t);
         }
     }
-}
-
-async fn query(conn: &dyn Connection, sql: &str) -> rowlens_core::Result<Vec<rowlens_core::Row>> {
-    super::query(conn, sql).await
 }
 
 async fn count(conn: &dyn Connection, qualified: &str) -> rowlens_core::Result<u64> {

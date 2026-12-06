@@ -55,13 +55,32 @@ pub struct ColumnFilterSpec {
     pub value: String,
 }
 
-fn quote_ident(dialect: Dialect, ident: &str) -> String {
+/// Quote an identifier for `dialect`, escaping embedded quote characters
+/// (MySQL backticks, double quotes everywhere else).
+pub fn quote_ident(dialect: Dialect, ident: &str) -> String {
     match dialect {
         Dialect::MySql => format!("`{}`", ident.replace('`', "``")),
         Dialect::Generic | Dialect::Postgres | Dialect::Sqlite => {
             format!("\"{}\"", ident.replace('"', "\"\""))
         }
     }
+}
+
+/// Unquote `"x"`, `` `x` ``, `[x]` or `'x'`; bare words are returned as is.
+pub fn unquote_ident(raw: &str) -> String {
+    let b = raw.as_bytes();
+    if raw.len() >= 2 {
+        let (first, last) = (b[0], b[raw.len() - 1]);
+        let inner = &raw[1..raw.len() - 1];
+        match (first, last) {
+            (b'"', b'"') => return inner.replace("\"\"", "\""),
+            (b'`', b'`') => return inner.replace("``", "`"),
+            (b'\'', b'\'') => return inner.replace("''", "'"),
+            (b'[', b']') => return inner.replace("]]", "]"),
+            _ => {}
+        }
+    }
+    raw.to_string()
 }
 
 /// A string literal that is safe to splice into SQL for `dialect`.
@@ -75,7 +94,7 @@ fn quote_ident(dialect: Dialect, ident: &str) -> String {
 ///   `E'...'` string with backslashes doubled, which reads the same whatever
 ///   that setting is.
 /// - SQLite and generic SQL have no backslash escapes.
-fn quote_literal(dialect: Dialect, value: &str) -> String {
+pub fn quote_literal(dialect: Dialect, value: &str) -> String {
     match dialect {
         Dialect::MySql => {
             let mut out = String::with_capacity(value.len() + 2);
@@ -568,6 +587,15 @@ mod table_view_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unquote_ident_handles_every_quote_style() {
+        assert_eq!(unquote_ident("[a]]b]"), "a]b");
+        assert_eq!(unquote_ident("\"a\"\"b\""), "a\"b");
+        assert_eq!(unquote_ident("`a``b`"), "a`b");
+        assert_eq!(unquote_ident("'a''b'"), "a'b");
+        assert_eq!(unquote_ident("plain"), "plain");
+    }
 
     #[test]
     fn keyset_first_and_next_page() {

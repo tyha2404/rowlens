@@ -50,6 +50,16 @@ impl fmt::Display for Value {
     }
 }
 
+/// Full lowercase hex (`0x` + two digits per byte).
+pub fn format_hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(2 + bytes.len() * 2);
+    out.push_str("0x");
+    for b in bytes {
+        out.push_str(&format!("{b:02x}"));
+    }
+    out
+}
+
 /// Hex preview of binary data, truncated for display.
 fn format_bytes(bytes: &[u8]) -> String {
     const MAX: usize = 32;

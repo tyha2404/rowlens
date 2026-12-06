@@ -179,23 +179,33 @@ impl ColumnFilter {
                     FilterOp::HasItem => return has_item(v, value),
                     _ => {}
                 }
-                let text = v.display().to_lowercase();
+                let display = v.display();
                 let needle = value.to_lowercase();
-                let ordering = || match (number_of(v), needle.trim().parse::<f64>()) {
-                    (Some(x), Ok(y)) => x.partial_cmp(&y).unwrap_or(Ordering::Equal),
-                    _ => text.as_str().cmp(needle.as_str()),
-                };
                 match op {
-                    FilterOp::Contains => text.contains(&needle),
-                    FilterOp::NotContains => !text.contains(&needle),
-                    FilterOp::StartsWith => text.starts_with(&needle),
-                    FilterOp::EndsWith => text.ends_with(&needle),
-                    FilterOp::Equals => ordering() == Ordering::Equal,
-                    FilterOp::NotEquals => ordering() != Ordering::Equal,
-                    FilterOp::Less => ordering() == Ordering::Less,
-                    FilterOp::LessOrEqual => ordering() != Ordering::Greater,
-                    FilterOp::Greater => ordering() == Ordering::Greater,
-                    FilterOp::GreaterOrEqual => ordering() != Ordering::Less,
+                    FilterOp::Contains => crate::tools::contains_ci(&display, &needle),
+                    FilterOp::NotContains => !crate::tools::contains_ci(&display, &needle),
+                    FilterOp::StartsWith => crate::tools::starts_with_ci(&display, &needle),
+                    FilterOp::EndsWith => crate::tools::ends_with_ci(&display, &needle),
+                    FilterOp::Equals
+                    | FilterOp::NotEquals
+                    | FilterOp::Less
+                    | FilterOp::LessOrEqual
+                    | FilterOp::Greater
+                    | FilterOp::GreaterOrEqual => {
+                        let ord = match (number_of(v), needle.trim().parse::<f64>()) {
+                            (Some(x), Ok(y)) => x.partial_cmp(&y).unwrap_or(Ordering::Equal),
+                            _ => crate::tools::cmp_ci(&display, &needle),
+                        };
+                        match op {
+                            FilterOp::Equals => ord == Ordering::Equal,
+                            FilterOp::NotEquals => ord != Ordering::Equal,
+                            FilterOp::Less => ord == Ordering::Less,
+                            FilterOp::LessOrEqual => ord != Ordering::Greater,
+                            FilterOp::Greater => ord == Ordering::Greater,
+                            FilterOp::GreaterOrEqual => ord != Ordering::Less,
+                            _ => unreachable!(),
+                        }
+                    }
                     FilterOp::IsNull
                     | FilterOp::IsNotNull
                     | FilterOp::JsonPath
@@ -521,7 +531,7 @@ impl Filter {
     }
 
     fn matches(&self, row: &Row) -> bool {
-        let hit = |v: &Value| v.display().to_lowercase().contains(&self.needle);
+        let hit = |v: &Value| crate::tools::contains_ci(&v.display(), &self.needle);
         match self.column {
             Some(col) => row.get(col).is_some_and(hit),
             None => row.iter().any(hit),
@@ -546,13 +556,12 @@ pub fn compare(a: &Value, b: &Value) -> Ordering {
         (Value::Int(x), Value::Int(y)) => x.cmp(y),
         (Value::Bool(x), Value::Bool(y)) => x.cmp(y),
         (Value::Bytes(x), Value::Bytes(y)) => x.cmp(y),
+        (Value::Text(x), Value::Text(y)) => crate::tools::cmp_ci(x, y).then_with(|| x.cmp(y)),
         _ => match (number(a), number(b)) {
             (Some(x), Some(y)) => x.partial_cmp(&y).unwrap_or(Ordering::Equal),
             _ => {
                 let (x, y) = (a.display(), b.display());
-                x.to_lowercase()
-                    .cmp(&y.to_lowercase())
-                    .then_with(|| x.cmp(&y))
+                crate::tools::cmp_ci(&x, &y).then_with(|| x.cmp(&y))
             }
         },
     }

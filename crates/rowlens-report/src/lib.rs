@@ -58,14 +58,7 @@ fn escape_html(s: &str) -> String {
 /// digits per byte), never the grid's truncated preview.
 fn cell_text(v: &Value) -> String {
     match v {
-        Value::Bytes(bytes) => {
-            let mut s = String::with_capacity(2 + bytes.len() * 2);
-            s.push_str("0x");
-            for b in bytes {
-                s.push_str(&format!("{b:02x}"));
-            }
-            s
-        }
+        Value::Bytes(bytes) => rowlens_core::format_hex(bytes),
         v => v.display().into_owned(),
     }
 }

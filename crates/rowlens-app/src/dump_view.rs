@@ -331,10 +331,17 @@ impl DumpPanel {
         let Some((_, rest)) = name.split_once("_backup_") else {
             return;
         };
-        let Some((date, ext)) = rest.split_once('.') else {
+        let Some((stamp, ext)) = rest.split_once('.') else {
             return;
         };
-        if date.len() != 8 || !date.bytes().all(|b| b.is_ascii_digit()) {
+        let Some((date, ts)) = stamp.split_once('_') else {
+            return;
+        };
+        if date.len() != 8
+            || !date.bytes().all(|b| b.is_ascii_digit())
+            || ts.is_empty()
+            || !ts.bytes().all(|b| b.is_ascii_digit())
+        {
             return;
         }
         let renamed = current.with_file_name(backup_file_name(&self.backup_base_name(cx), ext));
@@ -782,27 +789,43 @@ impl Render for DumpPanel {
     }
 }
 
-/// `<db>_backup_<ddMMyyyy>.<ext>`, dated today.
+/// `<db>_backup_<ddMMyyyy>_<timestamp>.<ext>`, dated now.
 fn backup_file_name(db: &str, ext: &str) -> String {
-    backup_file_name_on(db, ext, chrono::Local::now().date_naive())
+    backup_file_name_at(db, ext, chrono::Local::now())
 }
 
-fn backup_file_name_on(db: &str, ext: &str, day: chrono::NaiveDate) -> String {
-    format!("{db}_backup_{}.{ext}", day.format("%d%m%Y"))
+fn backup_file_name_at<Tz: chrono::TimeZone>(
+    db: &str,
+    ext: &str,
+    now: chrono::DateTime<Tz>,
+) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    format!(
+        "{db}_backup_{}_{}.{ext}",
+        now.format("%d%m%Y"),
+        now.timestamp()
+    )
 }
 
 #[cfg(test)]
 mod backup_name_tests {
+    use chrono::TimeZone as _;
+
     #[test]
-    fn names_the_dump_after_the_database_and_day() {
-        let day = chrono::NaiveDate::from_ymd_opt(2026, 3, 7).unwrap();
+    fn names_the_dump_after_the_database_day_and_timestamp() {
+        let now = chrono::Utc
+            .with_ymd_and_hms(2026, 3, 7, 12, 34, 56)
+            .unwrap();
+        let ts = now.timestamp();
         assert_eq!(
-            super::backup_file_name_on("shop", "sql", day),
-            "shop_backup_07032026.sql"
+            super::backup_file_name_at("shop", "sql", now),
+            format!("shop_backup_07032026_{ts}.sql")
         );
         assert_eq!(
-            super::backup_file_name_on("shop", "sql.gz", day),
-            "shop_backup_07032026.sql.gz"
+            super::backup_file_name_at("shop", "sql.gz", now),
+            format!("shop_backup_07032026_{ts}.sql.gz")
         );
     }
 }

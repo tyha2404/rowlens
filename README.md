@@ -13,7 +13,7 @@ Rowlens is a desktop SQL client written 100% in Rust. It has no Electron and no 
 **Connect anywhere**
 - PostgreSQL, MySQL / MariaDB and SQLite
 - TLS / SSL and built-in SSH tunnels (agent, password or key file)
-- Passwords and API keys kept in the OS keychain, never in plain text
+- Passwords and API keys never stored in plain text: in an encrypted file tied to your Mac on macOS (so updates never ask for your login password), in the OS credential store on Windows and Linux
 - Several connections open at once, each with its environment badge (Development, Staging, **Production**)
 
 **Database explorer**

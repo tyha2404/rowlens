@@ -45,7 +45,6 @@ pub fn confirm_typed(
     // Fire at most once (button click and Enter can both arrive).
     let fired = Rc::new(std::cell::Cell::new(false));
     let on_ok = {
-        let (fired, on_ok) = (fired.clone(), on_ok.clone());
         Rc::new(move |window: &mut Window, cx: &mut App| {
             if !fired.replace(true) {
                 on_ok(window, cx);
@@ -140,7 +139,7 @@ pub fn confirm_typed(
                                 .child("Type")
                                 .child(
                                     div()
-                                        .font_family(mono.clone())
+                                        .font_family(mono)
                                         .font_weight(FontWeight::BOLD)
                                         .child(spec.expected.clone()),
                                 )

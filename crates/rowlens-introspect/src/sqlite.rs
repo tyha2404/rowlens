@@ -453,19 +453,7 @@ impl ParsedTable {
 
 /// Unquote `"x"`, `` `x` ``, `[x]` or `'x'`; bare words are returned as is.
 fn unquote(raw: &str) -> String {
-    let b = raw.as_bytes();
-    if raw.len() >= 2 {
-        let (first, last) = (b[0], b[raw.len() - 1]);
-        let inner = &raw[1..raw.len() - 1];
-        match (first, last) {
-            (b'"', b'"') => return inner.replace("\"\"", "\""),
-            (b'`', b'`') => return inner.replace("``", "`"),
-            (b'\'', b'\'') => return inner.replace("''", "'"),
-            (b'[', b']') => return inner.to_string(),
-            _ => {}
-        }
-    }
-    raw.to_string()
+    rowlens_sql::unquote_ident(raw)
 }
 
 fn comment_text(raw: &str) -> Option<String> {

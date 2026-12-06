@@ -344,19 +344,19 @@ impl gpui_kit::component::input::InputHighlighter for ClauseHighlighter {
     }
 }
 
-/// `sql` as styled text, colored like the SQL editors (for one-line
-/// previews in lists).
-pub fn highlighted_sql(sql: impl Into<SharedString>, cx: &App) -> StyledText {
+/// Highlight `sql` with an existing `SyntaxHighlighter` and return `(text, styles)`
+/// suitable for caching and passing to `StyledText::new(text).with_highlights(styles)`.
+pub fn highlight_sql_with(
+    highlighter: &mut gpui_kit::component::highlighter::SyntaxHighlighter,
+    sql: impl Into<SharedString>,
+    theme: &gpui_kit::component::highlighter::HighlightTheme,
+) -> (SharedString, Vec<(std::ops::Range<usize>, HighlightStyle)>) {
     let sql: SharedString = sql.into();
-    let mut highlighter = gpui_kit::component::highlighter::SyntaxHighlighter::new("sql");
     highlighter.update(None, &Rope::from(sql.as_ref()), None);
-    let theme = gpui_kit::component::ActiveTheme::theme(cx)
-        .highlight_theme
-        .clone();
     let styles = highlighter
-        .styles(&(0..sql.len()), &*theme)
+        .styles(&(0..sql.len()), theme)
         .into_iter()
         .filter(|(r, style)| !r.is_empty() && *style != HighlightStyle::default())
         .collect::<Vec<_>>();
-    StyledText::new(sql).with_highlights(styles)
+    (sql, styles)
 }

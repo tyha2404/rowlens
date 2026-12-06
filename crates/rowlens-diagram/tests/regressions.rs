@@ -323,7 +323,7 @@ fn layout_handles_cycles_self_references_and_many_tables() {
     assert!(backwards <= 2, "{backwards} edges go backwards");
 
     // Layout also works on an arbitrary slice with no edges.
-    let mut nodes = d.nodes.clone();
+    let mut nodes = d.nodes;
     auto_layout(&mut nodes, &[]);
     assert_no_overlap(&Diagram {
         nodes,

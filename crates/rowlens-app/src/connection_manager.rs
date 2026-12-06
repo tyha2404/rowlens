@@ -409,7 +409,7 @@ impl ConnectionManager {
         self.database
             .update(cx, |s, cx| s.set_placeholder(db, window, cx));
         let pw = if has_saved_password {
-            "•••••• (saved in keychain)"
+            "•••••• (saved)"
         } else {
             ""
         };
@@ -430,7 +430,7 @@ impl ConnectionManager {
         let saved = self.editing.is_some() && self.remember_password;
         let text = match (self.selected_ssh_auth(cx), saved) {
             (SshAuth::Agent, _) => "",
-            (_, true) => "•••••• (saved in keychain)",
+            (_, true) => "•••••• (saved)",
             (SshAuth::Key, false) => "passphrase (if the key has one)",
             (SshAuth::Password, false) => "",
         };
@@ -902,7 +902,7 @@ impl ConnectionManager {
                             Checkbox::new("remember")
                                 .cursor_pointer()
                                 .small()
-                                .label("Save password in the system keychain")
+                                .label("Remember password on this computer")
                                 .checked(self.remember_password)
                                 .on_click(cx.listener(|this, checked: &bool, _, cx| {
                                     this.remember_password = *checked;

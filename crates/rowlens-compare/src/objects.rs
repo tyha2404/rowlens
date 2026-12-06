@@ -110,15 +110,7 @@ fn is_schema_token(t: &Token, sql: &str, schema: &str, dialect: Dialect) -> bool
 }
 
 fn unquote(raw: &str) -> String {
-    if raw.len() < 2 {
-        return raw.to_owned();
-    }
-    let open = &raw[..1];
-    let close = match open {
-        "[" => "]",
-        q => q,
-    };
-    raw[1..raw.len() - 1].replace(&format!("{close}{close}"), close)
+    rowlens_sql::unquote_ident(raw)
 }
 
 fn is_dot(t: Option<&Token>, sql: &str) -> bool {

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
-use rowlens_config::{ConnectionStore, KeyringSecrets, SecretStore, ssh_secret_key};
+use rowlens_config::{ConnectionStore, SecretStore, shared_secret_store, ssh_secret_key};
 use rowlens_core::{Connection, ConnectionConfig, Environment, Error, SshAuth};
 use rowlens_drivers::ssh::{Tunnel, TunnelOptions};
 
@@ -32,7 +32,7 @@ impl Connections {
         };
         Self {
             store,
-            secrets: Arc::new(KeyringSecrets::new()),
+            secrets: shared_secret_store(),
             load_error,
         }
     }
@@ -50,7 +50,7 @@ impl Connections {
     }
 
     /// Save a connection to disk. The password and SSH secret, when given
-    /// and `remember_password` is set, go to the keychain in the background.
+    /// and `remember_password` is set, go to the secret store in the background.
     pub fn save(
         &mut self,
         config: ConnectionConfig,
@@ -117,7 +117,7 @@ impl Connections {
 }
 
 /// Fill in remembered secrets (database password, SSH password or key
-/// passphrase) from the keychain when none was typed.
+/// passphrase) from the secret store when none was typed.
 pub async fn resolve_password(
     mut config: ConnectionConfig,
     secrets: Arc<dyn SecretStore>,
