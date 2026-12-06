@@ -21,7 +21,6 @@ Integration tests for PostgreSQL and MySQL need Docker:
 ```sh
 eval "$(scripts/test-db.sh up)"   # starts PG 17 (TLS on, self-signed) on :54329 and MySQL 8.4 on :33069, exports ROWLENS_TEST_PG_URL / ROWLENS_TEST_MYSQL_URL
 scripts/test-db.sh down
-cargo test -p rowlens-config -- --ignored   # tests against the real OS keychain
 ```
 
 If `ROWLENS_TEST_PG_URL` / `ROWLENS_TEST_MYSQL_URL` are unset, those tests print "skipping" and pass. Shared test helpers are in `crates/*/tests/common/mod.rs`.
@@ -53,7 +52,7 @@ The Cargo workspace is in `crates/`. Library crates hold the pure logic and have
   - the query builder model and AI prompt helpers
 - **`rowlens-meta`** holds the schema object models, DDL generation and diffs. **`rowlens-introspect`** fills those models from each database.
 - **`rowlens-compare`** (schema/data compare), **`rowlens-transfer`** (import/export/transfer, `DriverSource`/`DriverSink`), **`rowlens-export`** (streaming writers), **`rowlens-diagram`** (ER diagram and query canvas), **`rowlens-report`** (HTML/PDF) and **`rowlens-ai`** (Anthropic/Gemini/OpenAI clients) are feature crates that the app calls.
-- **`rowlens-config`** owns the TOML stores under the config dir (`connections.toml` with mode 0600, `consoles.toml`, `settings.toml`, `snippets.toml`, `history.jsonl`) and the secret store (`secrets.rs`). Always get it through `shared_secret_store()`: on macOS it is `FileSecrets` (AES-GCM `secrets.enc`, key = `.secrets.key` mixed with the hardware id, both 0600), filled once per secret from the Keychain, because the Keychain asks for the login password after every update of an ad-hoc signed build; on Windows/Linux it is the OS credential store. Passwords, SSH passphrases and API keys never go to plain-text files or logs, and `Debug` impls must mask them.
+- **`rowlens-config`** owns the TOML stores under the config dir (`connections.toml` with mode 0600, `consoles.toml`, `settings.toml`, `snippets.toml`, `history.jsonl`) and the secret store (`secrets.rs`). Always get it through `shared_secret_store()`: on every platform it is `FileSecrets` (AES-GCM `secrets.enc`, key = `.secrets.key` mixed with the machine id, both 0600). The OS keychain is never used, because the macOS Keychain asks for the login password after every update of an ad-hoc signed build. Passwords, SSH passphrases and API keys never go to plain-text files or logs, and `Debug` impls must mask them.
 - **`rowlens-app`**: `main.rs` declares the GPUI actions and keybindings, and `workspace.rs` is the root view. Each feature is in its own module (`console.rs`, `results.rs`/`grid.rs`, `explorer.rs`, `data_tools/`, …).
 
 ### Control sizes
@@ -65,7 +64,7 @@ Every `Button`, `Input`, `Select` and `Checkbox` uses `.small()`, so controls sh
 Drivers run on a dedicated Tokio runtime, and the UI runs on GPUI's main-thread executor. UI code must not block:
 
 - Database and network I/O go through `runtime::run(future)` in `crates/rowlens-app/src/runtime.rs`.
-- Blocking work, such as the keychain or file I/O, goes through `runtime::blocking`.
+- Blocking work, such as the secret store or file I/O, goes through `runtime::blocking`.
 - CPU-heavy work uses `cx.background_spawn`.
 
 ### Data-safety conventions

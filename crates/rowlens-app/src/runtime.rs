@@ -35,7 +35,7 @@ where
         .unwrap_or_else(|e| Err(Error::Connect(format!("background task failed: {e}"))))
 }
 
-/// Run blocking work (keychain, file I/O) on the Tokio blocking pool.
+/// Run blocking work (secrets, file I/O) on the Tokio blocking pool.
 pub async fn blocking<F, T>(f: F) -> Result<T>
 where
     F: FnOnce() -> T + Send + 'static,
