@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "Apache-2.0"
 
@@ -20,6 +20,7 @@ rowlens-transfer = { path = "crates/rowlens-transfer" }
 rowlens-report = { path = "crates/rowlens-report" }
 rowlens-ai = { path = "crates/rowlens-ai" }
 rowlens-introspect = { path = "crates/rowlens-introspect" }
+rowlens-updater = { path = "crates/rowlens-updater" }
 
 anyhow = "1"
 async-trait = "0.1"

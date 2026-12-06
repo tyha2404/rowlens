@@ -201,6 +201,25 @@ impl Default for AiSettings {
     }
 }
 
+/// Automatic update checks and self-update preferences.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UpdateSettings {
+    /// Automatically check GitHub Releases for a newer version on startup.
+    pub auto_check: bool,
+    /// Optional version tag skipped by the user (e.g. `"0.3.0"`).
+    pub skipped_version: String,
+}
+
+impl Default for UpdateSettings {
+    fn default() -> Self {
+        Self {
+            auto_check: true,
+            skipped_version: String::new(),
+        }
+    }
+}
+
 /// Main window size, restored on the next start.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct WindowState {
@@ -219,6 +238,7 @@ pub struct Settings {
     pub history: HistorySettings,
     pub ssh: SshSettings,
     pub ai: AiSettings,
+    pub update: UpdateSettings,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub window: Option<WindowState>,
 }
@@ -280,6 +300,7 @@ impl Settings {
             w.width = clamp_or(w.width, 640.0, 10_000.0, 1280.0);
             w.height = clamp_or(w.height, 400.0, 10_000.0, 800.0);
         }
+        self.update.skipped_version = self.update.skipped_version.trim().to_owned();
         self
     }
 

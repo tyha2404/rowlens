@@ -20,6 +20,7 @@ Rowlens is a desktop SQL client written 100% in Rust. It has no Electron and no 
 - Errors and risky statements are underlined as you type, with quick fixes
 - SQL formatter, query parameters, `EXPLAIN` plans as a tree
 - Every tab has its own session; tabs are restored when you reopen the app
+- Several connections open at once: each console and tool tab shows which one it uses
 
 **Browse and edit data**
 - Fast results grid that streams millions of rows without freezing
@@ -63,6 +64,27 @@ Or download a package from [Releases](https://github.com/tyha2404/rowlens/releas
 
 > **macOS:** if the app is blocked as coming from an unidentified developer, run
 > `xattr -cr /Applications/Rowlens.app` once.
+
+### Updates
+
+Rowlens checks GitHub Releases for a newer version when it starts (it sends
+one request to `api.github.com`, nothing about you or your databases). Turn
+this off in **Settings → Updates → Automatically check for updates on
+startup**; **Check for Updates** there, or the version button in the status
+bar, checks by hand.
+
+When a new version is found, a banner offers **Update & Restart**, **Release
+Notes**, **Skip** (this version) and **Dismiss**. Before anything is replaced,
+the download must match the release's `SHA256SUMS` (signed with minisign when
+the build embeds a public key), and on macOS a signed app must be replaced by
+one from the same developer. If a console holds an open transaction, Rowlens
+asks first, because restarting rolls it back.
+
+Installs managed by Homebrew, Scoop, WinGet or a Linux package manager are
+not replaced: Rowlens tells you the command to update instead (for example
+`brew upgrade --cask rowlens`). The Windows installer puts Rowlens in Program
+Files, so there you run the new `-setup.exe` instead. Builds from source never
+update themselves.
 
 ---
 

@@ -5,7 +5,7 @@
 //! their own session on it, so a long query or an open transaction in one
 //! console never blocks the others.
 
-use crate::pointer::PointerExt as _;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,10 +15,9 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
-use gpui_kit::component::select::{Select, SelectState};
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, IndexPath, Selectable as _, Sizable as _, StyledExt as _,
-    WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Selectable as _, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -27,8 +26,8 @@ use rowlens_core::{Connection, ConnectionConfig};
 
 use crate::ai::{AiChat, AiChatEvent};
 use crate::bookmarks::BookmarksPanel;
-use crate::connection_manager::{Choice, ConnectionManager, ManagerEvent};
-use crate::connections::{self, Connections, Source, environment_color};
+use crate::connection_manager::{ConnectionManager, ManagerEvent};
+use crate::connections::{self, Connections, Source, environment_tag};
 use crate::console::{ConsoleEvent, ConsoleTab};
 use crate::dashboard::DashboardPanel;
 use crate::databases::Databases;
@@ -38,6 +37,7 @@ use crate::explorer::{Explorer, ExplorerEvent};
 use crate::history::{HistoryEvent, HistoryPanel, QueryHistory};
 use crate::restore_view::{RestorePanel, RestoreRequest};
 use crate::settings::{self, SettingsEvent, SettingsPanel, settings};
+use crate::slots::{ConnectionSlot, ExplorerSlot, ExplorerSlotState, SourceState, slot_id};
 use crate::tools::{ToolContext, ToolEvent, ToolTab};
 use crate::{
     AddBookmark, AskAi, CancelQuery, CloseConsole, ExplainAnalyze, ExplainQuery, FormatSql,
@@ -71,28 +71,17 @@ const WELCOME_SQL: &str = concat!(
     "SELECT 1 AS hello;\n",
 );
 
-type ConnectionSelect = SelectState<Vec<Choice<String>>>;
-
-enum SourceState {
-    Disconnected,
-    Connecting(String),
-    Connected {
-        /// Configuration with secrets and the SSH tunnel, shared with the
-        /// consoles (memory only).
-        source: Arc<Source>,
-        version: String,
-        /// Session used by the explorer.
-        meta: Arc<dyn Connection>,
-    },
-    Failed(String),
-}
-
 pub struct Workspace {
     connections: Entity<Connections>,
-    conn_select: Entity<ConnectionSelect>,
     manager: Entity<ConnectionManager>,
     explorer: Entity<Explorer>,
-    databases: Entity<Databases>,
+    empty_databases: Entity<Databases>,
+    /// Open or connecting data sources, keyed by `slot_id`.
+    slots: HashMap<String, ConnectionSlot>,
+    /// Insertion order for ad-hoc slots (not in `connections`).
+    adhoc_order: Vec<String>,
+    /// Connection slot currently focused by the active tab / toolbar.
+    active_conn: Option<String>,
     /// AI assistant docked on the right.
     ai: Entity<AiChat>,
     ai_open: bool,
@@ -111,11 +100,7 @@ pub struct Workspace {
     bookmarks_panel: Option<WeakEntity<BookmarksPanel>>,
     /// The tool tab shown instead of the active console.
     active_tool: Option<usize>,
-    source: SourceState,
     autosave: Option<Task<()>>,
-    /// Bumped on every connect / disconnect, so a watcher of an older
-    /// connection stops instead of acting on the current one.
-    conn_gen: u64,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -123,14 +108,9 @@ pub struct Workspace {
 impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let connections = cx.new(|_| Connections::load());
-        let conn_select = cx.new(|cx| {
-            let items = connection_choices(connections.read(cx));
-            let selected = (!items.is_empty()).then(|| IndexPath::new(0));
-            SelectState::new(items, selected, window, cx)
-        });
         let manager = cx.new(|cx| ConnectionManager::new(connections.clone(), window, cx));
-        let databases = cx.new(Databases::new);
-        let explorer = cx.new(|cx| Explorer::new(databases.clone(), window, cx));
+        let empty_databases = cx.new(Databases::new);
+        let explorer = cx.new(|cx| Explorer::new(window, cx));
         let history = cx.new(QueryHistory::load);
         let history_panel = cx.new(|cx| HistoryPanel::new(history.clone(), window, cx));
         let settings_panel = cx.new(|cx| SettingsPanel::new(window, cx));
@@ -158,22 +138,49 @@ impl Workspace {
             cx.subscribe_in(
                 &explorer,
                 window,
-                |this, _, event: &ExplorerEvent, window, cx| {
-                    match event {
-                        ExplorerEvent::OpenTable {
-                            database,
-                            schema,
-                            table,
-                        } => this.open_table(database.clone(), schema, table, window, cx),
-                        // Work in the picked database: switch the active console
-                        // (the explorer and the assistant follow it; a console
-                        // that refuses keeps them where they were).
-                        ExplorerEvent::Focus(database) => {
-                            this.active_tool = None;
-                            this.focus_database(database.clone(), window, cx);
-                        }
-                        ExplorerEvent::Object(action) => {
-                            crate::objects::handle(this, action.clone(), window, cx)
+                |this, _, event: &ExplorerEvent, window, cx| match event {
+                    ExplorerEvent::OpenTable {
+                        conn_id,
+                        database,
+                        schema,
+                        table,
+                    } => this.open_table(conn_id, database.clone(), schema, table, window, cx),
+                    ExplorerEvent::Focus { conn_id, database } => {
+                        this.active_tool = None;
+                        this.active_conn = Some(conn_id.clone());
+                        this.focus_database(database.clone(), window, cx);
+                    }
+                    ExplorerEvent::Object { conn_id, action } => {
+                        this.active_conn = Some(conn_id.clone());
+                        crate::objects::handle(this, action.clone(), window, cx);
+                    }
+                    ExplorerEvent::Connect(conn_id) => {
+                        this.connect_by_id(conn_id, window, cx);
+                    }
+                    ExplorerEvent::SelectConnection(conn_id) => {
+                        this.active_conn = Some(conn_id.clone());
+                        cx.notify();
+                    }
+                    ExplorerEvent::Disconnect(conn_id) => {
+                        this.disconnect_slot(conn_id, window, cx);
+                    }
+                    ExplorerEvent::EditConnection(conn_id) => {
+                        this.open_manager(Some(conn_id.clone()), None, window, cx);
+                    }
+                    ExplorerEvent::ToggleShowAll(conn_id) => {
+                        this.toggle_show_all(conn_id, window, cx);
+                    }
+                    ExplorerEvent::NewConsole { conn_id, database } => {
+                        this.active_conn = Some(conn_id.clone());
+                        this.add_console(None, "", database.clone(), window, cx);
+                        let has_db = database.is_some();
+                        if let Some(console) = this.active_console().cloned() {
+                            console.update(cx, |c, cx| {
+                                if has_db {
+                                    c.pin_database(cx);
+                                }
+                                c.focus_editor(window, cx);
+                            });
                         }
                     }
                 },
@@ -184,7 +191,6 @@ impl Workspace {
                 |this, _, event: &ManagerEvent, window, cx| {
                     let ManagerEvent::Connect(config) = event;
                     window.close_dialog(cx);
-                    this.select_connection(&config.id, window, cx);
                     this.connect_with(config.clone(), window, cx);
                 },
             ),
@@ -198,16 +204,20 @@ impl Workspace {
                         HistoryEvent::Run(sql) => (sql.clone(), true),
                     };
                     // A table data view has no editor to show the SQL in.
-                    if this.active_console().read(cx).is_table_view() {
+                    if this
+                        .active_console()
+                        .is_none_or(|c| c.read(cx).is_table_view())
+                    {
                         this.new_console(window, cx);
                     }
-                    let console = this.active_console().clone();
-                    console.update(cx, |c, cx| {
-                        c.insert_statement(&sql, window, cx);
-                        if run {
-                            c.run_statement(window, cx);
-                        }
-                    });
+                    if let Some(console) = this.active_console().cloned() {
+                        console.update(cx, |c, cx| {
+                            c.insert_statement(&sql, window, cx);
+                            if run {
+                                c.run_statement(window, cx);
+                            }
+                        });
+                    }
                 },
             ),
             cx.subscribe_in(
@@ -224,24 +234,20 @@ impl Workspace {
                     }
                 },
             ),
-            cx.observe_in(&connections, window, |this, connections, window, cx| {
-                let items = connection_choices(connections.read(cx));
-                let keep = this.conn_select.read(cx).selected_value().cloned();
-                this.conn_select
-                    .update(cx, |s, cx| s.set_items(items, window, cx));
-                if let Some(id) = keep {
-                    this.select_connection(&id, window, cx);
-                }
+            cx.observe_in(&connections, window, |this, _, _, cx| {
+                this.sync_explorer_slots(cx);
                 cx.notify();
             }),
         ];
 
         let mut this = Self {
             connections,
-            conn_select,
             manager,
             explorer,
-            databases,
+            empty_databases,
+            slots: HashMap::new(),
+            adhoc_order: Vec::new(),
+            active_conn: None,
             ai,
             ai_open: false,
             tab_scroll: ScrollHandle::new(),
@@ -255,9 +261,7 @@ impl Workspace {
             tools: Vec::new(),
             bookmarks_panel: None,
             active_tool: None,
-            source: SourceState::Disconnected,
             autosave: None,
-            conn_gen: 0,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         };
@@ -272,7 +276,10 @@ impl Workspace {
         }));
 
         // Restore the consoles of the previous session.
-        let saved = SavedConsoles::load(&SavedConsoles::default_path());
+        let consoles_path = SavedConsoles::default_path();
+        let loaded = SavedConsoles::try_load(&consoles_path);
+        let had_saved_consoles = loaded.is_some();
+        let saved = loaded.unwrap_or_default();
         for console in &saved.consoles {
             this.add_console(
                 Some(console.title.clone()),
@@ -283,8 +290,8 @@ impl Workspace {
             );
             if let Some(table) = console.table.clone() {
                 let as_console = settings(cx).query.open_tables_as_console;
-                this.active_console()
-                    .update(cx, |c, cx| match table.split_once('.') {
+                if let Some(active) = this.active_console() {
+                    active.update(cx, |c, cx| match table.split_once('.') {
                         // Data views come back as data views (reloaded on connect).
                         Some((schema, name)) if !as_console => c.set_table_view(
                             schema,
@@ -296,16 +303,41 @@ impl Workspace {
                         ),
                         _ => c.table = Some(table),
                     });
+                }
             }
             let connection = console.connection.clone();
-            this.active_console()
-                .update(cx, |c, _| c.connection = connection);
+            let restored_slot_id = connection.as_deref().and_then(|ident| {
+                this.connections
+                    .read(cx)
+                    .list()
+                    .into_iter()
+                    .find(|c| c.identity() == ident)
+                    .map(|c| c.id.clone())
+            });
+            if let Some(active) = this.active_console() {
+                active.update(cx, |c, _| {
+                    c.connection = connection;
+                    c.slot_id = restored_slot_id;
+                });
+            }
         }
-        if this.consoles.is_empty() {
+        if this.consoles.is_empty() && !had_saved_consoles {
             this.add_console(None, WELCOME_SQL, None, window, cx);
         }
-        this.active = saved.active.min(this.consoles.len() - 1);
+        this.active = if this.consoles.is_empty() {
+            0
+        } else {
+            saved.active.min(this.consoles.len() - 1)
+        };
+        this.active_conn = this
+            .active_console()
+            .and_then(|c| c.read(cx).slot_id.clone());
+        this.sync_explorer_slots(cx);
         this.sync_focus(cx);
+        if this.consoles.is_empty() {
+            // Keep Workspace keybindings (Cmd/Ctrl+T) live with no editor focused.
+            this.focus.focus(window, cx);
+        }
 
         if let Some(e) = cx.try_global::<settings::SettingsLoadError>() {
             let message = format!("Settings could not be read, defaults are in use: {}", e.0);
@@ -321,11 +353,42 @@ impl Workspace {
                 move |this, window, cx| match ConnectionConfig::from_url(&url) {
                     Ok(config) => this.connect_with(config, window, cx),
                     Err(e) => {
-                        this.source = SourceState::Failed(format!("ROWLENS_DATABASE_URL: {e}"))
+                        window.push_notification(
+                            Notification::error(format!("ROWLENS_DATABASE_URL: {e}")),
+                            cx,
+                        );
                     }
                 },
             );
         }
+        if let Some(updater) = cx
+            .try_global::<crate::updater::AppUpdater>()
+            .map(|g| g.0.clone())
+        {
+            this._subscriptions
+                .push(cx.observe(&updater, |_, _, cx| cx.notify()));
+            if settings::settings(cx).update.auto_check {
+                updater.update(cx, |u, cx| u.check(false, cx));
+            }
+        }
+        let weak = cx.entity().downgrade();
+        cx.set_global(crate::updater::OpenTransactions(std::rc::Rc::new(
+            move |id: Option<&str>, cx: &App| {
+                weak.upgrade()
+                    .map(|ws| {
+                        ws.read(cx)
+                            .consoles
+                            .iter()
+                            .map(|c| c.read(cx))
+                            .filter(|c| id.is_none_or(|id| c.slot_id.as_deref() == Some(id)))
+                            .filter(|c| c.in_transaction())
+                            .map(|c| c.title.clone())
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            },
+        )));
+
         this
     }
 
@@ -352,52 +415,70 @@ impl Workspace {
                 .unwrap_or(1);
             format!("Console {n}")
         });
-        let (databases, history) = (self.databases.clone(), self.history.clone());
+        let active_conn = self.active_conn.clone();
+        let (databases, active_source, history) = (
+            self.active_databases(),
+            self.active_source().cloned(),
+            self.history.clone(),
+        );
         let console =
             cx.new(|cx| ConsoleTab::new(title, text, database, databases, history, window, cx));
-        if let SourceState::Connected { source, .. } = &self.source {
-            let source = source.clone();
-            console.update(cx, |c, cx| c.set_source(Some(source), cx));
+        if let Some(source) = active_source {
+            let ident = source.identity();
+            console.update(cx, |c, cx| {
+                c.slot_id = active_conn;
+                c.connection = Some(ident);
+                c.set_source(Some(source), cx);
+            });
+        } else if let Some(slot_id) = active_conn {
+            console.update(cx, |c, _| c.slot_id = Some(slot_id));
         }
         self._subscriptions.push(cx.subscribe_in(
             &console,
             window,
-            |this, console, event: &ConsoleEvent, window, cx| match event {
-                ConsoleEvent::TextChanged => this.schedule_autosave(cx),
-                ConsoleEvent::DatabaseChanged => {
-                    if console == this.active_console() {
-                        this.sync_focus(cx);
+            |this, console, event: &ConsoleEvent, window, cx| {
+                match event {
+                    ConsoleEvent::TextChanged => this.schedule_autosave(cx),
+                    ConsoleEvent::DatabaseChanged => {
+                        if this
+                            .active_console()
+                            .is_some_and(|active| console == active)
+                        {
+                            this.sync_focus(cx);
+                        }
                     }
+                    ConsoleEvent::OpenQuery {
+                        title,
+                        sql,
+                        database,
+                    } => {
+                        this.add_console(Some(title.clone()), "", None, window, cx);
+                        if let Some(console) = this.active_console().cloned() {
+                            let (sql, database) = (sql.clone(), database.clone());
+                            console.update(cx, |c, cx| {
+                                c.set_database(database, window, cx);
+                                c.insert_statement(&sql, window, cx);
+                                c.run_sql(sql, window, cx);
+                            });
+                        }
+                    }
+                    ConsoleEvent::OpenInConsole { sql, database } => {
+                        this.add_console(None, "", None, window, cx);
+                        if let Some(console) = this.active_console().cloned() {
+                            let (sql, database) = (sql.clone(), database.clone());
+                            console.update(cx, |c, cx| {
+                                c.set_database(database, window, cx);
+                                c.insert_statement(&sql, window, cx);
+                            });
+                        }
+                        this.schedule_autosave(cx);
+                    }
+                    ConsoleEvent::ExportAll {
+                        sql,
+                        table,
+                        database,
+                    } => this.open_export(sql.clone(), database.clone(), table.clone(), window, cx),
                 }
-                ConsoleEvent::OpenQuery {
-                    title,
-                    sql,
-                    database,
-                } => {
-                    this.add_console(Some(title.clone()), "", None, window, cx);
-                    let console = this.active_console().clone();
-                    let (sql, database) = (sql.clone(), database.clone());
-                    console.update(cx, |c, cx| {
-                        c.set_database(database, window, cx);
-                        c.insert_statement(&sql, window, cx);
-                        c.run_sql(sql, window, cx);
-                    });
-                }
-                ConsoleEvent::OpenInConsole { sql, database } => {
-                    this.add_console(None, "", None, window, cx);
-                    let console = this.active_console().clone();
-                    let (sql, database) = (sql.clone(), database.clone());
-                    console.update(cx, |c, cx| {
-                        c.set_database(database, window, cx);
-                        c.insert_statement(&sql, window, cx);
-                    });
-                    this.schedule_autosave(cx);
-                }
-                ConsoleEvent::ExportAll {
-                    sql,
-                    table,
-                    database,
-                } => this.open_export(sql.clone(), database.clone(), table.clone(), window, cx),
             },
         ));
         self._subscriptions
@@ -413,12 +494,17 @@ impl Workspace {
 
     fn new_console(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.add_console(None, "", None, window, cx);
-        self.active_console()
-            .update(cx, |c, cx| c.focus_editor(window, cx));
+        if let Some(console) = self.active_console().cloned() {
+            console.update(cx, |c, cx| c.focus_editor(window, cx));
+        }
     }
 
-    pub(crate) fn active_console(&self) -> &Entity<ConsoleTab> {
-        &self.consoles[self.active.min(self.consoles.len() - 1)]
+    pub(crate) fn active_console(&self) -> Option<&Entity<ConsoleTab>> {
+        if self.consoles.is_empty() {
+            None
+        } else {
+            Some(&self.consoles[self.active.min(self.consoles.len() - 1)])
+        }
     }
 
     /// `(title, text)` of every open console, in tab order.
@@ -434,17 +520,42 @@ impl Workspace {
 
     fn activate(&mut self, ix: usize, cx: &mut Context<Self>) {
         self.active_tool = None;
-        self.active = ix.min(self.consoles.len() - 1);
+        if self.consoles.is_empty() {
+            self.active = 0;
+        } else {
+            self.active = ix.min(self.consoles.len() - 1);
+            if let Some(slot_id) = self
+                .active_console()
+                .and_then(|c| c.read(cx).slot_id.clone())
+            {
+                self.active_conn = Some(slot_id);
+            }
+        }
         self.schedule_autosave(cx);
         self.sync_focus(cx);
         cx.notify();
     }
 
-    /// The explorer and the assistant follow the active console's database.
+    /// The explorer and the assistant follow the active console's connection, database and table.
     fn sync_focus(&mut self, cx: &mut Context<Self>) {
-        let database = self.active_console().read(cx).database();
-        self.explorer
-            .update(cx, |e, cx| e.follow_console(database.clone(), cx));
+        let (slot_id, database, effective_db, table) = match self.active_console() {
+            Some(console) => {
+                let c = console.read(cx);
+                (
+                    c.slot_id.clone(),
+                    c.database(),
+                    c.effective_database(cx),
+                    c.table.clone(),
+                )
+            }
+            None => (None, None, None, None),
+        };
+        if let Some(id) = &slot_id {
+            self.active_conn = Some(id.clone());
+        }
+        self.explorer.update(cx, |e, cx| {
+            e.follow_console(self.active_conn.clone(), effective_db, table, cx)
+        });
         let ctx = self.tool_context();
         self.ai.update(cx, |a, cx| a.set_target(ctx, database, cx));
     }
@@ -491,29 +602,39 @@ impl Workspace {
         };
         console.update(cx, |c, cx| c.set_source(None, cx)); // closes its session
         self.consoles.remove(ix);
-        if self.consoles.is_empty() {
-            self.add_console(None, "", None, window, cx);
-        }
         if self.active >= ix && self.active > 0 {
             self.active -= 1;
         }
-        self.activate(self.active, cx);
+        if !self.consoles.is_empty() {
+            self.activate(self.active, cx);
+            return;
+        }
+        // Last console gone: show an open tool rather than the empty screen,
+        // and move focus to the workspace so Cmd/Ctrl+T keeps working.
+        self.active = 0;
+        if self.active_tool.is_none() && !self.tools.is_empty() {
+            self.active_tool = Some(self.tools.len() - 1);
+        }
+        self.focus.focus(window, cx);
+        self.schedule_autosave(cx);
+        self.sync_focus(cx);
+        cx.notify();
     }
 
     // ----- tools ----------------------------------------------------------
 
-    /// What a tool needs to reach the connected server.
+    /// What a tool needs to reach the active connected server.
     pub fn tool_context(&self) -> Option<ToolContext> {
-        match &self.source {
-            SourceState::Connected { source, .. } => Some(ToolContext {
-                source: source.clone(),
-                databases: self.databases.clone(),
-            }),
-            _ => None,
-        }
+        let slot = self.active_slot()?;
+        let source = slot.source()?.clone();
+        Some(ToolContext {
+            source,
+            databases: slot.databases.clone(),
+        })
     }
 
-    /// Show the tool tab `key`, creating it with `create` if it is not open.
+    /// Show the tool tab `key` for the active connection, creating it with
+    /// `create` if it is not open.
     pub fn open_tool<V: Render + EventEmitter<ToolEvent>>(
         &mut self,
         key: impl Into<String>,
@@ -522,7 +643,44 @@ impl Workspace {
         cx: &mut Context<Self>,
         create: impl FnOnce(&mut Window, &mut Context<Self>) -> Entity<V>,
     ) {
-        let key = key.into();
+        self.open_tool_in(key.into(), title.into(), false, window, cx, create);
+    }
+
+    /// Show a tool tab that does not belong to any connection (one per app).
+    pub fn open_global_tool<V: Render + EventEmitter<ToolEvent>>(
+        &mut self,
+        key: impl Into<String>,
+        title: impl Into<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        create: impl FnOnce(&mut Window, &mut Context<Self>) -> Entity<V>,
+    ) {
+        self.open_tool_in(key.into(), title.into(), true, window, cx, create);
+    }
+
+    fn open_tool_in<V: Render + EventEmitter<ToolEvent>>(
+        &mut self,
+        raw_key: String,
+        title: SharedString,
+        global: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        create: impl FnOnce(&mut Window, &mut Context<Self>) -> Entity<V>,
+    ) {
+        let (key, conn_id, conn_badge) = if global {
+            (raw_key, None, None)
+        } else {
+            let conn_id = self.active_conn.clone();
+            let scoped_key = match &conn_id {
+                Some(id) => format!("{id}:{raw_key}"),
+                None => raw_key,
+            };
+            let badge = self.active_slot().map(|slot| {
+                let cfg = slot.config();
+                (SharedString::from(cfg.display_name()), cfg.environment)
+            });
+            (scoped_key, conn_id, badge)
+        };
         if let Some(ix) = self.tools.iter().position(|t| t.key == key) {
             self.active_tool = Some(ix);
             cx.notify();
@@ -547,7 +705,9 @@ impl Workspace {
         );
         self.tools.push(ToolTab {
             key,
-            title: title.into(),
+            title,
+            conn_id,
+            conn_badge,
             view: view.into(),
             _subscription: subscription,
         });
@@ -584,7 +744,7 @@ impl Workspace {
     /// AI assistant, seeded with the console's current statement.
     pub fn open_bookmarks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut created = None;
-        self.open_tool("bookmarks", "Bookmarks", window, cx, |window, cx| {
+        self.open_global_tool("bookmarks", "Bookmarks", window, cx, |window, cx| {
             let panel = cx.new(|cx| BookmarksPanel::new(window, cx));
             created = Some(panel.downgrade());
             panel
@@ -596,9 +756,12 @@ impl Workspace {
 
     /// Ctrl+D: bookmark the active console's current statement.
     pub fn add_bookmark(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let console = self.active_console().clone();
+        let Some(console) = self.active_console().cloned() else {
+            window.push_notification(Notification::warning("No statement to bookmark."), cx);
+            return;
+        };
         console.update(cx, |c, cx| c.dismiss_overlays(cx));
-        let Some(sql) = self.active_console().read(cx).current_statement(cx) else {
+        let Some(sql) = console.read(cx).current_statement(cx) else {
             window.push_notification(Notification::warning("No statement to bookmark."), cx);
             return;
         };
@@ -685,8 +848,7 @@ impl Workspace {
     pub fn open_ai(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self
             .active_console()
-            .read(cx)
-            .current_statement(cx)
+            .and_then(|c| c.read(cx).current_statement(cx))
             .unwrap_or_default();
         // The shortcut toggles the panel when there is nothing to ask about.
         // and when the box already holds this statement (pressed again).
@@ -712,8 +874,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let database = Some(database);
-        let console = self.active_console().clone();
-        if console.read(cx).table.is_none() {
+        if let Some(console) = self
+            .active_console()
+            .cloned()
+            .filter(|c| c.read(cx).table.is_none())
+        {
             console.update(cx, |c, cx| c.set_database(database, window, cx));
         } else {
             let fits = |c: &Entity<ConsoleTab>, cx: &App| {
@@ -724,9 +889,9 @@ impl Workspace {
                 Some(ix) => self.activate(ix, cx),
                 None => {
                     self.add_console(None, "", None, window, cx);
-                    self.active_console()
-                        .clone()
-                        .update(cx, |c, cx| c.set_database(database, window, cx));
+                    if let Some(console) = self.active_console().cloned() {
+                        console.update(cx, |c, cx| c.set_database(database, window, cx));
+                    }
                 }
             }
         }
@@ -744,14 +909,15 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let uses = |c: &Entity<ConsoleTab>, cx: &App| c.read(cx).database() == database;
-        if !uses(self.active_console(), cx) {
+        if !self.active_console().is_some_and(|c| uses(c, cx)) {
             match self.consoles.iter().position(|c| uses(c, cx)) {
                 Some(ix) => self.activate(ix, cx),
                 None => {
                     self.add_console(None, "", None, window, cx);
-                    let console = self.active_console().clone();
-                    let database = database.clone();
-                    console.update(cx, |c, cx| c.set_database(database, window, cx));
+                    if let Some(console) = self.active_console().cloned() {
+                        let database = database.clone();
+                        console.update(cx, |c, cx| c.set_database(database, window, cx));
+                    }
                 }
             }
         }
@@ -769,7 +935,7 @@ impl Workspace {
             return;
         };
         // One diagram tab per database (each keeps its own layout).
-        let default = self.databases.read(cx).default_name().map(str::to_owned);
+        let default = ctx.databases.read(cx).default_name().map(str::to_owned);
         let database = database.filter(|d| Some(d) != default.as_ref());
         let (key, title) = match &database {
             Some(db) => (format!("er-diagram:{db}"), format!("ER Diagram · {db}")),
@@ -840,16 +1006,22 @@ impl Workspace {
     ) {
         match title {
             Some(title) => self.add_console(Some(title), "", None, window, cx),
-            None => self.active_tool = None,
-        }
-        let console = self.active_console().clone();
-        console.update(cx, |c, cx| {
-            c.insert_statement(&sql, window, cx);
-            if run {
-                c.run_statement(window, cx);
+            None => {
+                self.active_tool = None;
+                if self.active_console().is_none() {
+                    self.add_console(None, "", None, window, cx);
+                }
             }
-            c.focus_editor(window, cx);
-        });
+        }
+        if let Some(console) = self.active_console().cloned() {
+            console.update(cx, |c, cx| {
+                c.insert_statement(&sql, window, cx);
+                if run {
+                    c.run_statement(window, cx);
+                }
+                c.focus_editor(window, cx);
+            });
+        }
         cx.notify();
     }
 
@@ -894,12 +1066,6 @@ impl Workspace {
 
     // ----- data source ----------------------------------------------------
 
-    fn select_connection(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let id = id.to_owned();
-        self.conn_select
-            .update(cx, |s, cx| s.set_selected_value(&id, window, cx));
-    }
-
     fn open_manager(
         &mut self,
         id: Option<String>,
@@ -922,33 +1088,79 @@ impl Workspace {
         });
     }
 
-    /// Connect to the connection picked in the toolbar.
-    fn connect_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.conn_select.read(cx).selected_value().cloned() else {
-            return self.open_manager(None, None, window, cx);
-        };
-        let Some(config) = self.connections.read(cx).get(&id).cloned() else {
+    fn connect_by_id(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(config) = self.connections.read(cx).get(id).cloned() else {
             return;
         };
         if config.kind.is_networked() && !config.remember_password {
             let msg = "Enter the password, then Save & Connect.".to_string();
-            return self.open_manager(Some(id), Some(msg), window, cx);
+            return self.open_manager(Some(id.to_owned()), Some(msg), window, cx);
         }
         let secrets = self.connections.read(cx).secrets();
-        self.source = SourceState::Connecting(config.display_name());
+        let id_owned = slot_id(&config);
+        self.active_conn = Some(id_owned.clone());
+        let started = {
+            let slot = self.ensure_slot(config.clone(), cx);
+            slot.state = SourceState::Connecting(config.display_name());
+            slot.generation
+        };
+        self.sync_explorer_slots(cx);
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let resolved = connections::resolve_password(config, secrets).await;
-            this.update_in(cx, |this, window, cx| match resolved {
-                Ok(config) => this.connect_with(config, window, cx),
-                Err(e) => {
-                    this.source = SourceState::Failed(e.to_string());
-                    cx.notify();
+            this.update_in(cx, |this, window, cx| {
+                // Disconnected (or removed) while the password was looked up.
+                let current = this.slots.get(&id_owned).is_some_and(|s| {
+                    s.generation == started && matches!(s.state, SourceState::Connecting(_))
+                });
+                if !current {
+                    return;
+                }
+                match resolved {
+                    Ok(config) => this.connect_with(config, window, cx),
+                    Err(e) => {
+                        if let Some(slot) = this.slots.get_mut(&id_owned) {
+                            slot.state = SourceState::Failed(e.to_string());
+                        }
+                        this.sync_explorer_slots(cx);
+                        cx.notify();
+                    }
                 }
             })
             .ok();
         })
         .detach();
+    }
+
+    fn toggle_show_all(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(mut config) = self.connections.read(cx).get(id).cloned() else {
+            return;
+        };
+        let connected = self.slots.get(id).is_some_and(|s| s.is_connected());
+        // Showing other databases reconnects the slot, which would roll back
+        // an open transaction without asking.
+        if connected && !self.open_transactions(id, cx).is_empty() {
+            window.push_notification(
+                Notification::warning(
+                    "Commit or roll back the open transaction first, then change which databases are shown.",
+                ),
+                cx,
+            );
+            return;
+        }
+        config.show_all_databases = !config.show_all_databases;
+        if let Err(e) = self
+            .connections
+            .update(cx, |c, cx| c.save(config.clone(), cx))
+        {
+            window.push_notification(Notification::error(e), cx);
+            return;
+        }
+        if connected {
+            self.connect_by_id(id, window, cx);
+        } else {
+            self.sync_explorer_slots(cx);
+        }
     }
 
     fn connect_with(
@@ -957,20 +1169,31 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.disconnect_now(window, cx);
-        // The toolbar picker shows saved connections: an unsaved one (a URL)
-        // must not leave another connection looking selected.
-        if config.id.is_empty() {
-            self.conn_select
-                .update(cx, |s, cx| s.set_selected_index(None, window, cx));
-        }
-        self.source = SourceState::Connecting(config.display_name());
+        let id = slot_id(&config);
+        self.disconnect_slot_now(&id, window, cx);
+        self.active_conn = Some(id.clone());
+        let started = {
+            let slot = self.ensure_slot(config.clone(), cx);
+            slot.config = config.clone();
+            slot.state = SourceState::Connecting(config.display_name());
+            slot.generation
+        };
+        self.sync_explorer_slots(cx);
         cx.notify();
 
         let trust = settings(cx).ssh.trust_new_hosts;
         cx.spawn_in(window, async move |this, cx| {
             let result = Source::establish(config, trust).await;
             this.update_in(cx, |this, window, cx| {
+                // Disconnected, removed or connected again while this attempt
+                // ran: its result (and its session) is dropped.
+                let current = this.slots.get(&id).is_some_and(|s| {
+                    s.generation == started && matches!(s.state, SourceState::Connecting(_))
+                });
+                if !current {
+                    tracing::info!("dropping a stale connection attempt");
+                    return;
+                }
                 match result {
                     Ok(established) => {
                         let source = established.source;
@@ -986,36 +1209,61 @@ impl Workspace {
                                 cx,
                             );
                         }
-                        this.databases.update(cx, |d, cx| {
+                        let Some(slot) = this.slots.get_mut(&id) else {
+                            return;
+                        };
+                        let databases = slot.databases.clone();
+                        databases.update(cx, |d, cx| {
                             d.set_source(Some((source.clone(), meta.clone())), cx)
                         });
-                        this.explorer.update(cx, |e, cx| e.reset(cx));
+                        slot.generation += 1;
+                        let generation = slot.generation;
+                        let config = ConnectionConfig::clone(&source);
+                        slot.config = config.clone();
+                        slot.state = SourceState::Connected {
+                            source: source.clone(),
+                            version,
+                            meta: meta.clone(),
+                        };
+
                         let identity = source.identity();
+                        let only_connected =
+                            this.slots.values().filter(|s| s.is_connected()).count() == 1;
                         for console in &this.consoles {
                             let source = source.clone();
+                            let databases = databases.clone();
+                            let id = id.clone();
                             console.update(cx, |c, cx| {
-                                c.set_source(Some(source), cx);
-                                // Restored data views show their rows again,
-                                // but only on the connection they came from.
-                                if c.shows_other_connection(&identity, cx) {
-                                    c.note_other_connection(cx);
-                                } else if c.needs_reload(cx) {
-                                    c.refresh_table(window, cx);
+                                let matches_slot = c.slot_id.as_deref() == Some(id.as_str());
+                                let matches_ident = c.slot_id.is_none()
+                                    && c.connection.as_deref() == Some(&identity);
+                                let adopt_unbound = c.slot_id.is_none()
+                                    && c.connection.is_none()
+                                    && only_connected
+                                    && !c.is_table_view();
+                                if matches_slot || matches_ident || adopt_unbound {
+                                    c.slot_id = Some(id);
+                                    c.connection = Some(identity.clone());
+                                    c.set_databases(databases, cx);
+                                    c.set_source(Some(source), cx);
+                                    if c.shows_other_connection(&identity, cx) {
+                                        c.note_other_connection(cx);
+                                    } else if c.needs_reload(cx) {
+                                        c.refresh_table(window, cx);
+                                    }
                                 }
                             });
                         }
-                        // A new generation: watchers of the lost connection stop.
-                        this.conn_gen += 1;
-                        let config = ConnectionConfig::clone(&source);
-                        this.watch_connection(meta.clone(), config, window, cx);
-                        this.source = SourceState::Connected {
-                            source,
-                            version,
-                            meta,
-                        };
+                        this.watch_connection(id.clone(), generation, meta, config, window, cx);
+                        this.sync_explorer_slots(cx);
                         this.sync_focus(cx);
                     }
-                    Err(e) => this.source = SourceState::Failed(e.to_string()),
+                    Err(e) => {
+                        if let Some(slot) = this.slots.get_mut(&id) {
+                            slot.state = SourceState::Failed(e.to_string());
+                        }
+                        this.sync_explorer_slots(cx);
+                    }
                 }
                 cx.notify();
             })
@@ -1024,15 +1272,12 @@ impl Workspace {
         .detach();
     }
 
-    /// Watch the explorer's session without sending anything (so no server
-    /// idle timer is reset). Once it is found closed (dropped SSH tunnel,
-    /// server restart), the status bar says so and the connection is
-    /// re-established, but only after no console holds an open transaction:
-    /// reconnecting resets the consoles' sessions, and a transaction that is
-    /// still alive must not be thrown away. Stops when the user disconnects
-    /// or connects elsewhere.
+    /// Watch a slot's explorer session without sending anything (so no server
+    /// idle timer is reset). Once it is found closed, reconnect that slot.
     fn watch_connection(
         &mut self,
+        id: String,
+        mut generation: u64,
         meta: Arc<dyn Connection>,
         config: ConnectionConfig,
         window: &mut Window,
@@ -1040,11 +1285,14 @@ impl Workspace {
     ) {
         const EVERY: std::time::Duration = std::time::Duration::from_secs(5);
         const ATTEMPTS: u32 = 12;
-        let mut generation = self.conn_gen;
         cx.spawn_in(window, async move |this, cx| {
             while !meta.is_closed() {
                 cx.background_executor().timer(EVERY).await;
-                let current = this.update(cx, |this, _| this.conn_gen == generation);
+                let current = this.update(cx, |this, _| {
+                    this.slots
+                        .get(&id)
+                        .is_some_and(|s| s.generation == generation)
+                });
                 if !matches!(current, Ok(true)) {
                     return;
                 }
@@ -1057,10 +1305,13 @@ impl Workspace {
             loop {
                 cx.background_executor().timer(EVERY).await;
                 let next = this.update_in(cx, |this, window, cx| {
-                    if this.conn_gen != generation {
-                        return false; // user action, or a reconnect succeeded
+                    let Some(slot) = this.slots.get(&id) else {
+                        return false;
+                    };
+                    if slot.generation != generation {
+                        return false;
                     }
-                    match this.source {
+                    match slot.state {
                         SourceState::Connecting(_) => return true,
                         SourceState::Connected { .. } | SourceState::Failed(_) => {}
                         SourceState::Disconnected => return false,
@@ -1068,14 +1319,24 @@ impl Workspace {
                     if attempts >= ATTEMPTS {
                         return false;
                     }
-                    let busy = this.consoles.iter().any(|c| c.read(cx).in_transaction());
+                    let busy = this.consoles.iter().any(|c| {
+                        let c = c.read(cx);
+                        c.slot_id.as_deref() == Some(id.as_str()) && c.in_transaction()
+                    });
                     if busy {
-                        return true; // wait until the console has noticed
+                        return true;
                     }
                     attempts += 1;
-                    tracing::info!("reconnecting (attempt {attempts})");
+                    tracing::info!(
+                        "reconnecting {} (attempt {attempts})",
+                        config.display_target()
+                    );
                     this.connect_with(config.clone(), window, cx);
-                    generation = this.conn_gen;
+                    generation = this
+                        .slots
+                        .get(&id)
+                        .map(|s| s.generation)
+                        .unwrap_or(generation);
                     true
                 });
                 if !matches!(next, Ok(true)) {
@@ -1086,21 +1347,18 @@ impl Workspace {
         .detach();
     }
 
-    /// Disconnect, confirming first if a console holds an open transaction.
-    fn disconnect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let open: Vec<SharedString> = self
-            .consoles
-            .iter()
-            .filter(|c| c.read(cx).in_transaction())
-            .map(|c| c.read(cx).title.clone())
-            .collect();
+    /// Disconnect a slot, confirming first if any of its consoles holds an open transaction.
+    fn disconnect_slot(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let open = self.open_transactions(id, cx);
         if open.is_empty() {
-            return self.disconnect_now(window, cx);
+            return self.disconnect_slot_now(id, window, cx);
         }
         let this = cx.entity().downgrade();
+        let id = id.to_owned();
         let names = open.join(", ");
         window.open_alert_dialog(cx, move |alert, _, _| {
             let this = this.clone();
+            let id = id.clone();
             alert
                 .ok_variant(ButtonVariant::Danger)
                 .title("Uncommitted transactions")
@@ -1108,29 +1366,139 @@ impl Workspace {
                 .show_cancel(true)
                 .ok_text("Roll back and disconnect")
                 .on_ok(move |_, window, cx| {
-                    this.update(cx, |ws, cx| ws.disconnect_now(window, cx)).ok();
+                    this.update(cx, |ws, cx| ws.disconnect_slot_now(&id, window, cx))
+                        .ok();
                     true
                 })
         });
     }
 
-    fn disconnect_now(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        for console in &self.consoles {
-            console.update(cx, |c, cx| c.set_source(None, cx));
-        }
-        self.source = SourceState::Disconnected;
-        self.conn_gen += 1;
-        self.databases.update(cx, |d, cx| d.set_source(None, cx));
-        self.explorer.update(cx, |e, cx| e.reset(cx));
+    fn disconnect_slot_now(&mut self, id: &str, _window: &mut Window, cx: &mut Context<Self>) {
+        self.release_slot(id, cx);
+        self.sync_explorer_slots(cx);
         self.sync_focus(cx);
         cx.notify();
     }
 
-    fn active_config(&self) -> Option<&ConnectionConfig> {
-        match &self.source {
-            SourceState::Connected { source, .. } => Some(source),
-            _ => None,
+    /// Titles of the consoles on slot `id` that hold an open transaction.
+    fn open_transactions(&self, id: &str, cx: &App) -> Vec<SharedString> {
+        self.consoles
+            .iter()
+            .map(|c| c.read(cx))
+            .filter(|c| c.slot_id.as_deref() == Some(id) && c.in_transaction())
+            .map(|c| c.title.clone())
+            .collect()
+    }
+
+    /// Close slot `id`'s sessions and stop its watcher, without touching the tree.
+    fn release_slot(&mut self, id: &str, cx: &mut Context<Self>) {
+        for console in &self.consoles {
+            console.update(cx, |c, cx| {
+                if c.slot_id.as_deref() == Some(id) {
+                    c.set_source(None, cx);
+                }
+            });
         }
+        if let Some(slot) = self.slots.get_mut(id) {
+            slot.state = SourceState::Disconnected;
+            slot.generation += 1;
+            slot.databases.update(cx, |d, cx| d.set_source(None, cx));
+        }
+        self.explorer.update(cx, |e, cx| e.reset_connection(id, cx));
+    }
+
+    fn ensure_slot(
+        &mut self,
+        config: ConnectionConfig,
+        cx: &mut Context<Self>,
+    ) -> &mut ConnectionSlot {
+        let id = slot_id(&config);
+        if config.id.is_empty() && !self.adhoc_order.contains(&id) {
+            self.adhoc_order.push(id.clone());
+        }
+        self.slots
+            .entry(id.clone())
+            .or_insert_with(|| ConnectionSlot {
+                id,
+                config,
+                state: SourceState::Disconnected,
+                databases: cx.new(Databases::new),
+                generation: 0,
+            })
+    }
+
+    fn active_slot(&self) -> Option<&ConnectionSlot> {
+        self.active_conn
+            .as_deref()
+            .and_then(|id| self.slots.get(id))
+    }
+
+    fn active_source(&self) -> Option<&Arc<Source>> {
+        self.active_slot()?.source()
+    }
+
+    fn active_config(&self) -> Option<&ConnectionConfig> {
+        let slot = self.active_slot()?;
+        slot.is_connected().then(|| slot.config())
+    }
+
+    fn active_databases(&self) -> Entity<Databases> {
+        self.active_slot()
+            .map(|s| s.databases.clone())
+            .unwrap_or_else(|| self.empty_databases.clone())
+    }
+
+    fn sync_explorer_slots(&mut self, cx: &mut Context<Self>) {
+        let saved: Vec<ConnectionConfig> = self
+            .connections
+            .read(cx)
+            .list()
+            .into_iter()
+            .cloned()
+            .collect();
+        // A saved connection that was deleted: close its session (and its
+        // watcher) and drop the slot, since its row is gone from the tree.
+        let stale: Vec<String> = self
+            .slots
+            .keys()
+            .filter(|id| {
+                !self.adhoc_order.contains(id) && !saved.iter().any(|c| &slot_id(c) == *id)
+            })
+            .cloned()
+            .collect();
+        for id in &stale {
+            self.release_slot(id, cx);
+            // Its consoles stay open, detached: the connection is gone.
+            for console in &self.consoles {
+                console.update(cx, |c, _| {
+                    if c.slot_id.as_deref() == Some(id.as_str()) {
+                        c.slot_id = None;
+                        c.connection = None;
+                    }
+                });
+            }
+            self.slots.remove(id);
+            if self.active_conn.as_deref() == Some(id.as_str()) {
+                self.active_conn = None;
+            }
+        }
+        if !stale.is_empty() {
+            self.sync_focus(cx);
+        }
+        let mut out = Vec::with_capacity(saved.len() + self.adhoc_order.len());
+        for cfg in saved {
+            let slot = self.ensure_slot(cfg.clone(), cx);
+            slot.config = cfg;
+            out.push(snapshot_slot(slot, false));
+        }
+        for id in &self.adhoc_order {
+            if let Some(slot) = self.slots.get(id) {
+                out.push(snapshot_slot(slot, true));
+            }
+        }
+        let active = self.active_conn.clone();
+        self.explorer
+            .update(cx, |e, cx| e.set_slots(out, active, cx));
     }
 
     fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1192,20 +1560,26 @@ impl Workspace {
         });
     }
 
-    /// Show a table's rows: in the active console when it works in that
-    /// database, otherwise in a new console switched to it.
+    /// Show a table's rows: in the existing tab for `(conn_id, database, table)`
+    /// or in a new console bound to `conn_id`.
     fn open_table(
         &mut self,
+        conn_id: &str,
         database: Option<String>,
         schema: &str,
         table: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !matches!(self.source, SourceState::Connected { .. }) {
+        let Some(slot) = self.slots.get(conn_id) else {
+            return;
+        };
+        if !slot.is_connected() {
             return;
         }
-        let meta = self.databases.read(cx).default_metadata();
+        let databases = slot.databases.clone();
+        self.active_conn = Some(conn_id.to_owned());
+        let meta = databases.read(cx).default_metadata();
         let meta = meta.read(cx);
         let sql = format!(
             "SELECT * FROM {}.{} LIMIT {}",
@@ -1215,12 +1589,10 @@ impl Workspace {
         );
         let key = format!("{schema}.{table}");
 
-        // Already open: bring its console back (a rerun could throw away
-        // edits staged there), and fetch only if it shows nothing yet.
-        let existing = self
-            .consoles
-            .iter()
-            .position(|c| c.read(cx).opened_for(database.as_deref(), &key, cx));
+        let existing = self.consoles.iter().position(|c| {
+            let c = c.read(cx);
+            c.slot_id.as_deref() == Some(conn_id) && c.opened_for(database.as_deref(), &key, cx)
+        });
         if let Some(ix) = existing {
             self.activate(ix, cx);
             let console = self.consoles[ix].clone();
@@ -1230,8 +1602,6 @@ impl Workspace {
             return;
         }
 
-        // One console per table, named after it (`schema.table` when another
-        // open table has the same name).
         let clash = self.consoles.iter().any(|c| {
             let c = c.read(cx);
             c.table
@@ -1240,36 +1610,28 @@ impl Workspace {
         });
         let title = if clash { key.clone() } else { table.to_owned() };
         self.add_console(Some(title), "", None, window, cx);
-        let console = self.active_console().clone();
-        let as_console = settings(cx).query.open_tables_as_console;
-        console.update(cx, |c, cx| {
-            c.set_database(database, window, cx);
-            if as_console {
-                c.table = Some(key);
-                c.insert_statement(&sql, window, cx);
-                c.run_sql(sql, window, cx);
-            } else {
-                c.set_table_view(schema, table, "", "", window, cx);
-                c.refresh_table(window, cx);
-            }
-        });
+        if let Some(console) = self.active_console().cloned() {
+            let as_console = settings(cx).query.open_tables_as_console;
+            console.update(cx, |c, cx| {
+                c.set_database(database, window, cx);
+                if as_console {
+                    c.table = Some(key);
+                    c.insert_statement(&sql, window, cx);
+                    c.run_sql(sql, window, cx);
+                } else {
+                    c.set_table_view(schema, table, "", "", window, cx);
+                    c.refresh_table(window, cx);
+                }
+            });
+        }
+        self.sync_focus(cx);
         self.schedule_autosave(cx);
     }
 
     // ----- rendering ------------------------------------------------------
 
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let connecting = matches!(self.source, SourceState::Connecting(_));
-        let connected = matches!(self.source, SourceState::Connected { .. });
         let ai_open = self.ai_open;
-        let has_saved = !self.connections.read(cx).list().is_empty();
-        let accent = self
-            .active_config()
-            .and_then(|c| environment_color(c.environment, cx));
-        let active_kind = self.active_config().map(|c| c.kind).or_else(|| {
-            let id = self.conn_select.read(cx).selected_value()?;
-            self.connections.read(cx).get(id).map(|c| c.kind)
-        });
 
         h_flex()
             .gap_2()
@@ -1277,59 +1639,6 @@ impl Workspace {
             .py_2()
             .border_b_1()
             .border_color(cx.theme().border)
-            .when_some(accent, |this, color| this.border_t_2().border_color(color))
-            .child(
-                h_flex()
-                    .size_5()
-                    .flex_shrink_0()
-                    .justify_center()
-                    .child(match active_kind {
-                        Some(kind) => crate::assets::driver_icon(kind).size_4(),
-                        None => gpui_kit::component::Icon::new(IconName::Database)
-                            .size_4()
-                            .text_color(cx.theme().muted_foreground),
-                    }),
-            )
-            .child(
-                div().w(px(280.)).child(
-                    Select::new(&self.conn_select)
-                        .cursor_pointer()
-                        .small()
-                        .placeholder(if has_saved {
-                            "Choose a connection"
-                        } else {
-                            "No saved connections"
-                        })
-                        .disabled(connected || connecting)
-                        .pointer_if(!(connected || connecting)),
-                ),
-            )
-            .child(
-                Button::new("connect")
-                    .cursor_pointer()
-                    .small()
-                    .icon(if connected {
-                        IconName::Unplug
-                    } else {
-                        IconName::Plug
-                    })
-                    .label(if connecting {
-                        "Connecting…"
-                    } else if connected {
-                        "Disconnect"
-                    } else {
-                        "Connect"
-                    })
-                    .disabled(connecting)
-                    .pointer_if(!connecting)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if connected {
-                            this.disconnect(window, cx);
-                        } else {
-                            this.connect_selected(window, cx);
-                        }
-                    })),
-            )
             .child(
                 Button::new("manage")
                     .cursor_pointer()
@@ -1339,9 +1648,19 @@ impl Workspace {
                     .label("Connections")
                     .tooltip("Add, edit or test saved connections")
                     .on_click(cx.listener(|this, _, window, cx| {
-                        let id = this.conn_select.read(cx).selected_value().cloned();
+                        let id = this.active_conn.clone();
                         this.open_manager(id, None, window, cx);
                     })),
+            )
+            .child(
+                Button::new("new-console-btn")
+                    .cursor_pointer()
+                    .small()
+                    .ghost()
+                    .icon(crate::icons::CONSOLE)
+                    .label("New Console")
+                    .tooltip(concat!("New console (", crate::primary_label!("T"), ")"))
+                    .on_click(cx.listener(|this, _, window, cx| this.new_console(window, cx))),
             )
             .child(div().w_px().h_5().mx_1().bg(cx.theme().border))
             .child(
@@ -1415,16 +1734,30 @@ impl Workspace {
 
     fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        let multi_conn = self.slots.values().filter(|s| s.is_connected()).count() > 1;
         let tabs = self.consoles.iter().enumerate().map(|(ix, console)| {
             let c = console.read(cx);
             let active = ix == self.active && self.active_tool.is_none();
-            let marker = if c.is_running() {
-                Some(("⟳", theme.muted_foreground))
-            } else if c.in_transaction() {
-                Some(("●", theme.warning))
-            } else {
-                None
-            };
+            let running = c.is_running();
+            let in_tx = !running && c.in_transaction();
+            let env_tag = c.source().and_then(|s| environment_tag(s.environment, cx));
+            let switchable = c
+                .slot_id
+                .as_deref()
+                .and_then(|id| self.slots.get(id))
+                .is_some_and(|s| s.databases.read(cx).switchable());
+            let conn_label = c
+                .source()
+                .map(|s| {
+                    let name = s.display_name();
+                    match c.database() {
+                        Some(db) if multi_conn => format!("[{name} · {db}]"),
+                        Some(db) if switchable => format!("[{db}]"),
+                        _ if multi_conn => format!("[{name}]"),
+                        _ => String::new(),
+                    }
+                })
+                .filter(|s| !s.is_empty());
             h_flex()
                 .id(("console-tab", ix))
                 .gap_1()
@@ -1437,10 +1770,22 @@ impl Workspace {
                 .border_color(theme.border)
                 .when(active, |this| this.bg(theme.background).font_semibold())
                 .when(!active, |this| this.text_color(theme.muted_foreground))
-                .when_some(marker, |this, (m, color)| {
-                    this.child(div().text_color(color).child(m))
+                .children(env_tag)
+                .when(running, |this| {
+                    this.child(Spinner::new().xsmall().color(theme.primary))
+                })
+                .when(in_tx, |this| {
+                    this.child(div().text_color(theme.warning).child("●"))
                 })
                 .child(c.title.clone())
+                .when_some(conn_label, |this, lbl| {
+                    this.child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(lbl),
+                    )
+                })
                 .child(
                     Button::new(("close-console", ix))
                         .cursor_pointer()
@@ -1458,6 +1803,7 @@ impl Workspace {
         let tabs = tabs.map(move |tab| tab.when(!console_active, |t| t.font_normal()));
         let tool_tabs = self.tools.iter().enumerate().map(|(ix, tool)| {
             let active = self.active_tool == Some(ix);
+            let badge = tool.conn_badge.as_ref().filter(|_| multi_conn);
             h_flex()
                 .id(("tool-tab", ix))
                 .gap_1()
@@ -1470,7 +1816,16 @@ impl Workspace {
                 .border_color(theme.border)
                 .when(active, |this| this.bg(theme.background).font_semibold())
                 .when(!active, |this| this.text_color(theme.muted_foreground))
+                .children(badge.and_then(|(_, env)| environment_tag(*env, cx)))
                 .child(tool.title.clone())
+                .when_some(badge, |this, (name, _)| {
+                    this.child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("[{name}]")),
+                    )
+                })
                 .child(
                     Button::new(("close-tool", ix))
                         .cursor_pointer()
@@ -1484,16 +1839,26 @@ impl Workspace {
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.active_tool = Some(ix);
+                    if let Some(cid) = this.tools.get(ix).and_then(|t| t.conn_id.clone()) {
+                        this.active_conn = Some(cid.clone());
+                        this.explorer
+                            .update(cx, |e, cx| e.follow_console(Some(cid), None, None, cx));
+                    }
                     cx.notify();
                 }))
         });
 
+        if self.consoles.is_empty() && self.tools.is_empty() {
+            return div().into_any_element();
+        }
+
         // Bring a newly active tab into view (it may be past the right edge).
-        let active_tab = match self.active_tool {
-            Some(t) => self.consoles.len() + t,
-            None => self.active,
-        };
-        if self.tab_shown.replace(Some(active_tab)) != Some(active_tab) {
+        if let Some(active_tab) = match self.active_tool {
+            Some(t) => Some(self.consoles.len() + t),
+            None if !self.consoles.is_empty() => Some(self.active),
+            None => None,
+        } && self.tab_shown.replace(Some(active_tab)) != Some(active_tab)
+        {
             self.tab_scroll.scroll_to_item(active_tab);
         }
 
@@ -1512,50 +1877,40 @@ impl Workspace {
                     .children(tabs.map(|t| t.flex_shrink_0()))
                     .children(tool_tabs.map(|t| t.flex_shrink_0())),
             )
-            .child(
-                Button::new("new-console")
-                    .cursor_pointer()
-                    .xsmall()
-                    .ghost()
-                    .icon(IconName::Plus)
-                    .tooltip(concat!("New console (", crate::primary_label!("T"), ")"))
-                    .on_click(cx.listener(|this, _, window, cx| this.new_console(window, cx))),
-            )
+            .into_any_element()
     }
 
     fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let mut badges: Vec<(String, Hsla)> = Vec::new();
-        let (text, color): (String, Hsla) = match &self.source {
-            SourceState::Disconnected => ("Disconnected".into(), theme.muted_foreground),
-            SourceState::Connecting(name) => {
+        let mut env_tag = None;
+        let mut crumbs: Vec<(String, Option<String>)> = Vec::new();
+        let mut suffix: Option<String> = None;
+        let state = self.active_slot().map(|s| &s.state);
+        let connecting = matches!(state, Some(SourceState::Connecting(_)));
+        let (text, color): (String, Hsla) = match state {
+            None | Some(SourceState::Disconnected) => {
+                ("Disconnected".into(), theme.muted_foreground)
+            }
+            Some(SourceState::Connecting(name)) => {
                 (format!("Connecting to {name}…"), theme.muted_foreground)
             }
-            SourceState::Connected {
+            Some(SourceState::Connected {
                 source,
                 version,
                 meta,
-            } => {
-                let config: &ConnectionConfig = source;
-                let target = crate::console::target_in(
-                    config,
-                    self.active_console().read(cx).database().as_deref(),
-                );
+            }) => {
+                let config: &ConnectionConfig = source.as_ref();
+                let active_console = self.active_console().map(|c| c.read(cx));
+                let db = active_console.and_then(|c| c.effective_database(cx));
+                let conn_id = (!config.id.is_empty()).then(|| config.id.clone());
                 if let Some(ssh) = source.ssh_label() {
                     badges.push((format!("SSH {ssh}"), theme.info));
                 }
-                if let Some(color) = environment_color(config.environment, cx) {
-                    badges.push((config.environment.to_string().to_uppercase(), color));
-                }
+                env_tag = environment_tag(config.environment, cx);
                 if config.read_only {
                     badges.push(("READ-ONLY".into(), theme.muted_foreground));
                 }
-                // An unnamed connection's name is its target: say it once.
-                let text = if config.name.trim().is_empty() {
-                    format!("● {target} — {version}")
-                } else {
-                    format!("● {} — {} — {version}", config.display_name(), target)
-                };
                 if meta.is_closed() {
                     let text = format!(
                         "● {} — connection lost; reconnecting…",
@@ -1563,10 +1918,18 @@ impl Workspace {
                     );
                     (text, theme.warning)
                 } else {
-                    (text, theme.success)
+                    crumbs.push((config.display_name(), conn_id));
+                    if let Some(db) = db {
+                        crumbs.push((short_database_name(&db), None));
+                    }
+                    if let Some(table) = active_console.and_then(|c| c.table.clone()) {
+                        crumbs.push((table, None));
+                    }
+                    suffix = Some(format!("— {version}"));
+                    (String::new(), theme.success)
                 }
             }
-            SourceState::Failed(e) => (format!("Connection failed: {e}"), theme.danger),
+            Some(SourceState::Failed(e)) => (format!("Connection failed: {e}"), theme.danger),
         };
         h_flex()
             .gap_2()
@@ -1576,6 +1939,7 @@ impl Workspace {
             .border_color(theme.border)
             .bg(theme.title_bar)
             .text_xs()
+            .children(env_tag)
             .children(badges.into_iter().map(|(label, color)| {
                 div()
                     .px_1p5()
@@ -1586,7 +1950,315 @@ impl Workspace {
                     .font_semibold()
                     .child(label)
             }))
-            .child(div().text_color(color).truncate().child(text))
+            .when(crumbs.is_empty(), |this| {
+                this.child(
+                    h_flex()
+                        .gap_1p5()
+                        .items_center()
+                        .when(connecting, |row| {
+                            row.child(Spinner::new().xsmall().color(theme.primary))
+                        })
+                        .child(div().text_color(color).truncate().child(text)),
+                )
+            })
+            .when(!crumbs.is_empty(), |this| {
+                let mut row = h_flex().gap_1().items_center().min_w_0();
+                row = row.child(div().text_color(color).child("●"));
+                for (ix, (label, conn_id)) in crumbs.into_iter().enumerate() {
+                    if ix > 0 {
+                        row = row.child(div().text_color(theme.muted_foreground).child("›"));
+                    }
+                    let btn = div()
+                        .id(("status-crumb", ix))
+                        .cursor_pointer()
+                        .text_color(color)
+                        .hover(|s| s.underline())
+                        .child(label)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if let Some(id) = conn_id.clone() {
+                                this.open_manager(Some(id), None, window, cx);
+                            } else {
+                                this.explorer.update(cx, |e, cx| e.locate_active(cx));
+                            }
+                        }));
+                    row = row.child(btn);
+                }
+                if let Some(ver) = suffix {
+                    row = row.child(
+                        div()
+                            .text_color(theme.muted_foreground)
+                            .truncate()
+                            .child(ver),
+                    );
+                }
+                this.child(row)
+            })
+            .child(div().flex_1())
+            .child(self.render_status_update(cx))
+    }
+
+    fn render_status_update(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let Some(updater) = cx
+            .try_global::<crate::updater::AppUpdater>()
+            .map(|g| g.0.clone())
+        else {
+            return div().into_any_element();
+        };
+        let state = updater.read(cx).state().clone();
+        let current = rowlens_updater::current_version();
+
+        match state {
+            crate::updater::UpdateState::Checking => h_flex()
+                .gap_1()
+                .items_center()
+                .text_color(theme.muted_foreground)
+                .child(Spinner::new().xsmall().color(theme.primary))
+                .child("Checking for updates…")
+                .into_any_element(),
+            crate::updater::UpdateState::Available(rel) => Button::new("status-update-now")
+                .cursor_pointer()
+                .xsmall()
+                .primary()
+                .icon(crate::icons::DUMP)
+                .label(format!("Update to v{}", rel.version))
+                .tooltip("Download and install the new version, then restart Rowlens")
+                .on_click(move |_, window, cx| {
+                    crate::updater::request_install(&updater, window, cx);
+                })
+                .into_any_element(),
+            crate::updater::UpdateState::Downloading {
+                downloaded, total, ..
+            } => {
+                let progress = match total {
+                    Some(t) if t > 0 => {
+                        let pct = (downloaded.saturating_mul(100) / t).min(100);
+                        format!("Updating… {pct}%")
+                    }
+                    _ => format!("Updating… {}", crate::updater::format_bytes(downloaded)),
+                };
+                h_flex()
+                    .gap_1()
+                    .items_center()
+                    .text_color(theme.primary)
+                    .child(Spinner::new().xsmall().color(theme.primary))
+                    .child(progress)
+                    .into_any_element()
+            }
+            crate::updater::UpdateState::UpToDate => Button::new("status-check-updates")
+                .cursor_pointer()
+                .xsmall()
+                .ghost()
+                .icon(crate::icons::REFRESH)
+                .label(format!("v{current} • Up to date"))
+                .tooltip("Check for updates again")
+                .on_click(move |_, _, cx| {
+                    updater.update(cx, |u, cx| u.check(true, cx));
+                })
+                .into_any_element(),
+            crate::updater::UpdateState::NoReleases => Button::new("status-check-updates")
+                .cursor_pointer()
+                .xsmall()
+                .ghost()
+                .icon(crate::icons::REFRESH)
+                .label(format!("v{current} • No releases yet"))
+                .tooltip("Check for updates")
+                .on_click(move |_, _, cx| {
+                    updater.update(cx, |u, cx| u.check(true, cx));
+                })
+                .into_any_element(),
+            crate::updater::UpdateState::Error(_) => Button::new("status-check-updates")
+                .cursor_pointer()
+                .xsmall()
+                .ghost()
+                .icon(crate::icons::REFRESH)
+                .label(format!("v{current} • Retry update check"))
+                .tooltip("Update check failed — click to retry")
+                .on_click(move |_, _, cx| {
+                    updater.update(cx, |u, cx| u.check(true, cx));
+                })
+                .into_any_element(),
+            crate::updater::UpdateState::Idle => Button::new("status-check-updates")
+                .cursor_pointer()
+                .xsmall()
+                .ghost()
+                .icon(crate::icons::REFRESH)
+                .label(format!("v{current} • Check for Updates"))
+                .tooltip("Check GitHub Releases for a newer version")
+                .on_click(move |_, _, cx| {
+                    updater.update(cx, |u, cx| u.check(true, cx));
+                })
+                .into_any_element(),
+        }
+    }
+
+    fn render_update_banner(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(updater) = cx
+            .try_global::<crate::updater::AppUpdater>()
+            .map(|g| g.0.clone())
+        else {
+            return div().into_any_element();
+        };
+        let u = updater.read(cx);
+        if !u.show_banner() {
+            return div().into_any_element();
+        }
+        let theme = cx.theme();
+        let current = rowlens_updater::current_version();
+
+        match u.state().clone() {
+            crate::updater::UpdateState::Available(rel) => {
+                let ver = rel.version.clone();
+                let html_url = rel.html_url.clone();
+                let u_install = updater.clone();
+                let u_skip = updater.clone();
+                let u_dismiss = updater.clone();
+
+                h_flex()
+                    .w_full()
+                    .gap_2()
+                    .px_3()
+                    .py_1p5()
+                    .bg(theme.info.opacity(0.12))
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .items_center()
+                    .child(
+                        gpui_kit::component::Icon::new(crate::icons::DUMP)
+                            .size_4()
+                            .text_color(theme.info),
+                    )
+                    .child(div().text_sm().font_medium().child(format!(
+                        "Rowlens v{} is available (current: v{}).",
+                        rel.version, current
+                    )))
+                    .child(div().flex_1())
+                    .when(!html_url.is_empty(), |row| {
+                        let url = html_url.clone();
+                        row.child(
+                            Button::new("banner-release-notes")
+                                .cursor_pointer()
+                                .small()
+                                .ghost()
+                                .label("Release Notes")
+                                .on_click(move |_, _, cx| cx.open_url(&url)),
+                        )
+                    })
+                    .child(
+                        Button::new("banner-skip-version")
+                            .cursor_pointer()
+                            .small()
+                            .ghost()
+                            .label("Skip")
+                            .on_click(move |_, _, cx| {
+                                let v = ver.clone();
+                                u_skip.update(cx, |u, cx| u.skip_version(v, cx));
+                            }),
+                    )
+                    .child(
+                        Button::new("banner-update-now")
+                            .cursor_pointer()
+                            .small()
+                            .primary()
+                            .icon(crate::icons::DUMP)
+                            .label("Update & Restart")
+                            .on_click(move |_, window, cx| {
+                                crate::updater::request_install(&u_install, window, cx);
+                            }),
+                    )
+                    .child(
+                        Button::new("banner-dismiss")
+                            .cursor_pointer()
+                            .xsmall()
+                            .ghost()
+                            .icon(IconName::Close)
+                            .tooltip("Dismiss")
+                            .on_click(move |_, _, cx| {
+                                u_dismiss.update(cx, |u, cx| u.dismiss_banner(cx));
+                            }),
+                    )
+                    .into_any_element()
+            }
+            crate::updater::UpdateState::Downloading {
+                release,
+                downloaded,
+                total,
+            } => {
+                let progress = match total {
+                    Some(t) if t > 0 => {
+                        let pct = (downloaded.saturating_mul(100) / t).min(100);
+                        format!(
+                            "Downloading Rowlens v{}… {} / {} ({pct}%)",
+                            release.version,
+                            crate::updater::format_bytes(downloaded),
+                            crate::updater::format_bytes(t),
+                        )
+                    }
+                    _ => format!(
+                        "Downloading Rowlens v{}… {}",
+                        release.version,
+                        crate::updater::format_bytes(downloaded)
+                    ),
+                };
+                h_flex()
+                    .w_full()
+                    .gap_2()
+                    .px_3()
+                    .py_1p5()
+                    .bg(theme.info.opacity(0.12))
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .items_center()
+                    .child(Spinner::new().xsmall().color(theme.primary))
+                    .child(div().text_sm().child(progress))
+                    .into_any_element()
+            }
+            _ => div().into_any_element(),
+        }
+    }
+    fn render_empty_workspace(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        v_flex()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .p_6()
+            .child(
+                gpui_kit::component::Icon::new(crate::icons::CONSOLE)
+                    .size_10()
+                    .text_color(theme.muted_foreground),
+            )
+            .child(
+                div()
+                    .text_base()
+                    .font_semibold()
+                    .text_color(theme.foreground)
+                    .child("No consoles open"),
+            )
+            .child(
+                div()
+                    .max_w(px(360.))
+                    .text_center()
+                    .whitespace_normal()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(concat!(
+                        "Open a new SQL console (",
+                        crate::primary_label!("T"),
+                        ") or select a table from the Explorer."
+                    )),
+            )
+            .child(
+                Button::new("empty-new-console")
+                    .cursor_pointer()
+                    .small()
+                    .primary()
+                    .icon(crate::icons::CONSOLE)
+                    .label("New Console")
+                    .on_click(cx.listener(|this, _, window, cx| this.new_console(window, cx))),
+            )
+            .into_any_element()
     }
 }
 
@@ -1623,44 +2295,33 @@ const TOOL_ENTRIES: &[(&str, IconName, OpenTool)] = &[
     ),
 ];
 
-fn connection_choices(connections: &Connections) -> Vec<Choice<String>> {
-    connections
-        .list()
-        .into_iter()
-        .map(|c| {
-            let title = match &c.group {
-                Some(group) => format!("{group} / {}", c.display_name()),
-                None => c.display_name(),
-            };
-            Choice::new(c.id.clone(), title)
-        })
-        .collect()
-}
-
 impl Render for Workspace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let content: AnyView = match self.active_tool.and_then(|ix| self.tools.get(ix)) {
-            Some(tool) => tool.view.clone(),
-            None => self.active_console().clone().into(),
+        let content: AnyElement = match self.active_tool.and_then(|ix| self.tools.get(ix)) {
+            Some(tool) => tool.view.clone().into_any_element(),
+            None => match self.active_console() {
+                Some(console) => AnyView::from(console.clone()).into_any_element(),
+                None => self.render_empty_workspace(cx),
+            },
         };
         v_flex()
             .id("workspace")
             .key_context("Workspace")
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &RunStatement, window, cx| {
-                this.active_console()
-                    .clone()
-                    .update(cx, |c, cx| c.run_statement(window, cx));
+                if let Some(c) = this.active_console().cloned() {
+                    c.update(cx, |c, cx| c.run_statement(window, cx));
+                }
             }))
             .on_action(cx.listener(|this, _: &RunScript, window, cx| {
-                this.active_console()
-                    .clone()
-                    .update(cx, |c, cx| c.run_script(window, cx));
+                if let Some(c) = this.active_console().cloned() {
+                    c.update(cx, |c, cx| c.run_script(window, cx));
+                }
             }))
             .on_action(cx.listener(|this, _: &CancelQuery, _, cx| {
-                this.active_console()
-                    .clone()
-                    .update(cx, |c, cx| c.cancel(cx));
+                if let Some(c) = this.active_console().cloned() {
+                    c.update(cx, |c, cx| c.cancel(cx));
+                }
             }))
             .on_action(cx.listener(|this, _: &NewConsole, window, cx| this.new_console(window, cx)))
             .on_action(
@@ -1676,33 +2337,34 @@ impl Render for Workspace {
                 },
             ))
             .on_action(cx.listener(|this, _: &FormatSql, window, cx| {
-                this.active_console()
-                    .clone()
-                    .update(cx, |c, cx| c.format_sql(window, cx));
+                if let Some(c) = this.active_console().cloned() {
+                    c.update(cx, |c, cx| c.format_sql(window, cx));
+                }
             }))
             .on_action(cx.listener(|this, _: &RenameSymbol, window, cx| {
-                this.active_console()
-                    .clone()
-                    .update(cx, |c, cx| c.rename_symbol(window, cx));
+                if let Some(c) = this.active_console().cloned() {
+                    c.update(cx, |c, cx| c.rename_symbol(window, cx));
+                }
             }))
             .on_action(cx.listener(|this, _: &AskAi, window, cx| this.open_ai(window, cx)))
             .on_action(
                 cx.listener(|this, _: &AddBookmark, window, cx| this.add_bookmark(window, cx)),
             )
             .on_action(cx.listener(|this, _: &ExplainAnalyze, window, cx| {
-                this.active_console()
-                    .clone()
-                    .update(cx, |c, cx| c.explain_analyze(window, cx));
+                if let Some(c) = this.active_console().cloned() {
+                    c.update(cx, |c, cx| c.explain_analyze(window, cx));
+                }
             }))
             .on_action(cx.listener(|this, _: &ExplainQuery, window, cx| {
-                this.active_console()
-                    .clone()
-                    .update(cx, |c, cx| c.explain_statement(window, cx));
+                if let Some(c) = this.active_console().cloned() {
+                    c.update(cx, |c, cx| c.explain_statement(window, cx));
+                }
             }))
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(self.render_toolbar(cx))
+            .child(self.render_update_banner(cx))
             .child(
                 div().flex_1().min_h_0().child(
                     h_resizable("main")
@@ -1731,5 +2393,49 @@ impl Render for Workspace {
                 ),
             )
             .child(self.render_status_bar(cx))
+    }
+}
+
+fn snapshot_slot(slot: &ConnectionSlot, adhoc: bool) -> ExplorerSlot {
+    let state = match &slot.state {
+        SourceState::Disconnected => ExplorerSlotState::Disconnected,
+        SourceState::Connecting(_) => ExplorerSlotState::Connecting,
+        SourceState::Connected { version, .. } => ExplorerSlotState::Connected {
+            version: version.clone(),
+        },
+        SourceState::Failed(e) => ExplorerSlotState::Failed(e.clone()),
+    };
+    ExplorerSlot {
+        id: slot.id.clone(),
+        config: slot.config.clone(),
+        state,
+        databases: slot.databases.clone(),
+        adhoc,
+    }
+}
+
+/// A database name short enough for the status bar: a SQLite database is a
+/// file path, so only its file name is shown.
+fn short_database_name(db: &str) -> String {
+    if db.contains(['/', '\\'])
+        && let Some(name) = std::path::Path::new(db).file_name()
+    {
+        return name.to_string_lossy().into_owned();
+    }
+    db.to_owned()
+}
+
+#[cfg(test)]
+mod short_name_tests {
+    use super::short_database_name;
+
+    #[test]
+    fn sqlite_paths_show_only_the_file_name() {
+        assert_eq!(
+            short_database_name("/tmp/data/analytics.db"),
+            "analytics.db"
+        );
+        assert_eq!(short_database_name("shop"), "shop");
+        assert_eq!(short_database_name("main"), "main");
     }
 }

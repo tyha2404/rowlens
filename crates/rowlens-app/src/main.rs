@@ -30,8 +30,10 @@ mod restore_view;
 mod results;
 mod runtime;
 mod settings;
+mod slots;
 mod table_designer;
 mod tools;
+mod updater;
 mod workspace;
 
 use gpui_kit::*;
@@ -149,6 +151,7 @@ fn main() {
         None => {}
     }
     let log_path = init_logging();
+    rowlens_updater::cleanup_old_binaries();
     tracing::info!(
         "Rowlens {} starting (log: {})",
         env!("CARGO_PKG_VERSION"),
@@ -199,6 +202,8 @@ fn main() {
 
             let window_state = loaded.window;
             cx.set_global(settings::AppSettings(loaded.clone()));
+            let updater_entity = cx.new(|_| updater::Updater::new());
+            cx.set_global(updater::AppUpdater(updater_entity));
             if let Some(e) = settings_error.clone() {
                 cx.set_global(settings::SettingsLoadError(e));
             }

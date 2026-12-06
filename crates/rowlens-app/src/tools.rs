@@ -33,6 +33,10 @@ pub struct ToolTab {
     /// Identity: opening a tool with the same key focuses the existing tab.
     pub key: String,
     pub title: SharedString,
+    /// Connection slot this tool belongs to (if any).
+    pub conn_id: Option<String>,
+    /// Short connection badge shown on the tab (`(label, environment)`).
+    pub conn_badge: Option<(SharedString, rowlens_core::Environment)>,
     pub view: AnyView,
     pub _subscription: Subscription,
 }

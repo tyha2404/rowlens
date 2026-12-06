@@ -282,6 +282,37 @@ impl Source {
     }
 }
 
+/// Short label for an environment badge (`DEV` / `STG` / `PROD`).
+pub fn environment_badge(env: Environment) -> Option<&'static str> {
+    match env {
+        Environment::None => None,
+        Environment::Development => Some("DEV"),
+        Environment::Staging => Some("STG"),
+        Environment::Production => Some("PROD"),
+    }
+}
+
+/// The `DEV` / `STG` / `PROD` badge shown in the explorer and consoles.
+/// Fixed width, so badges line up in a column whatever the label.
+pub fn environment_tag(env: Environment, cx: &App) -> Option<gpui::Div> {
+    let color = environment_color(env, cx)?;
+    let label = environment_badge(env)?;
+    Some(
+        gpui::div()
+            .flex_shrink_0()
+            .w(gpui::px(26.))
+            .flex()
+            .justify_center()
+            .rounded_sm()
+            .bg(color.opacity(0.15))
+            .text_size(gpui::px(8.))
+            .line_height(gpui::px(12.))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_color(color)
+            .child(label),
+    )
+}
+
 /// Accent color for an environment, if it has one.
 pub fn environment_color(env: Environment, cx: &App) -> Option<Hsla> {
     let theme = cx.theme();

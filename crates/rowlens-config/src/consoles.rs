@@ -46,16 +46,26 @@ impl SavedConsoles {
     /// app must start even if this file is damaged). A damaged file is first
     /// copied to `consoles.toml.bak`, since the next save replaces it.
     pub fn load(path: &std::path::Path) -> Self {
+        Self::try_load(path).unwrap_or_default()
+    }
+
+    /// Like [`load`](Self::load), but `None` when the file is missing,
+    /// unreadable or damaged, so a caller can tell "the user closed every
+    /// console" (`Some` with no consoles) from "nothing was saved".
+    pub fn try_load(path: &std::path::Path) -> Option<Self> {
         match fs::read_to_string(path) {
-            Ok(text) => toml::from_str(&text).unwrap_or_else(|e| {
-                tracing::warn!("ignoring {}: {e}", path.display());
-                crate::store::backup_damaged(path);
-                Self::default()
-            }),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Self::default(),
+            Ok(text) => match toml::from_str(&text) {
+                Ok(saved) => Some(saved),
+                Err(e) => {
+                    tracing::warn!("ignoring {}: {e}", path.display());
+                    crate::store::backup_damaged(path);
+                    None
+                }
+            },
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => {
                 tracing::warn!("cannot read {}: {e}", path.display());
-                Self::default()
+                None
             }
         }
     }
@@ -89,6 +99,20 @@ mod tests {
         let text = "active = 0\n[[consoles]]\ntitle = \"t\"\ntext = \"\"\ntable = \"main.x\"\n";
         let saved: SavedConsoles = toml::from_str(text).unwrap();
         assert_eq!(saved.consoles[0].connection, None);
+    }
+
+    #[test]
+    fn try_load_tells_empty_from_missing_or_damaged() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("consoles.toml");
+        assert_eq!(SavedConsoles::try_load(&path), None);
+        SavedConsoles::default().save(&path).unwrap();
+        assert_eq!(
+            SavedConsoles::try_load(&path),
+            Some(SavedConsoles::default())
+        );
+        fs::write(&path, "consoles = 3").unwrap();
+        assert_eq!(SavedConsoles::try_load(&path), None);
     }
 
     #[test]

@@ -18,7 +18,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rowlens_core::{ConnectionConfig, DriverKind, Environment, SshAuth, SshConfig, SslMode};
 
-use crate::connections::{self, Connections, Source, environment_color};
+use crate::connections::{self, Connections, Source, environment_tag};
 
 /// A choice in one of the form's dropdowns.
 #[derive(Clone)]
@@ -683,7 +683,21 @@ impl ConnectionManager {
         };
         if !self.confirm_delete {
             self.confirm_delete = true;
-            self.status = Status::Error("Click Delete again to remove this connection.".into());
+            let open = cx
+                .try_global::<crate::updater::OpenTransactions>()
+                .map(|g| g.0.clone())
+                .map(|f| f(Some(&id), cx))
+                .unwrap_or_default();
+            let msg = if open.is_empty() {
+                "Click Delete again to remove this connection.".to_string()
+            } else {
+                let titles: Vec<&str> = open.iter().map(|t| t.as_ref()).collect();
+                format!(
+                    "{} hold an open transaction on this connection. Deleting it rolls the changes back. Click Delete again to continue.",
+                    titles.join(", ")
+                )
+            };
+            self.status = Status::Error(msg.into());
             cx.notify();
             return;
         }
@@ -716,7 +730,6 @@ impl ConnectionManager {
             }
             let selected = self.editing.as_deref() == Some(c.id.as_str());
             let id = c.id.clone();
-            let dot = environment_color(c.environment, cx);
             rows.push(
                 h_flex()
                     .id(("conn", ix))
@@ -727,16 +740,10 @@ impl ConnectionManager {
                     .cursor_pointer()
                     .when(selected, |this| this.bg(cx.theme().accent))
                     .hover(|this| this.bg(cx.theme().accent.opacity(0.6)))
-                    .child(
-                        div()
-                            .size_2()
-                            .rounded_full()
-                            .flex_shrink_0()
-                            .when_some(dot, |this, color| this.bg(color)),
-                    )
                     .child(crate::assets::driver_icon(c.kind).size_4().flex_shrink_0())
                     .child(
                         v_flex()
+                            .flex_1()
                             .min_w_0()
                             .child(div().text_sm().truncate().child(c.display_name()))
                             .child(
@@ -747,6 +754,7 @@ impl ConnectionManager {
                                     .child(format!("{} · {}", c.kind, c.display_target())),
                             ),
                     )
+                    .children(environment_tag(c.environment, cx))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, window, cx| this.edit(&id, window, cx)))
                     .into_any_element(),
