@@ -35,6 +35,8 @@ mod table_designer;
 mod tools;
 mod updater;
 mod workspace;
+#[cfg(target_os = "linux")]
+mod x11_startup;
 
 use gpui_kit::*;
 use rowlens_config::Settings;
@@ -225,6 +227,8 @@ fn main() {
             }
 
             gpui_kit::open_window(options, cx, |window, cx| {
+                #[cfg(target_os = "linux")]
+                x11_startup::finish_startup_notification(window);
                 settings::apply_appearance(window, cx);
                 cx.new(|cx| Workspace::new(window, cx))
             })
