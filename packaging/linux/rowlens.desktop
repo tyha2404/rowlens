@@ -9,4 +9,4 @@ Terminal=false
 Categories=Development;Database;IDE;
 Keywords=sql;database;postgres;postgresql;mysql;mariadb;sqlite;query;
 StartupWMClass=rowlens
-StartupNotify=true
+StartupNotify=false
