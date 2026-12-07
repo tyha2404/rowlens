@@ -17,7 +17,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::list::ListItem;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::component::select::{Select, SelectEvent, SelectState};
+use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::component::skeleton::Skeleton;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tree::{TreeEvent, TreeItem, TreeState, tree};
@@ -228,13 +228,16 @@ impl Explorer {
         let db_select =
             cx.new(|cx| SelectState::new(Vec::new(), None, window, cx).searchable(true));
         let subscriptions = vec![
+            crate::live_input::on_text_change(&search, window, cx, |this, _, _, cx| {
+                this.rebuild(cx)
+            }),
             cx.subscribe_in(
                 &search,
                 window,
-                |this, _, event: &InputEvent, window, cx| match event {
-                    InputEvent::Change => this.rebuild(cx),
-                    InputEvent::PressEnter { .. } => this.open_hit(window, cx),
-                    _ => {}
+                |this, _, event: &InputEvent, window, cx| {
+                    if let InputEvent::PressEnter { .. } = event {
+                        this.open_hit(window, cx)
+                    }
                 },
             ),
             cx.subscribe_in(
@@ -1807,9 +1810,7 @@ impl Render for Explorer {
                         )
                         .child(
                             div().flex_1().min_w_0().child(
-                                Select::new(&self.db_select)
-                                    .cursor_pointer()
-                                    .small()
+                                crate::pick::select(&self.db_select)
                                     .placeholder("All databases")
                                     .search_placeholder("Find a database…"),
                             ),

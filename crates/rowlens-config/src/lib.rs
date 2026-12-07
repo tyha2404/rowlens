@@ -14,8 +14,8 @@ pub use consoles::{ConsoleInfo, SavedConsole, SavedConsoles, reusable_console};
 pub use history::{CellText, ChangeRecord, History, HistoryEntry, RowChange};
 pub use secrets::{FileSecrets, MemorySecrets, SecretStore, shared_secret_store};
 pub use settings::{
-    AiProviderChoice, AiSettings, Appearance, EditorSettings, HistorySettings, QuerySettings,
-    Settings, SshSettings, ThemeChoice, WindowState,
+    AiProviderChoice, AiSettings, Appearance, EditorSettings, FormatKeywordCase, HistorySettings,
+    QuerySettings, Settings, SshSettings, ThemeChoice, WindowState,
 };
 pub use snippets::{Snippet, SnippetStore};
 pub use store::{ConnectionStore, StoreError, new_id};

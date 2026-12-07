@@ -128,6 +128,7 @@ pub fn round_trip_part(model: &SchemaObjects) -> SchemaObjects {
         sequences: Vec::new(),
         routines: Vec::new(),
         triggers: Vec::new(),
+        partitions: Default::default(),
     }
 }
 

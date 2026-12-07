@@ -25,6 +25,17 @@ pub struct QueryBookmark {
     #[serde(default)]
     pub tags: Vec<String>,
     pub sql: String,
+    /// Saved connection the statement was written for (`None`: older
+    /// bookmark, or one not tied to a connection).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_id: Option<String>,
+    /// That connection's name when the bookmark was made, shown in the list
+    /// (and when the connection is gone).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_name: Option<String>,
+    /// Database / schema scope of the statement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub database: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,6 +86,10 @@ impl BookmarkStore {
                 b.name.to_lowercase().contains(&q)
                     || b.sql.to_lowercase().contains(&q)
                     || b.tags.iter().any(|t| t.to_lowercase().contains(&q))
+                    || b.connection_name
+                        .iter()
+                        .chain(b.database.iter())
+                        .any(|t| t.to_lowercase().contains(&q))
             })
             .collect()
     }
@@ -93,9 +108,14 @@ mod tests {
                 folder: Some("Analytics".into()),
                 tags: vec!["users".into(), "daily".into()],
                 sql: "SELECT * FROM users WHERE active = true".into(),
+                connection_id: None,
+                connection_name: Some("Prod".into()),
+                database: Some("shop".into()),
             }],
         };
         assert_eq!(store.search("daily").len(), 1);
+        assert_eq!(store.search("shop").len(), 1, "by database");
+        assert_eq!(store.search("prod").len(), 1, "by connection");
         assert_eq!(store.search("orders").len(), 0);
     }
 
@@ -121,6 +141,9 @@ mod tests {
             folder: None,
             tags: vec![],
             sql: "x".into(),
+            connection_id: Some("c1".into()),
+            connection_name: None,
+            database: None,
         });
         store.save(&path).unwrap();
         let back = BookmarkStore::load(&path).unwrap();

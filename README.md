@@ -25,7 +25,7 @@ Rowlens is a desktop SQL client written 100% in Rust. It has no Electron and no 
 **Write SQL comfortably**
 - Smart autocomplete for tables, columns, aliases, keywords and clauses
 - Errors and risky statements are underlined as you type (unknown or ambiguous columns, missing `WHERE`, `= NULL`…), with quick fixes on `Alt+Enter`
-- SQL formatter, rename refactoring, query parameters, `EXPLAIN` / `EXPLAIN ANALYZE` plans as a tree
+- SQL formatter (the **Format** button in the console toolbar or `Ctrl+Alt+L`; formats the selection, or the whole editor; keyword case, indent and comma style are set in Settings → Editor), rename refactoring, query parameters, `EXPLAIN` / `EXPLAIN ANALYZE` plans as a tree
 - Every tab has its own session; tabs are restored when you reopen the app
 - Consoles opened on a database, a table or an object stay on that database; `Ctrl+T` opens a console with a database picker. SQL from tools and history always opens on its own connection and database
 - Query history per connection and database, plus bookmarks with folders and tags
@@ -120,9 +120,9 @@ On macOS use `Cmd` instead of `Ctrl` (except `Ctrl+Space`).
 | `Ctrl+Space` | Autocomplete |
 | `Alt+Enter` | Quick fixes and refactorings |
 | `Shift+F6` | Rename symbol |
-| `Ctrl+Alt+L` | Format SQL |
+| `Ctrl+Alt+L` | Format SQL (selection or whole editor) |
 | `Ctrl+E` / `Ctrl+Shift+E` | Explain plan / Explain analyze |
-| `Ctrl+T` / `Ctrl+W` | New / close tab |
+| `Ctrl+T` / `Ctrl+W` | New / close tab (middle-click a tab to close it too) |
 | `Ctrl+D` | Bookmark the current statement |
 | `Ctrl+Alt+E` | Query history |
 | `Ctrl+I` | AI assistant |

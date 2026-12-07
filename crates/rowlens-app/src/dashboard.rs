@@ -16,8 +16,8 @@ use futures::StreamExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::select::{Select, SelectEvent, SelectState};
+use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IndexPath, Selectable as _, Sizable as _, StyledExt as _,
     h_flex, v_flex,
@@ -125,16 +125,17 @@ impl DashboardPanel {
             .filter(|d| !d.is_empty())
             .and_then(|d| db_choices.iter().position(|c| c.value == d))
             .unwrap_or(0);
-        let db_select = cx
-            .new(|cx| SelectState::new(db_choices, Some(IndexPath::new(selected_ix)), window, cx));
+        let db_select = cx.new(|cx| {
+            SelectState::new(db_choices, Some(IndexPath::new(selected_ix)), window, cx)
+                .searchable(true)
+        });
 
         let filter_input = cx.new(|cx| InputState::new(window, cx).placeholder("Filter activity…"));
-        let sub_filter = cx.subscribe(&filter_input, |this, input, ev, cx| {
-            if matches!(ev, InputEvent::Change) {
+        let sub_filter =
+            crate::live_input::on_text_change(&filter_input, window, cx, |this, input, _, cx| {
                 this.filter_text = input.read(cx).value().to_string();
                 cx.notify();
-            }
-        });
+            });
         let sub_db = cx.subscribe_in(
             &db_select,
             window,
@@ -1221,9 +1222,9 @@ impl Render for DashboardPanel {
                     .when(kind != DriverKind::Sqlite, |bar| {
                         bar.child(
                             div()
-                                .w(px(170.))
+                                .w(px(crate::pick::TOOLBAR_SELECT_WIDTH))
                                 .cursor_pointer()
-                                .child(Select::new(&self.db_select).cursor_pointer().small()),
+                                .child(crate::pick::select(&self.db_select)),
                         )
                     })
                     .child(

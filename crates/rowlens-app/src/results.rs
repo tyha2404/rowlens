@@ -14,7 +14,7 @@ use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputSt
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::popover::Popover;
-use gpui_kit::component::select::{Select, SelectEvent, SelectState};
+use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::component::skeleton::Skeleton;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::table::{
@@ -1045,6 +1045,7 @@ impl ResultsPanel {
                 window,
                 cx,
             )
+            .searchable(true)
         });
         let subscriptions = vec![
             cx.subscribe_in(
@@ -1103,20 +1104,14 @@ impl ResultsPanel {
                     _ => {}
                 },
             ),
-            cx.subscribe_in(
-                &filter,
-                window,
-                move |this, input, event: &InputEvent, _, cx| {
-                    if let InputEvent::Change = event {
-                        let text = input.read(cx).value().to_string();
-                        this.sets[set_ix].table.update(cx, |t, cx| {
-                            t.delegate_mut().data.set_filter(&text);
-                            cx.notify();
-                        });
-                        cx.notify();
-                    }
-                },
-            ),
+            crate::live_input::on_text_change(&filter, window, cx, move |this, input, _, cx| {
+                let text = input.read(cx).value().to_string();
+                this.sets[set_ix].table.update(cx, |t, cx| {
+                    t.delegate_mut().data.set_filter(&text);
+                    cx.notify();
+                });
+                cx.notify();
+            }),
         ];
         self.sets.push(ResultSet {
             title: format!("Result {}", set_ix + 1).into(),
@@ -2831,8 +2826,8 @@ impl ResultsPanel {
             .when(set.is_query, |el| {
                 el.child(
                     div()
-                        .w(px(125.))
-                        .child(Select::new(&set.page_size_select).cursor_pointer().small()),
+                        .w(px(crate::pick::SELECT_SHORT_WIDTH))
+                        .child(crate::pick::select(&set.page_size_select)),
                 )
             })
             .when(set.plan.is_some(), |el| {
@@ -2855,23 +2850,11 @@ impl ResultsPanel {
             .child(div().flex_1())
             .child(self.render_edit_controls(set_ix, cx))
             .child(
-                Button::new("copy-menu")
-                    .cursor_pointer()
-                    .small()
-                    .ghost()
-                    .icon(IconName::Copy)
-                    .label("Copy")
-                    .dropdown_caret(true)
+                crate::pick::action_menu("copy-menu", IconName::Copy, "Copy")
                     .dropdown_menu(move |menu, _, _| grid_menu(menu, panel.clone(), set_ix, None)),
             )
             .child(
-                Button::new("export-menu")
-                    .cursor_pointer()
-                    .small()
-                    .ghost()
-                    .icon(crate::icons::EXPORT)
-                    .label("Export")
-                    .dropdown_caret(true)
+                crate::pick::action_menu("export-menu", crate::icons::EXPORT, "Export")
                     .dropdown_menu(move |mut menu, _, _| {
                         let panel = export_panel.clone();
                         menu = menu

@@ -4,7 +4,7 @@
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::select::{Select, SelectEvent, SelectState};
+use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, StyledExt as _, Theme, ThemeMode,
     h_flex, v_flex,
@@ -12,7 +12,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rowlens_ai::AiProvider;
-use rowlens_config::{AiProviderChoice, Settings, ThemeChoice};
+use rowlens_config::{AiProviderChoice, FormatKeywordCase, Settings, ThemeChoice};
 
 use crate::connection_manager::Choice;
 
@@ -99,6 +99,8 @@ pub struct SettingsPanel {
     open_table_limit: Entity<InputState>,
     max_result_rows: Entity<InputState>,
     transaction_warn_minutes: Entity<InputState>,
+    format_case: Entity<SelectState<Vec<Choice<FormatKeywordCase>>>>,
+    format_indent: Entity<SelectState<Vec<Choice<u8>>>>,
     ai_provider: Entity<SelectState<Vec<Choice<AiProviderChoice>>>>,
     ai_model: Entity<InputState>,
     ai_effort: Entity<SelectState<Vec<Choice<&'static str>>>>,
@@ -120,7 +122,7 @@ impl SettingsPanel {
                 .iter()
                 .map(|t| Choice::new(*t, t.to_string()))
                 .collect();
-            SelectState::new(items, Some(IndexPath::new(0)), window, cx)
+            SelectState::new(items, Some(IndexPath::new(0)), window, cx).searchable(true)
         });
         let input = |placeholder: &str, window: &mut Window, cx: &mut Context<Self>| {
             let placeholder = placeholder.to_owned();
@@ -131,14 +133,28 @@ impl SettingsPanel {
                 .iter()
                 .map(|p| Choice::new(*p, crate::ai::provider_from_choice(*p).label()))
                 .collect();
-            SelectState::new(items, Some(IndexPath::new(0)), window, cx)
+            SelectState::new(items, Some(IndexPath::new(0)), window, cx).searchable(true)
         });
         let ai_effort = cx.new(|cx| {
             let items = AI_EFFORTS
                 .iter()
                 .map(|e| Choice::new(*e, e.to_string()))
                 .collect();
-            SelectState::new(items, Some(IndexPath::new(1)), window, cx)
+            SelectState::new(items, Some(IndexPath::new(1)), window, cx).searchable(true)
+        });
+        let format_case = cx.new(|cx| {
+            let items = FORMAT_CASES
+                .iter()
+                .map(|(c, label)| Choice::new(*c, label.to_string()))
+                .collect();
+            SelectState::new(items, Some(IndexPath::new(0)), window, cx).searchable(true)
+        });
+        let format_indent = cx.new(|cx| {
+            let items = FORMAT_INDENTS
+                .iter()
+                .map(|(n, label)| Choice::new(*n, label.to_string()))
+                .collect();
+            SelectState::new(items, Some(IndexPath::new(0)), window, cx).searchable(true)
         });
         let ai_key = cx.new(|cx| {
             InputState::new(window, cx)
@@ -149,6 +165,8 @@ impl SettingsPanel {
             ai_provider: ai_provider.clone(),
             ai_model: input(rowlens_ai::DEFAULT_MODEL, window, cx),
             ai_effort,
+            format_case,
+            format_indent,
             ai_base_url: input("default provider URL", window, cx),
             ai_key,
             ai_key_saved: None,
@@ -321,6 +339,18 @@ impl SettingsPanel {
             .map(IndexPath::new);
         self.ai_effort
             .update(cx, |t, cx| t.set_selected_index(effort, window, cx));
+        let case_ix = FORMAT_CASES
+            .iter()
+            .position(|(c, _)| *c == s.editor.format_keyword_case)
+            .map(IndexPath::new);
+        self.format_case
+            .update(cx, |t, cx| t.set_selected_index(case_ix, window, cx));
+        let indent_ix = FORMAT_INDENTS
+            .iter()
+            .position(|(n, _)| *n == s.editor.format_indent)
+            .map(IndexPath::new);
+        self.format_indent
+            .update(cx, |t, cx| t.set_selected_index(indent_ix, window, cx));
         let ix = ThemeChoice::ALL
             .iter()
             .position(|t| *t == s.appearance.theme)
@@ -359,6 +389,12 @@ impl SettingsPanel {
         s.query.transaction_warn_minutes = text(&self.transaction_warn_minutes)
             .parse()
             .map_err(|_| "Warn about open transactions: enter whole minutes".to_string())?;
+        if let Some(c) = self.format_case.read(cx).selected_value() {
+            s.editor.format_keyword_case = *c;
+        }
+        if let Some(n) = self.format_indent.read(cx).selected_value() {
+            s.editor.format_indent = *n;
+        }
         s.ai.provider = self
             .ai_provider
             .read(cx)
@@ -522,6 +558,14 @@ impl SettingsPanel {
 
 const AI_EFFORTS: [&str; 3] = ["low", "medium", "high"];
 
+const FORMAT_CASES: [(FormatKeywordCase, &str); 3] = [
+    (FormatKeywordCase::Upper, "UPPERCASE"),
+    (FormatKeywordCase::Lower, "lowercase"),
+    (FormatKeywordCase::Preserve, "As typed"),
+];
+
+const FORMAT_INDENTS: [(u8, &str); 3] = [(2, "2 spaces"), (4, "4 spaces"), (0, "Tab")];
+
 fn fmt_num(v: f32) -> String {
     if v.fract() == 0.0 {
         format!("{v:.0}")
@@ -580,10 +624,7 @@ impl Render for SettingsPanel {
                             .child(section("APPEARANCE"))
                             .child(field(
                                 "Theme",
-                                Select::new(&self.theme)
-                                    .cursor_pointer()
-                                    .small()
-                                    .into_any_element(),
+                                crate::pick::select(&self.theme).into_any_element(),
                             ))
                             .child(field(
                                 "UI font size",
@@ -631,6 +672,27 @@ impl Render for SettingsPanel {
                                         |s, v| s.editor.auto_complete = v,
                                         cx,
                                     ))
+                                    .child(self.checkbox(
+                                        "format-leading-commas",
+                                        "Format SQL with commas at the start of a line",
+                                        d.editor.format_leading_commas,
+                                        |s, v| s.editor.format_leading_commas = v,
+                                        cx,
+                                    ))
+                                    .into_any_element(),
+                            ))
+                            .child(field(
+                                "Format keywords",
+                                div()
+                                    .w(px(crate::pick::SELECT_SHORT_WIDTH))
+                                    .child(crate::pick::select(&self.format_case))
+                                    .into_any_element(),
+                            ))
+                            .child(field(
+                                "Format indent",
+                                div()
+                                    .w(px(crate::pick::SELECT_SHORT_WIDTH))
+                                    .child(crate::pick::select(&self.format_indent))
                                     .into_any_element(),
                             ))
                             .child(section("QUERIES"))
@@ -758,8 +820,8 @@ impl Render for SettingsPanel {
                             .child(field(
                                 "Provider",
                                 div()
-                                    .w(px(240.))
-                                    .child(Select::new(&self.ai_provider).cursor_pointer().small())
+                                    .w(px(crate::pick::SELECT_WIDE_WIDTH))
+                                    .child(crate::pick::select(&self.ai_provider))
                                     .into_any_element(),
                             ))
                             .child(field(
@@ -769,8 +831,8 @@ impl Render for SettingsPanel {
                             .child(field(
                                 "Effort",
                                 div()
-                                    .w(px(140.))
-                                    .child(Select::new(&self.ai_effort).cursor_pointer().small())
+                                    .w(px(crate::pick::SELECT_SHORT_WIDTH))
+                                    .child(crate::pick::select(&self.ai_effort))
                                     .into_any_element(),
                             ))
                             .child(field(

@@ -10,7 +10,7 @@ use std::sync::Arc;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Editor, EditorState};
-use gpui_kit::component::select::{Select, SelectEvent, SelectState};
+use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, StyledExt as _, h_flex, v_flex,
 };
@@ -101,8 +101,10 @@ impl DdlViewerPanel {
         let meta = ctx
             .databases
             .update(cx, |d, cx| d.metadata(database.as_deref(), cx));
-        let schema_select = cx.new(|cx| SelectState::new(Vec::new(), None, window, cx));
-        let object_select = cx.new(|cx| SelectState::new(Vec::new(), None, window, cx));
+        let schema_select =
+            cx.new(|cx| SelectState::new(Vec::new(), None, window, cx).searchable(true));
+        let object_select =
+            cx.new(|cx| SelectState::new(Vec::new(), None, window, cx).searchable(true));
         let editor = cx.new(|cx| {
             EditorState::new(window, cx)
                 .line_number(true)
@@ -333,13 +335,13 @@ impl Render for DdlViewerPanel {
                     .child(div().text_sm().font_semibold().child("DDL"))
                     .child(
                         div()
-                            .w(px(180.))
-                            .child(Select::new(&self.schema_select).cursor_pointer().small()),
+                            .w(px(crate::pick::TOOLBAR_SELECT_WIDTH))
+                            .child(crate::pick::select(&self.schema_select)),
                     )
                     .child(
                         div()
-                            .w(px(320.))
-                            .child(Select::new(&self.object_select).cursor_pointer().small()),
+                            .w(px(crate::pick::SELECT_WIDE_WIDTH))
+                            .child(crate::pick::select(&self.object_select)),
                     )
                     .child(
                         Button::new("ddl-refresh")

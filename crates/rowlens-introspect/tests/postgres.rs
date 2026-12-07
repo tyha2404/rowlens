@@ -376,3 +376,49 @@ fn check_model(model: &rowlens_meta::SchemaObjects) {
         "CREATE TRIGGER orders_status_trg BEFORE INSERT OR UPDATE ON orders FOR EACH ROW EXECUTE FUNCTION orders_lower_status()"
     );
 }
+
+#[tokio::test]
+async fn reports_partitions() {
+    let Some(conn) = connect_env(URL_VAR).await else {
+        return;
+    };
+    let schema = format!("tmit_{}_part", unique_suffix());
+    let conn = &*conn;
+    with_cleanup(
+        async {
+            exec(conn, &format!("CREATE SCHEMA {schema}")).await;
+            exec(conn, &format!("SET search_path TO {schema}")).await;
+            exec_script(
+                conn,
+                Dialect::Postgres,
+                "CREATE TABLE ev (at date NOT NULL, n int) PARTITION BY RANGE (at);
+                 CREATE TABLE ev_2024 PARTITION OF ev FOR VALUES FROM ('2024-01-01') TO ('2025-01-01');
+                 CREATE TABLE ev_rest PARTITION OF ev DEFAULT;",
+            )
+            .await;
+            let model = introspect_schema(conn, &schema).await.unwrap();
+            let p = model.partitions.get("ev").expect("ev is partitioned");
+            assert_eq!((p.method.as_str(), p.key.as_str()), ("RANGE", "at"));
+            let names: Vec<_> = p.partitions.iter().map(|x| x.name.as_str()).collect();
+            assert_eq!(names, ["ev_2024", "ev_rest"]);
+            assert!(p.partitions[0].bound.starts_with("FOR VALUES FROM"));
+            assert_eq!(p.partitions[1].bound, "DEFAULT");
+            assert!(p.partitions.iter().all(|x| x.size_bytes.is_some()));
+            // Partitions are not listed as tables.
+            assert_eq!(model.tables.len(), 1);
+            let ddl = rowlens_meta::generate_partitioned_table_ddl(
+                Dialect::Postgres,
+                Some(&schema),
+                &model.tables[0],
+                Some(p),
+            );
+            assert!(ddl.contains("PARTITION BY RANGE (at)"), "{ddl}");
+            assert!(ddl.contains("PARTITION OF"), "{ddl}");
+        },
+        async {
+            let _ = try_exec(conn, "RESET search_path").await;
+            let _ = try_exec(conn, &format!("DROP SCHEMA IF EXISTS {schema} CASCADE")).await;
+        },
+    )
+    .await;
+}

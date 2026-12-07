@@ -3,13 +3,13 @@
 //! statement.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rowlens_config::{BookmarkStore, QueryBookmark};
 
-use crate::tools::ToolEvent;
+use crate::tools::{ConsoleTarget, ToolEvent};
 
 /// Load the store; a damaged file is reported (and left untouched).
 pub fn load() -> Result<BookmarkStore, String> {
@@ -53,11 +53,8 @@ impl BookmarksPanel {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search name, tag or SQL…"));
-        let subscription = cx.subscribe(&search, |_, _, e: &InputEvent, cx| {
-            if let InputEvent::Change = e {
-                cx.notify();
-            }
-        });
+        let subscription =
+            crate::live_input::on_text_change(&search, window, cx, |_, _, _, cx| cx.notify());
         let mut this = Self {
             search,
             store: BookmarkStore::default(),
@@ -120,6 +117,17 @@ impl Render for BookmarksPanel {
                 );
             }
             let (sql_insert, sql_run, id) = (b.sql.clone(), b.sql.clone(), b.id.clone());
+            let target = ConsoleTarget {
+                conn_id: b.connection_id.clone(),
+                database: b.database.clone(),
+            };
+            let (target_insert, target_run) = (target.clone(), target);
+            let scope = match (&b.connection_name, &b.database) {
+                (Some(c), Some(d)) => Some(format!("{c} · {d}")),
+                (Some(c), None) => Some(c.clone()),
+                (None, Some(d)) => Some(d.clone()),
+                (None, None) => None,
+            };
             let preview: String = b.sql.split_whitespace().collect::<Vec<_>>().join(" ");
             items.push(
                 h_flex()
@@ -138,6 +146,11 @@ impl Render for BookmarksPanel {
                                 h_flex()
                                     .gap_2()
                                     .child(div().text_sm().font_semibold().child(b.name.clone()))
+                                    .child(
+                                        div().px_1().rounded_sm().text_xs().bg(theme.accent).child(
+                                            scope.unwrap_or_else(|| "any connection".into()),
+                                        ),
+                                    )
                                     .children(b.tags.iter().map(|t| {
                                         div()
                                             .px_1()
@@ -168,7 +181,7 @@ impl Render for BookmarksPanel {
                                     title: None,
                                     sql: sql_insert.clone(),
                                     run: false,
-                                    target: None,
+                                    target: Some(target_insert.clone()),
                                 })
                             })),
                     )
@@ -183,7 +196,7 @@ impl Render for BookmarksPanel {
                                     title: None,
                                     sql: sql_run.clone(),
                                     run: true,
-                                    target: None,
+                                    target: Some(target_run.clone()),
                                 })
                             })),
                     )

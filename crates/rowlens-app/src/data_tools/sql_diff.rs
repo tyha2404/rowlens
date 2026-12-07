@@ -6,7 +6,7 @@
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Editor, EditorState};
-use gpui_kit::component::select::{Select, SelectEvent, SelectState};
+use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::component::{
     ActiveTheme as _, IndexPath, Sizable as _, StyledExt as _, h_flex, v_flex,
 };
@@ -192,8 +192,10 @@ impl SqlDiffPanel {
         };
         let left = editor(window, cx);
         let right = editor(window, cx);
-        let left_pick: Pick = cx.new(|cx| SelectState::new(Vec::new(), None, window, cx));
-        let right_pick: Pick = cx.new(|cx| SelectState::new(Vec::new(), None, window, cx));
+        let left_pick: Pick =
+            cx.new(|cx| SelectState::new(Vec::new(), None, window, cx).searchable(true));
+        let right_pick: Pick =
+            cx.new(|cx| SelectState::new(Vec::new(), None, window, cx).searchable(true));
         let subscriptions = [(left_pick.clone(), true), (right_pick.clone(), false)]
             .into_iter()
             .map(|(pick, is_left)| {
@@ -450,8 +452,8 @@ impl Render for SqlDiffPanel {
                         .child(div().text_sm().font_semibold().child(label))
                         .child(
                             div()
-                                .w(px(260.))
-                                .child(Select::new(pick).cursor_pointer().small()),
+                                .w(px(crate::pick::SELECT_WIDE_WIDTH))
+                                .child(crate::pick::select(pick)),
                         ),
                 )
                 .child(div().flex_1().min_h_0().child(Editor::new(editor).h_full()))

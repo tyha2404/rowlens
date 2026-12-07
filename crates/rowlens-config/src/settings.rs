@@ -63,6 +63,22 @@ pub struct EditorSettings {
     pub soft_wrap: bool,
     /// Show completions while typing (Ctrl+Space works either way).
     pub auto_complete: bool,
+    /// How "Format SQL" writes keywords.
+    pub format_keyword_case: FormatKeywordCase,
+    /// Spaces per indent level when formatting; 0 = a tab.
+    pub format_indent: u8,
+    /// Put the comma at the start of a line instead of the end.
+    pub format_leading_commas: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FormatKeywordCase {
+    #[default]
+    Upper,
+    Lower,
+    /// Keep the case as typed.
+    Preserve,
 }
 
 impl Default for EditorSettings {
@@ -71,6 +87,9 @@ impl Default for EditorSettings {
             line_numbers: true,
             soft_wrap: false,
             auto_complete: true,
+            format_keyword_case: FormatKeywordCase::Upper,
+            format_indent: 2,
+            format_leading_commas: false,
         }
     }
 }
@@ -279,6 +298,7 @@ impl Settings {
         a.ui_font_size = clamp_or(a.ui_font_size, 10.0, 24.0, 14.0);
         a.editor_font_size = clamp_or(a.editor_font_size, 8.0, 32.0, 13.0);
         a.editor_font_family = a.editor_font_family.trim().to_owned();
+        self.editor.format_indent = self.editor.format_indent.min(8);
         self.query.open_table_limit = self.query.open_table_limit.clamp(1, 1_000_000);
         if self.query.max_result_rows != 0 {
             self.query.max_result_rows = self.query.max_result_rows.clamp(1_000, 10_000_000);
@@ -334,6 +354,22 @@ fn clamp_or(value: f32, min: f32, max: f32, fallback: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn old_settings_file_gets_format_defaults_and_indent_is_clamped() {
+        let (s, _) = {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("settings.toml");
+            std::fs::write(&path, "[editor]\nsoft_wrap = true\nformat_indent = 99\n").unwrap();
+            Settings::load(&path)
+        };
+        assert!(s.editor.soft_wrap);
+        assert_eq!(s.editor.format_keyword_case, FormatKeywordCase::Upper);
+        assert!(!s.editor.format_leading_commas);
+        assert_eq!(s.editor.format_indent, 8);
+        let lower: Settings = toml::from_str("[editor]\nformat_keyword_case = \"lower\"").unwrap();
+        assert_eq!(lower.editor.format_keyword_case, FormatKeywordCase::Lower);
+    }
+
     use super::*;
 
     #[test]

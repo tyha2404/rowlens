@@ -2,7 +2,10 @@
 
 use rowlens_sql::Dialect;
 
-use crate::{Column, Constraint, ConstraintKind, DmlTemplates, Index, Table, View};
+use crate::{
+    Column, Constraint, ConstraintKind, DmlTemplates, Index, Partition, PartitionSource,
+    Partitioning, Table, View,
+};
 
 pub use rowlens_sql::quote_ident;
 
@@ -353,11 +356,44 @@ pub(crate) fn create_table_stmt(
 /// - a table without columns is valid only on PostgreSQL; for other dialects the result is
 ///   a single `-- ERROR: ...` SQL comment instead of invalid DDL.
 pub fn generate_table_ddl(dialect: Dialect, schema: Option<&str>, table: &Table) -> String {
+    generate_partitioned_table_ddl(dialect, schema, table, None)
+}
+
+/// [`generate_table_ddl`] plus the table's partitioning, when `partitioning`
+/// was read from the same kind of server as `dialect`: the `PARTITION BY`
+/// clause, then (PostgreSQL) one `CREATE TABLE … PARTITION OF` per partition,
+/// and a trailing comment listing each partition's rows and size.
+pub fn generate_partitioned_table_ddl(
+    dialect: Dialect,
+    schema: Option<&str>,
+    table: &Table,
+    partitioning: Option<&Partitioning>,
+) -> String {
+    let partitioning = partitioning.filter(|p| {
+        matches!(
+            (dialect, p.source),
+            (Dialect::Postgres, PartitionSource::Postgres)
+                | (Dialect::MySql, PartitionSource::MySql)
+        )
+    });
     let mut out = match create_table_stmt(dialect, schema, &table.name, table, &[]) {
         Ok(s) => s,
         Err(e) => return e,
     };
     let target = qual_name(dialect, schema, &table.name);
+    if let Some(p) = partitioning
+        && out.ends_with(';')
+    {
+        out.pop();
+        out.push_str(&partition_by_clause(dialect, p));
+        out.push(';');
+        if dialect == Dialect::Postgres {
+            for part in &p.partitions {
+                out.push('\n');
+                out.push_str(&pg_partition_stmt(schema, &target, part));
+            }
+        }
+    }
 
     for idx in &table.indexes {
         out.push('\n');
@@ -377,7 +413,91 @@ pub fn generate_table_ddl(dialect: Dialect, schema: Option<&str>, table: &Table)
         }
     }
 
+    if let Some(p) = partitioning {
+        out.push_str(&partition_summary(p));
+    }
+
     out
+}
+
+/// ` PARTITION BY …` (and, on MySQL, the partition list) of a `CREATE TABLE`.
+fn partition_by_clause(dialect: Dialect, p: &Partitioning) -> String {
+    let mut out = format!(" PARTITION BY {} ({})", p.method, p.key.trim());
+    if dialect == Dialect::MySql {
+        let defs: Vec<String> = p
+            .partitions
+            .iter()
+            .map(|part| {
+                let bound = if part.bound.is_empty() { "" } else { " " };
+                format!(
+                    "    PARTITION {}{bound}{}",
+                    quote_ident(dialect, &part.name),
+                    part.bound
+                )
+            })
+            .collect();
+        if !defs.is_empty() && p.subpartition.is_none() {
+            out.push_str(&format!(" (\n{}\n)", defs.join(",\n")));
+        }
+    }
+    out
+}
+
+fn pg_partition_stmt(schema: Option<&str>, parent: &str, part: &Partition) -> String {
+    let name = match part.name.split_once('.') {
+        Some((s, n)) => qual_name(Dialect::Postgres, Some(s), n),
+        None => qual_name(Dialect::Postgres, schema, &part.name),
+    };
+    let mut out = format!("CREATE TABLE {name} PARTITION OF {parent} {}", part.bound);
+    if let Some(by) = &part.partitioned_by {
+        out.push_str(&format!(" PARTITION BY {by}"));
+    }
+    out.push(';');
+    out
+}
+
+/// A comment block with the row estimate and size of every partition.
+fn partition_summary(p: &Partitioning) -> String {
+    let mut out = format!(
+        "\n\n-- Partitioned by {} ({}){}: {} partition(s)",
+        p.method,
+        p.key.trim(),
+        p.subpartition
+            .as_ref()
+            .map(|s| format!(", subpartitioned by {s}"))
+            .unwrap_or_default(),
+        p.partitions.len()
+    );
+    for part in &p.partitions {
+        let rows = part
+            .rows
+            .map(|r| format!("~{r} rows"))
+            .unwrap_or_else(|| "rows unknown".into());
+        let size = part
+            .size_bytes
+            .map(|b| format!(", {}", human_bytes(b)))
+            .unwrap_or_default();
+        out.push_str(&format!(
+            "\n--   {}: {rows}{size}",
+            line_comment_text(&part.name)
+        ));
+    }
+    out
+}
+
+fn human_bytes(b: i64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut v = b.max(0) as f64;
+    let mut u = 0;
+    while v >= 1024.0 && u < UNITS.len() - 1 {
+        v /= 1024.0;
+        u += 1;
+    }
+    if u == 0 {
+        format!("{b} B")
+    } else {
+        format!("{v:.1} {}", UNITS[u])
+    }
 }
 
 /// `tables` ordered so a table comes after the tables its foreign keys

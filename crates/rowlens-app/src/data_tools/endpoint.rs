@@ -14,7 +14,7 @@ use async_trait::async_trait;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::select::{Select, SelectState};
+use gpui_kit::component::select::SelectState;
 use gpui_kit::component::{IndexPath, Sizable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -195,6 +195,7 @@ impl EndpointPicker {
                 window,
                 cx,
             )
+            .searchable(true)
         });
         let (db, schema) = current_defaults(&ctx, cx);
         let input =
@@ -288,8 +289,8 @@ impl EndpointPicker {
             .child(div().w(px(56.)).text_sm().font_semibold().child(label))
             .child(
                 div()
-                    .w(px(220.))
-                    .child(Select::new(&self.select).cursor_pointer().small()),
+                    .w(px(crate::pick::SELECT_WIDE_WIDTH))
+                    .child(crate::pick::select(&self.select)),
             )
             .when(!snapshot, |this| {
                 // Names of the current connection come from its loaded

@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Editor, EditorState, Input, InputState};
-use gpui_kit::component::select::{Select, SelectEvent, SelectState};
+use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, StyledExt as _, h_flex, v_flex,
 };
@@ -134,7 +134,9 @@ impl ExportPanel {
             .chain([Format::SqlUpsert])
             .map(|f| Choice::new(f, f.to_string()))
             .collect();
-        let format = cx.new(|cx| SelectState::new(formats, Some(IndexPath::new(0)), window, cx));
+        let format = cx.new(|cx| {
+            SelectState::new(formats, Some(IndexPath::new(0)), window, cx).searchable(true)
+        });
         let delimiter = input("delimiter", ",".into(), window, cx);
         let null_text = input("(empty)", String::new(), window, cx);
         let table = input(
@@ -426,7 +428,7 @@ impl Render for ExportPanel {
                         h_flex()
                             .gap_2()
                             .child(div().w(px(70.)).text_sm().font_semibold().child("Format"))
-                            .child(div().w(px(150.)).child(Select::new(&self.format).cursor_pointer().small()))
+                            .child(div().w(px(crate::pick::SELECT_SHORT_WIDTH)).child(crate::pick::select(&self.format)))
                             .child(
                                 Checkbox::new("exp-header").cursor_pointer().small()
                                     .label("Header")

@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Editor, EditorState, Input, InputState};
-use gpui_kit::component::select::{Select, SelectState};
+use gpui_kit::component::select::SelectState;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, StyledExt as _, h_flex, v_flex,
 };
@@ -103,6 +103,7 @@ impl TransferPanel {
                 window,
                 cx,
             )
+            .searchable(true)
         });
         let target = EndpointPicker::new("tr-tgt", ctx.clone(), false, false, window, cx);
         let ddl = cx.new(|cx| {
@@ -751,8 +752,8 @@ impl Render for TransferPanel {
                             )
                             .child(
                                 div()
-                                    .w(px(150.))
-                                    .child(Select::new(&self.preset).cursor_pointer().small()),
+                                    .w(px(crate::pick::SELECT_SHORT_WIDTH))
+                                    .child(crate::pick::select(&self.preset)),
                             )
                             .child(
                                 Button::new("tr-preset-load")

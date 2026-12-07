@@ -13,7 +13,7 @@ use std::time::Duration;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Editor, EditorState, Input, InputState};
-use gpui_kit::component::select::{Select, SelectState};
+use gpui_kit::component::select::SelectState;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, StyledExt as _, h_flex, v_flex,
 };
@@ -162,7 +162,9 @@ fn select<T: Clone + PartialEq + 'static>(
     window: &mut Window,
     cx: &mut Context<ImportPanel>,
 ) -> Entity<SelectState<Vec<Choice<T>>>> {
-    cx.new(|cx| SelectState::new(items, Some(IndexPath::new(selected)), window, cx))
+    cx.new(|cx| {
+        SelectState::new(items, Some(IndexPath::new(selected)), window, cx).searchable(true)
+    })
 }
 
 impl ImportPanel {
@@ -937,13 +939,13 @@ impl Render for ImportPanel {
                         .child(div().text_sm().child("→"))
                         .child(
                             div()
-                                .w(px(170.))
-                                .child(Select::new(sel).cursor_pointer().small()),
+                                .w(px(crate::pick::SELECT_SHORT_WIDTH))
+                                .child(crate::pick::select(sel)),
                         )
                         .child(
                             div()
-                                .w(px(120.))
-                                .child(Select::new(conv).cursor_pointer().small()),
+                                .w(px(crate::pick::SELECT_SHORT_WIDTH))
+                                .child(crate::pick::select(conv)),
                         )
                 });
             right = right.child(
@@ -1007,10 +1009,10 @@ impl Render for ImportPanel {
                                     .label("Browse…")
                                     .on_click(move |_, window, cx| pick_file_into(path.clone(), window, cx)),
                             )
-                            .child(div().w(px(160.)).child(Select::new(&self.kind).cursor_pointer().small()))
+                            .child(div().w(px(crate::pick::SELECT_SHORT_WIDTH)).child(crate::pick::select(&self.kind)))
                             .when(is_excel, |this| {
                                 this.child(label("Sheet"))
-                                    .child(div().w(px(130.)).child(Select::new(&self.sheet).cursor_pointer().small()))
+                                    .child(div().w(px(crate::pick::SELECT_SHORT_WIDTH)).child(crate::pick::select(&self.sheet)))
                             })
                             .child(
                                 Button::new("imp-preview").cursor_pointer()
@@ -1131,7 +1133,7 @@ impl Render for ImportPanel {
                                     .label("Save")
                                     .on_click(cx.listener(|this, _, window, cx| this.save_preset(window, cx))),
                             )
-                            .child(div().w(px(150.)).child(Select::new(&self.preset).cursor_pointer().small()))
+                            .child(div().w(px(crate::pick::SELECT_SHORT_WIDTH)).child(crate::pick::select(&self.preset)))
                             .child(
                                 Button::new("imp-preset-load").cursor_pointer()
                                     .small()

@@ -842,6 +842,7 @@ mod tests {
                     "CREATE TRIGGER trg BEFORE INSERT ON {schema}.t FOR EACH ROW EXECUTE FUNCTION {schema}.f()"
                 ),
             }],
+            partitions: Default::default(),
         };
         if extra {
             o.views.push(View {

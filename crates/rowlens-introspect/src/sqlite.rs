@@ -90,6 +90,7 @@ pub(crate) async fn schema(conn: &dyn Connection, schema: &str) -> Result<Schema
         sequences: Vec::new(),
         routines: Vec::new(),
         triggers,
+        partitions: Default::default(),
     })
 }
 

@@ -35,8 +35,8 @@
 
 use rowlens_core::{Connection, DriverKind, Result, Row};
 use rowlens_meta::{
-    Column, Constraint, ConstraintKind, Index, Routine, RoutineKind, SchemaObjects, Sequence,
-    Table, Trigger, View,
+    Column, Constraint, ConstraintKind, Index, Partition, PartitionSource, Partitioning, Routine,
+    RoutineKind, SchemaObjects, Sequence, Table, Trigger, View,
 };
 use rowlens_sql::Dialect;
 
@@ -79,7 +79,74 @@ pub(crate) async fn schema(conn: &dyn Connection, schema: &str) -> Result<Schema
         },
         routines: routines(conn, schema).await?,
         triggers: triggers(conn, schema).await?,
+        partitions: partitions(conn, schema).await?,
     })
+}
+
+/// Partitioned tables of `schema` (`information_schema.PARTITIONS`). With
+/// sub-partitions the row counts and sizes are summed per partition.
+pub(crate) async fn partitions(
+    conn: &dyn Connection,
+    schema: &str,
+) -> Result<std::collections::BTreeMap<String, Partitioning>> {
+    let s = lit(schema);
+    let rows = query(
+        conn,
+        &format!(
+            "SELECT TABLE_NAME, PARTITION_NAME, PARTITION_METHOD, PARTITION_EXPRESSION,
+                    PARTITION_DESCRIPTION, TABLE_ROWS,
+                    COALESCE(DATA_LENGTH, 0) + COALESCE(INDEX_LENGTH, 0),
+                    SUBPARTITION_METHOD, SUBPARTITION_EXPRESSION
+             FROM information_schema.PARTITIONS
+             WHERE TABLE_SCHEMA = {s} AND PARTITION_NAME IS NOT NULL
+             ORDER BY TABLE_NAME, PARTITION_ORDINAL_POSITION, SUBPARTITION_ORDINAL_POSITION"
+        ),
+    )
+    .await?;
+    let mut out: std::collections::BTreeMap<String, Partitioning> = Default::default();
+    for r in &rows {
+        let method = text(r, 2).replace('_', " ");
+        let sub = opt_text(r, 7).map(|m| {
+            format!(
+                "{} ({})",
+                m.replace('_', " "),
+                opt_text(r, 8).unwrap_or_default().trim()
+            )
+        });
+        let entry = out.entry(text(r, 0)).or_insert_with(|| Partitioning {
+            source: PartitionSource::MySql,
+            key: text(r, 3),
+            subpartition: sub,
+            partitions: Vec::new(),
+            method,
+        });
+        let name = text(r, 1);
+        let (rows_n, size) = (int(r, 5), int(r, 6));
+        if let Some(last) = entry.partitions.last_mut()
+            && last.name == name
+        {
+            // another sub-partition of the same partition
+            last.rows = Some(last.rows.unwrap_or(0) + rows_n);
+            last.size_bytes = Some(last.size_bytes.unwrap_or(0) + size);
+            continue;
+        }
+        let desc = text(r, 4);
+        let bound = if desc.is_empty() {
+            String::new()
+        } else if entry.method.starts_with("LIST") {
+            format!("VALUES IN ({desc})")
+        } else {
+            format!("VALUES LESS THAN ({desc})")
+        };
+        entry.partitions.push(Partition {
+            name,
+            bound,
+            rows: Some(rows_n),
+            size_bytes: Some(size),
+            partitioned_by: None,
+        });
+    }
+    Ok(out)
 }
 
 pub(crate) async fn tables(
