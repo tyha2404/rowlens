@@ -17,7 +17,8 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{
-    ActiveTheme as _, Selectable as _, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Selectable as _, Sizable as _, StyledExt as _, TitleBar, WindowExt as _,
+    h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -2463,7 +2464,9 @@ const TOOL_ENTRIES: &[(&str, IconName, OpenTool)] = &[
 ];
 
 impl Render for Workspace {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let show_titlebar = !cfg!(target_os = "linux")
+            || matches!(window.window_decorations(), Decorations::Client { .. });
         let content: AnyElement = match self.active_tool.and_then(|ix| self.tools.get(ix)) {
             Some(tool) => tool.view.clone().into_any_element(),
             None => match self.active_console() {
@@ -2530,6 +2533,17 @@ impl Render for Workspace {
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
+            .when(show_titlebar, |this| {
+                this.child(
+                    TitleBar::new().on_close_window(|_, _, cx| cx.quit()).child(
+                        div()
+                            .text_xs()
+                            .font_medium()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("Rowlens"),
+                    ),
+                )
+            })
             .child(self.render_toolbar(cx))
             .child(self.render_update_banner(cx))
             .child(

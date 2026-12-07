@@ -216,16 +216,13 @@ fn main() {
             } else {
                 WindowBounds::Windowed(bounds)
             };
-            let options = WindowOptions {
-                window_bounds: Some(window_bounds),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Rowlens".into()),
-                    ..Default::default()
-                }),
-                window_min_size: Some(size(px(800.), px(500.))),
-                app_id: Some("rowlens".into()),
-                ..Default::default()
-            };
+            let mut options = gpui_kit::component::TitleBar::window_options();
+            options.window_bounds = Some(window_bounds);
+            options.window_min_size = Some(size(px(800.), px(500.)));
+            options.app_id = Some("rowlens".into());
+            if let Some(titlebar) = options.titlebar.as_mut() {
+                titlebar.title = Some("Rowlens".into());
+            }
 
             gpui_kit::open_window(options, cx, |window, cx| {
                 settings::apply_appearance(window, cx);
