@@ -18,7 +18,7 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::select::{Select, SelectEvent, SelectState};
+use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, StyledExt as _, WindowExt as _,
     h_flex, v_flex,
@@ -87,7 +87,8 @@ impl DiagramPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let schema_select = cx.new(|cx| SelectState::new(Vec::new(), None, window, cx));
+        let schema_select =
+            cx.new(|cx| SelectState::new(Vec::new(), None, window, cx).searchable(true));
         // PostgreSQL databases are separate catalogs: pick which one to draw.
         // (MySQL databases are the schemas listed by the schema picker.)
         let (names, default) = {
@@ -103,8 +104,9 @@ impl DiagramPanel {
             })
             .collect();
         let db_ix = names.iter().position(|n| Some(n) == shown.as_ref());
-        let db_select =
-            cx.new(|cx| SelectState::new(db_items, db_ix.map(IndexPath::new), window, cx));
+        let db_select = cx.new(|cx| {
+            SelectState::new(db_items, db_ix.map(IndexPath::new), window, cx).searchable(true)
+        });
         let filter = cx.new(|cx| {
             InputState::new(window, cx).placeholder("tables: all, or e.g. orders, s11_*")
         });
@@ -1064,11 +1066,11 @@ impl Render for DiagramPanel {
                     .when(self.picks_database(cx), |this| {
                         this.child(
                             div()
-                                .w(px(170.))
-                                .child(Select::new(&self.db_select).cursor_pointer().small().placeholder("Database")),
+                                .w(px(crate::pick::TOOLBAR_SELECT_WIDTH))
+                                .child(crate::pick::select(&self.db_select).placeholder("Database")),
                         )
                     })
-                    .child(div().w(px(170.)).child(Select::new(&self.schema_select).cursor_pointer().small()))
+                    .child(div().w(px(crate::pick::TOOLBAR_SELECT_WIDTH)).child(crate::pick::select(&self.schema_select)))
                     .child(div().w(px(260.)).child(match self.schema(cx) {
                         // Tick tables to draw just those; patterns like s11_* still work.
                         Some(schema) => crate::pick::input_multi(
@@ -1147,10 +1149,7 @@ impl Render for DiagramPanel {
                         // File actions share one menu, so the toolbar fits on one line.
                         let view = cx.entity().downgrade();
                         let loading = self.loading;
-                        Button::new("er-file-menu").cursor_pointer()
-                            .small()
-                            .icon(crate::icons::EXPORT)
-                            .label("File")
+                        crate::pick::action_menu("er-file-menu", crate::icons::EXPORT, "File")
                             .dropdown_menu(move |menu, _, _| {
                                 let item = |label: &'static str,
                                             enabled: bool,

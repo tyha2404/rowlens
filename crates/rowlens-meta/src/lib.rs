@@ -6,8 +6,9 @@ mod types;
 
 pub use ddl::{
     dependency_order, generate_add_constraint_ddl, generate_dml_templates,
-    generate_drop_constraint_ddl, generate_drop_table_ddl, generate_dump_ddl, generate_table_ddl,
-    generate_view_ddl, primary_key_columns, qual_name, quote_ident,
+    generate_drop_constraint_ddl, generate_drop_table_ddl, generate_dump_ddl,
+    generate_partitioned_table_ddl, generate_table_ddl, generate_view_ddl, primary_key_columns,
+    qual_name, quote_ident,
 };
 pub use diff::diff_table;
 pub use types::map_type;
@@ -22,6 +23,46 @@ pub struct SchemaObjects {
     pub sequences: Vec<Sequence>,
     pub routines: Vec<Routine>,
     pub triggers: Vec<Trigger>,
+    /// Partitioning of the partitioned tables, by table name (PostgreSQL and
+    /// MySQL / MariaDB; tables that are not partitioned have no entry).
+    #[serde(default)]
+    pub partitions: std::collections::BTreeMap<String, Partitioning>,
+}
+
+/// Which server's syntax the partition bounds are written in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PartitionSource {
+    Postgres,
+    MySql,
+}
+
+/// How one table is partitioned and the partitions it has.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Partitioning {
+    pub source: PartitionSource,
+    /// `RANGE`, `LIST`, `HASH`, `KEY`, `RANGE COLUMNS`, …
+    pub method: String,
+    /// Partition key: a column list or an expression, as the server reports it.
+    pub key: String,
+    /// Sub-partitioning (MySQL), e.g. `HASH (id)`.
+    pub subpartition: Option<String>,
+    pub partitions: Vec<Partition>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Partition {
+    /// Name, schema-qualified when the partition lives in another schema.
+    pub name: String,
+    /// Bound as a SQL clause: `FOR VALUES FROM (…) TO (…)`, `DEFAULT`,
+    /// `VALUES LESS THAN (…)`, `VALUES IN (…)`; empty for hash partitions
+    /// on MySQL.
+    pub bound: String,
+    /// Estimated row count (`None` when the server has no estimate).
+    pub rows: Option<i64>,
+    /// Data plus index size in bytes.
+    pub size_bytes: Option<i64>,
+    /// The partition is itself partitioned by this (PostgreSQL), e.g. `HASH (id)`.
+    pub partitioned_by: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -167,6 +208,77 @@ mod tests {
         let (header, footer) = generate_dump_ddl(Dialect::Sqlite, None, &[&child], true);
         assert!(header.contains("FOREIGN KEY"), "{header}");
         assert!(footer.is_empty(), "{footer}");
+    }
+
+    #[test]
+    fn partitioned_table_ddl_has_clause_children_and_summary() {
+        let tbl = Table {
+            name: "events".into(),
+            columns: vec![Column {
+                name: "at".into(),
+                type_name: "date".into(),
+                nullable: false,
+                default: None,
+                primary_key: false,
+                auto_increment: false,
+                comment: None,
+            }],
+            indexes: vec![],
+            constraints: vec![],
+            comment: None,
+        };
+        let part = |name: &str, bound: &str| Partition {
+            name: name.into(),
+            bound: bound.into(),
+            rows: Some(10),
+            size_bytes: Some(2048),
+            partitioned_by: None,
+        };
+        let pg = Partitioning {
+            source: PartitionSource::Postgres,
+            method: "RANGE".into(),
+            key: "at".into(),
+            subpartition: None,
+            partitions: vec![
+                part(
+                    "events_2024",
+                    "FOR VALUES FROM ('2024-01-01') TO ('2025-01-01')",
+                ),
+                part("events_default", "DEFAULT"),
+            ],
+        };
+        let ddl =
+            generate_partitioned_table_ddl(Dialect::Postgres, Some("public"), &tbl, Some(&pg));
+        assert!(ddl.contains(") PARTITION BY RANGE (at);"), "{ddl}");
+        assert!(
+            ddl.contains("CREATE TABLE \"public\".\"events_2024\" PARTITION OF \"public\".\"events\" FOR VALUES FROM"),
+            "{ddl}"
+        );
+        assert!(
+            ddl.contains("PARTITION OF \"public\".\"events\" DEFAULT;"),
+            "{ddl}"
+        );
+        assert!(
+            ddl.contains("-- Partitioned by RANGE (at): 2 partition(s)"),
+            "{ddl}"
+        );
+        assert!(ddl.contains("events_2024: ~10 rows, 2.0 KB"), "{ddl}");
+        // Bounds written for another server are not applied.
+        let my = generate_partitioned_table_ddl(Dialect::MySql, Some("db"), &tbl, Some(&pg));
+        assert!(!my.contains("PARTITION"), "{my}");
+
+        let mysql = Partitioning {
+            source: PartitionSource::MySql,
+            method: "RANGE".into(),
+            key: "year(`at`)".into(),
+            subpartition: None,
+            partitions: vec![
+                part("p0", "VALUES LESS THAN (2024)"),
+                part("pmax", "VALUES LESS THAN (MAXVALUE)"),
+            ],
+        };
+        let my = generate_partitioned_table_ddl(Dialect::MySql, Some("db"), &tbl, Some(&mysql));
+        assert!(my.contains(") PARTITION BY RANGE (year(`at`)) (\n    PARTITION `p0` VALUES LESS THAN (2024),\n    PARTITION `pmax` VALUES LESS THAN (MAXVALUE)\n);"), "{my}");
     }
 
     #[test]

@@ -21,6 +21,9 @@ mod grid;
 mod history;
 mod icons;
 mod inspections;
+#[cfg(target_os = "linux")]
+mod linux_session;
+mod live_input;
 mod metadata;
 mod objects;
 mod pick;
@@ -29,6 +32,7 @@ mod query_builder_view;
 mod restore_view;
 mod results;
 mod runtime;
+mod search_menu;
 mod settings;
 mod slots;
 mod table_designer;
@@ -108,6 +112,7 @@ Usage: rowlens [--version] [--help]
 Environment:
   ROWLENS_CONFIG_DIR     where settings, connections and history live
   ROWLENS_DATABASE_URL   connect to this URL at startup (not saved)
+  ROWLENS_BACKEND        `x11` keeps X11 on a Wayland session (Linux)
   RUST_LOG              log filter, e.g. `info,rowlens=debug`
 ";
 
@@ -152,6 +157,9 @@ fn main() {
         }
         None => {}
     }
+    // Before any thread starts: it sets an environment variable.
+    #[cfg(target_os = "linux")]
+    linux_session::ensure_wayland_display();
     let log_path = init_logging();
     rowlens_updater::cleanup_old_binaries();
     tracing::info!(

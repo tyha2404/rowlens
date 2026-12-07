@@ -355,3 +355,51 @@ fn check_model(model: &rowlens_meta::SchemaObjects) {
         "CREATE TRIGGER `orders_status_trg` BEFORE INSERT ON `orders` FOR EACH ROW\nSET NEW.status = LOWER(NEW.status)"
     );
 }
+
+#[tokio::test]
+async fn reports_partitions() {
+    let Ok(url) = std::env::var(URL_VAR) else {
+        eprintln!("{URL_VAR} not set; skipping integration test");
+        return;
+    };
+    let db = format!("tmit_{}_part", unique_suffix());
+    let conn = scratch_connection(&url, &db).await;
+    let conn = &*conn;
+    with_cleanup(
+        async {
+            exec(conn, &format!("USE `{db}`")).await;
+            exec(
+                conn,
+                "CREATE TABLE ev (id INT NOT NULL, yr INT NOT NULL, PRIMARY KEY (id, yr))
+                 PARTITION BY RANGE (yr) (
+                   PARTITION p0 VALUES LESS THAN (2024),
+                   PARTITION pmax VALUES LESS THAN MAXVALUE)",
+            )
+            .await;
+            let model = introspect_schema(conn, &db).await.unwrap();
+            let p = model.partitions.get("ev").expect("ev is partitioned");
+            assert_eq!(p.method, "RANGE");
+            assert!(p.key.contains("yr"), "{}", p.key);
+            let bounds: Vec<_> = p.partitions.iter().map(|x| x.bound.as_str()).collect();
+            assert_eq!(
+                bounds,
+                ["VALUES LESS THAN (2024)", "VALUES LESS THAN (MAXVALUE)"]
+            );
+            let ddl = rowlens_meta::generate_partitioned_table_ddl(
+                Dialect::MySql,
+                Some(&db),
+                &model.tables[0],
+                Some(p),
+            );
+            assert!(ddl.contains("PARTITION BY RANGE ("), "{ddl}");
+            assert!(
+                ddl.contains("PARTITION `p0` VALUES LESS THAN (2024)"),
+                "{ddl}"
+            );
+        },
+        async {
+            let _ = try_exec(conn, &format!("DROP DATABASE IF EXISTS `{db}`")).await;
+        },
+    )
+    .await;
+}

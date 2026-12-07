@@ -26,7 +26,7 @@ use rowlens_config::HistoryEntry;
 use rowlens_core::{CancelHandle, Connection, Environment, Error, QueryEvent, Row, Value};
 use rowlens_sql::{Dialect, StatementKind, TxControl};
 
-use gpui_kit::component::select::{Select, SelectEvent, SelectState};
+use gpui_kit::component::select::{SelectEvent, SelectState};
 
 use crate::completion::{CompletionTarget, SqlCompletion};
 use crate::connection_manager::Choice;
@@ -199,7 +199,8 @@ impl ConsoleTab {
             metadata: metadata.clone(),
             default_schema: None,
         }));
-        let db_select = cx.new(|cx| SelectState::new(Vec::new(), None, window, cx));
+        let db_select =
+            cx.new(|cx| SelectState::new(Vec::new(), None, window, cx).searchable(true));
         let prefs = settings(cx).clone();
         let editor = cx.new(|cx| {
             let mut editor = EditorState::new(window, cx)
@@ -938,7 +939,7 @@ impl ConsoleTab {
     /// Format the selected SQL or the entire editor buffer.
     pub fn format_sql(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let dialect = self.dialect();
-        let opts = rowlens_sql::FormatOptions::default();
+        let opts = format_options(&settings(cx).editor);
         self.editor.update(cx, |e, cx| {
             let text = e.value().to_string();
             let sel = e.selected_range();
@@ -1854,10 +1855,8 @@ impl ConsoleTab {
             })
             .when(view.is_none() && switchable && !self.pinned, |this| {
                 this.child(
-                    div().w(px(180.)).child(
-                        Select::new(&self.db_select)
-                            .cursor_pointer()
-                            .small()
+                    div().w(px(crate::pick::TOOLBAR_SELECT_WIDTH)).child(
+                        crate::pick::select(&self.db_select)
                             .icon(IconName::Database)
                             .placeholder("Database")
                             .disabled(locked)
@@ -1900,6 +1899,19 @@ impl ConsoleTab {
                         .on_click(
                             cx.listener(|this, _, window, cx| this.run_statement(window, cx)),
                         ),
+                )
+                .child(
+                    Button::new("format-sql")
+                        .cursor_pointer()
+                        .small()
+                        .icon(crate::icons::FORMAT)
+                        .label("Format")
+                        .tooltip(concat!(
+                            "Format the selection, or the whole editor (",
+                            crate::primary_label!("Alt+L"),
+                            ")"
+                        ))
+                        .on_click(cx.listener(|this, _, window, cx| this.format_sql(window, cx))),
                 )
                 .child(
                     Button::new("run-script")
@@ -2536,6 +2548,29 @@ fn param_value(text: &str) -> Value {
 }
 
 /// `45s`, `3m 12s`, `1h 05m`.
+/// The formatter's options from the editor settings.
+fn format_options(editor: &rowlens_config::EditorSettings) -> rowlens_sql::FormatOptions {
+    use rowlens_config::FormatKeywordCase;
+    rowlens_sql::FormatOptions {
+        keyword_case: match editor.format_keyword_case {
+            FormatKeywordCase::Upper => rowlens_sql::KeywordCase::Upper,
+            FormatKeywordCase::Lower => rowlens_sql::KeywordCase::Lower,
+            FormatKeywordCase::Preserve => rowlens_sql::KeywordCase::Preserve,
+        },
+        indent: if editor.format_indent == 0 {
+            "\t".to_string()
+        } else {
+            " ".repeat(editor.format_indent as usize)
+        },
+        comma_style: if editor.format_leading_commas {
+            rowlens_sql::CommaStyle::Leading
+        } else {
+            rowlens_sql::CommaStyle::Trailing
+        },
+        ..Default::default()
+    }
+}
+
 fn format_age(age: Duration) -> String {
     let secs = age.as_secs();
     match secs {
@@ -2907,6 +2942,23 @@ pub fn target_in(config: &rowlens_core::ConnectionConfig, database: Option<&str>
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn format_options_follow_editor_settings() {
+        use rowlens_config::{EditorSettings, FormatKeywordCase};
+        let mut e = EditorSettings::default();
+        let o = super::format_options(&e);
+        assert_eq!(o.indent, "  ");
+        assert_eq!(o.keyword_case, rowlens_sql::KeywordCase::Upper);
+        assert_eq!(o.comma_style, rowlens_sql::CommaStyle::Trailing);
+        e.format_indent = 0;
+        e.format_keyword_case = FormatKeywordCase::Lower;
+        e.format_leading_commas = true;
+        let o = super::format_options(&e);
+        assert_eq!(o.indent, "\t");
+        assert_eq!(o.keyword_case, rowlens_sql::KeywordCase::Lower);
+        assert_eq!(o.comma_style, rowlens_sql::CommaStyle::Leading);
+    }
+
     use super::{Planned, Value, bind_plan, param_names, param_value};
     use rowlens_sql::{Dialect, StatementKind};
     use std::collections::HashMap;

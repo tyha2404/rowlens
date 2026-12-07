@@ -30,11 +30,13 @@
 
 use rowlens_core::{Connection, DriverKind, Result, Row};
 use rowlens_meta::{
-    Column, Constraint, ConstraintKind, Index, Routine, RoutineKind, SchemaObjects, Sequence,
-    Table, Trigger, View,
+    Column, Constraint, ConstraintKind, Index, Partition, PartitionSource, Partitioning, Routine,
+    RoutineKind, SchemaObjects, Sequence, Table, Trigger, View,
 };
 
-use crate::{boolean, find_table, finish_table, non_empty, opt_text, query, quote_literal, text};
+use crate::{
+    boolean, find_table, finish_table, int, non_empty, opt_text, query, quote_literal, text,
+};
 
 fn lit(s: &str) -> String {
     quote_literal(DriverKind::Postgres, s)
@@ -55,7 +57,78 @@ pub(crate) async fn schema(conn: &dyn Connection, schema: &str) -> Result<Schema
         sequences: sequences(conn, schema).await?,
         routines: routines(conn, schema).await?,
         triggers: triggers(conn, schema).await?,
+        partitions: partitions(conn, schema).await?,
     })
+}
+
+/// Partitioned tables of `schema` with their direct partitions (a partition
+/// that is partitioned itself carries its own key in `partitioned_by`).
+/// Row counts are the planner's estimate (`reltuples`, `None` before the
+/// first ANALYZE / VACUUM); sizes include indexes and TOAST.
+pub(crate) async fn partitions(
+    conn: &dyn Connection,
+    schema: &str,
+) -> Result<std::collections::BTreeMap<String, Partitioning>> {
+    let s = lit(schema);
+    let rows = query(
+        conn,
+        &format!(
+            "SELECT p.relname, pg_catalog.pg_get_partkeydef(p.oid),
+                    cn.nspname, ch.relname,
+                    pg_catalog.pg_get_expr(ch.relpartbound, ch.oid),
+                    ch.reltuples::bigint, pg_catalog.pg_total_relation_size(ch.oid),
+                    CASE WHEN ch.relkind = 'p' THEN pg_catalog.pg_get_partkeydef(ch.oid) END
+             FROM pg_catalog.pg_class p
+             JOIN pg_catalog.pg_namespace n ON n.oid = p.relnamespace
+             LEFT JOIN pg_catalog.pg_inherits i ON i.inhparent = p.oid
+             LEFT JOIN pg_catalog.pg_class ch ON ch.oid = i.inhrelid
+             LEFT JOIN pg_catalog.pg_namespace cn ON cn.oid = ch.relnamespace
+             WHERE n.nspname = {s} AND p.relkind = 'p' AND NOT p.relispartition
+             ORDER BY p.relname, cn.nspname, ch.relname"
+        ),
+    )
+    .await?;
+    let mut out = std::collections::BTreeMap::new();
+    for r in &rows {
+        let def = text(r, 1);
+        let (method, key) = split_partkey(&def);
+        let entry = out.entry(text(r, 0)).or_insert_with(|| Partitioning {
+            source: PartitionSource::Postgres,
+            method,
+            key,
+            subpartition: None,
+            partitions: Vec::new(),
+        });
+        let Some(child) = opt_text(r, 3) else {
+            continue; // a partitioned table without partitions yet
+        };
+        let child_schema = text(r, 2);
+        let name = if child_schema == schema {
+            child
+        } else {
+            format!("{child_schema}.{child}")
+        };
+        let rows_estimate = Some(int(r, 5)).filter(|n| *n >= 0);
+        entry.partitions.push(Partition {
+            name,
+            bound: text(r, 4),
+            rows: rows_estimate,
+            size_bytes: Some(int(r, 6)),
+            partitioned_by: opt_text(r, 7),
+        });
+    }
+    Ok(out)
+}
+
+/// `RANGE (created_at)` → (`RANGE`, `created_at`).
+fn split_partkey(def: &str) -> (String, String) {
+    match def.split_once(" (") {
+        Some((method, key)) => (
+            method.trim().to_string(),
+            key.trim_end().strip_suffix(')').unwrap_or(key).to_string(),
+        ),
+        None => (def.trim().to_string(), String::new()),
+    }
 }
 
 const TABLE_KINDS: &str = "c.relkind IN ('r', 'p') AND NOT c.relispartition";
@@ -398,4 +471,21 @@ async fn triggers(conn: &dyn Connection, schema: &str) -> Result<Vec<Trigger>> {
         .collect();
     triggers.sort_by(|a, b| (&a.table, &a.name).cmp(&(&b.table, &b.name)));
     Ok(triggers)
+}
+
+#[cfg(test)]
+mod partition_tests {
+    use super::split_partkey;
+
+    #[test]
+    fn splits_partition_key_definition() {
+        assert_eq!(
+            split_partkey("RANGE (created_at)"),
+            ("RANGE".into(), "created_at".into())
+        );
+        assert_eq!(
+            split_partkey("LIST (lower((region)::text))"),
+            ("LIST".into(), "lower((region)::text)".into())
+        );
+    }
 }

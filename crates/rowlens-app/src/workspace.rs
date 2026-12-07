@@ -838,6 +838,17 @@ impl Workspace {
                     // SQL of a tool belongs to its connection and database:
                     // never into a console of another one.
                     let conn_id = target.conn_id.clone().or_else(|| tool_conn.clone());
+                    if let Some(id) = &conn_id
+                        && !this.slots.contains_key(id)
+                    {
+                        window.push_notification(
+                            Notification::warning(
+                                "That connection is not open. Connect to it first.",
+                            ),
+                            cx,
+                        );
+                        return;
+                    }
                     let database = target.database.clone().or_else(|| {
                         let slot = this.slots.get(conn_id.as_deref()?)?;
                         slot.databases.read(cx).default_name().map(str::to_owned)
@@ -930,6 +941,12 @@ impl Workspace {
             window.push_notification(Notification::warning("No statement to bookmark."), cx);
             return;
         };
+        let connection_id = console.read(cx).slot_id.clone();
+        let connection_name = connection_id
+            .as_deref()
+            .and_then(|id| self.slots.get(id))
+            .map(|slot| slot.config().display_name());
+        let database = console.read(cx).effective_database(cx);
         let suggested: String = sql
             .split_whitespace()
             .collect::<Vec<_>>()
@@ -964,6 +981,9 @@ impl Workspace {
                 folder,
                 tags: crate::bookmarks::parse_tags(&t.read(cx).value()),
                 sql: sql.clone(),
+                connection_id: connection_id.clone(),
+                connection_name: connection_name.clone(),
+                database: database.clone(),
             };
             window.close_dialog(cx);
             let note = match crate::bookmarks::add(bookmark) {
@@ -1847,14 +1867,8 @@ impl Workspace {
             )
             .child({
                 let ws = cx.entity().downgrade();
-                Button::new("tools-menu")
-                    .cursor_pointer()
-                    .small()
-                    .ghost()
-                    .icon(crate::icons::TOOLS)
-                    .label("Tools")
-                    .dropdown_caret(true)
-                    .dropdown_menu(move |mut menu, _, _| {
+                crate::pick::action_menu("tools-menu", crate::icons::TOOLS, "Tools").dropdown_menu(
+                    move |mut menu, _, _| {
                         for (label, icon, open) in TOOL_ENTRIES {
                             let ws = ws.clone();
                             menu = menu.item(PopupMenuItem::new(*label).icon(*icon).on_click(
@@ -1864,7 +1878,8 @@ impl Workspace {
                             ));
                         }
                         menu
-                    })
+                    },
+                )
             })
             .child(div().flex_1())
             .child(
@@ -1966,6 +1981,11 @@ impl Workspace {
                         })),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| this.activate(ix, cx)))
+                // Middle click closes the tab, as in a browser.
+                .on_mouse_up(
+                    MouseButton::Middle,
+                    cx.listener(move |this, _, window, cx| this.close_console(ix, window, cx)),
+                )
         });
         let console_active = self.active_tool.is_none();
         let tabs = tabs.map(move |tab| tab.when(!console_active, |t| t.font_normal()));
@@ -2014,6 +2034,10 @@ impl Workspace {
                     }
                     cx.notify();
                 }))
+                .on_mouse_up(
+                    MouseButton::Middle,
+                    cx.listener(move |this, _, _, cx| this.close_tool(ix, cx)),
+                )
         });
 
         if self.consoles.is_empty() && self.tools.is_empty() {

@@ -23,7 +23,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::select::{Select, SelectState};
+use gpui_kit::component::select::SelectState;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IndexPath, Sizable as _, StyledExt as _,
@@ -253,7 +253,7 @@ impl AiChat {
                 .iter()
                 .map(|m| Choice::new(*m, m.label()))
                 .collect();
-            SelectState::new(items, Some(IndexPath::new(0)), window, cx)
+            SelectState::new(items, Some(IndexPath::new(0)), window, cx).searchable(true)
         });
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
@@ -868,7 +868,7 @@ impl Render for AiChat {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(Select::new(&self.mode).cursor_pointer().small()),
+                            .child(crate::pick::select(&self.mode)),
                     )
                     .child(if running {
                         Button::new("ai-stop")

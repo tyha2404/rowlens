@@ -12,8 +12,8 @@ use gpui_kit::*;
 use rowlens_core::{Connection, DriverKind, Error};
 use rowlens_meta::{
     Column as MetaColumn, Constraint, ConstraintKind, DmlTemplates, SchemaObjects,
-    Table as MetaTable, generate_dml_templates, generate_drop_table_ddl, generate_table_ddl,
-    generate_view_ddl, qual_name,
+    Table as MetaTable, generate_dml_templates, generate_drop_table_ddl,
+    generate_partitioned_table_ddl, generate_view_ddl, qual_name,
 };
 use rowlens_sql::{Dialect, TableMeta};
 
@@ -280,7 +280,12 @@ pub fn object_ddl(driver: DriverKind, objects: &SchemaObjects, r: &ObjectRef) ->
     match r.kind {
         ObjectKind::Table => {
             let table = objects.tables.iter().find(|t| t.name == r.name)?;
-            let mut out = generate_table_ddl(dialect, schema, table);
+            let mut out = generate_partitioned_table_ddl(
+                dialect,
+                schema,
+                table,
+                objects.partitions.get(&r.name),
+            );
             for trigger in objects.triggers.iter().filter(|t| t.table == r.name) {
                 out.push_str("\n\n");
                 out.push_str(&with_semicolon(&trigger.definition));
@@ -761,6 +766,7 @@ mod tests {
                 table: "t".into(),
                 definition: "CREATE TRIGGER trg BEFORE INSERT ON t EXECUTE FUNCTION f()".into(),
             }],
+            partitions: Default::default(),
         }
     }
 

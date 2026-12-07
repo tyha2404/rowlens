@@ -10,7 +10,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::searchable_list::SearchableListItem;
-use gpui_kit::component::select::{Select, SelectEvent, SelectState};
+use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, StyledExt as _, h_flex, v_flex,
 };
@@ -162,6 +162,7 @@ impl ConnectionManager {
                 window,
                 cx,
             )
+            .searchable(true)
         });
         let ssl_mode = cx.new(|cx| {
             SelectState::new(
@@ -170,6 +171,7 @@ impl ConnectionManager {
                 window,
                 cx,
             )
+            .searchable(true)
         });
         let environment = cx.new(|cx| {
             SelectState::new(
@@ -178,10 +180,12 @@ impl ConnectionManager {
                 window,
                 cx,
             )
+            .searchable(true)
         });
 
         let ssh_auth = cx.new(|cx| {
             SelectState::new(choices(&SshAuth::ALL), Some(IndexPath::new(0)), window, cx)
+                .searchable(true)
         });
 
         let subscriptions = vec![
@@ -875,10 +879,7 @@ impl ConnectionManager {
             ))
             .child(field(
                 "Type",
-                Select::new(&self.kind)
-                    .cursor_pointer()
-                    .small()
-                    .into_any_element(),
+                crate::pick::select(&self.kind).into_any_element(),
             ))
             .when(networked, |this| {
                 this.child(field(
@@ -934,10 +935,7 @@ impl ConnectionManager {
             .when(networked, |this| {
                 this.child(field(
                     "SSL mode",
-                    Select::new(&self.ssl_mode)
-                        .cursor_pointer()
-                        .small()
-                        .into_any_element(),
+                    crate::pick::select(&self.ssl_mode).into_any_element(),
                 ))
                 .child(field(
                     "CA certificate",
@@ -973,10 +971,7 @@ impl ConnectionManager {
                     ))
                     .child(field(
                         "SSH auth",
-                        Select::new(&self.ssh_auth)
-                            .cursor_pointer()
-                            .small()
-                            .into_any_element(),
+                        crate::pick::select(&self.ssh_auth).into_any_element(),
                     ))
                     .when(auth == SshAuth::Key, |this| {
                         this.child(field(
@@ -1010,10 +1005,7 @@ impl ConnectionManager {
             .child(div().h_px().my_1().bg(cx.theme().border))
             .child(field(
                 "Environment",
-                Select::new(&self.environment)
-                    .cursor_pointer()
-                    .small()
-                    .into_any_element(),
+                crate::pick::select(&self.environment).into_any_element(),
             ))
             .child(field(
                 "Group",

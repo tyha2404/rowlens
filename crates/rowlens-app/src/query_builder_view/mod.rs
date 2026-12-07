@@ -19,9 +19,8 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::select::{Select, SelectEvent, SelectState};
+use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, StyledExt as _, WindowExt as _,
     h_flex, v_flex,
@@ -170,7 +169,8 @@ impl EventEmitter<ToolEvent> for QueryBuilderPanel {}
 
 impl QueryBuilderPanel {
     pub fn new(ctx: ToolContext, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let schema_select = cx.new(|cx| SelectState::new(Vec::new(), None, window, cx));
+        let schema_select =
+            cx.new(|cx| SelectState::new(Vec::new(), None, window, cx).searchable(true));
         let table_filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter tables…"));
         let limit = cx.new(|cx| InputState::new(window, cx).placeholder("none"));
         let sql = cx.new(|cx| {
@@ -189,11 +189,7 @@ impl QueryBuilderPanel {
                     }
                 },
             ),
-            cx.subscribe_in(&table_filter, window, |_, _, event: &InputEvent, _, cx| {
-                if let InputEvent::Change = event {
-                    cx.notify();
-                }
-            }),
+            crate::live_input::on_text_change(&table_filter, window, cx, |_, _, _, cx| cx.notify()),
             cx.subscribe_in(&limit, window, |this, _, event: &InputEvent, window, cx| {
                 if let InputEvent::Change = event {
                     this.refresh_sql(window, cx);
@@ -855,34 +851,37 @@ impl QueryBuilderPanel {
                 h_flex()
                     .gap_2()
                     .text_xs()
-                    .child(
-                        crate::pick::menu_button(
+                    .child({
+                        const KINDS: [JoinKind; 4] = [
+                            JoinKind::Inner,
+                            JoinKind::Left,
+                            JoinKind::Right,
+                            JoinKind::Full,
+                        ];
+                        crate::pick::value_menu(
                             ("qb-join-kind", i),
                             format!("{} JOIN", kind_label(j.kind)),
+                            crate::pick::options_of(
+                                KINDS
+                                    .iter()
+                                    .map(|k| (k.as_sql().to_owned(), k.as_sql().to_owned()))
+                                    .collect(),
+                            ),
+                            Some(j.kind.as_sql().to_owned()),
+                            move |value, window, cx| {
+                                let Some(kind) = KINDS.iter().find(|k| k.as_sql() == value) else {
+                                    return;
+                                };
+                                w.update(cx, |this, cx| {
+                                    if let Some(j) = this.joins.get_mut(i) {
+                                        j.kind = *kind;
+                                    }
+                                    this.refresh_sql(window, cx);
+                                })
+                                .ok();
+                            },
                         )
-                        .dropdown_menu(move |mut menu, _, _| {
-                            for kind in [
-                                JoinKind::Inner,
-                                JoinKind::Left,
-                                JoinKind::Right,
-                                JoinKind::Full,
-                            ] {
-                                let w = w.clone();
-                                menu = menu.item(PopupMenuItem::new(kind.as_sql()).on_click(
-                                    move |_, window, cx| {
-                                        w.update(cx, |this, cx| {
-                                            if let Some(j) = this.joins.get_mut(i) {
-                                                j.kind = kind;
-                                            }
-                                            this.refresh_sql(window, cx);
-                                        })
-                                        .ok();
-                                    },
-                                ));
-                            }
-                            menu
-                        }),
-                    )
+                    })
                     .child(
                         div()
                             .font_family(cx.theme().mono_font_family.clone())
@@ -979,86 +978,82 @@ impl QueryBuilderPanel {
                 h_flex()
                     .gap_2()
                     .items_center()
-                    .child(
-                        div().w(px(190.)).child(
-                            crate::pick::menu_button(("qb-col", i), r.data.column.clone())
-                                .w_full()
-                                .dropdown_menu(move |mut menu, _, _| {
-                                    menu = menu.scrollable(true).max_h(px(360.));
-                                    let mut all = vec!["*".to_string()];
-                                    all.extend(choices.iter().cloned());
-                                    for c in all {
-                                        let w = w1.clone();
-                                        let value = c.clone();
-                                        menu = menu.item(PopupMenuItem::new(c).on_click(
-                                            move |_, window, cx| {
-                                                let value = value.clone();
-                                                w.update(cx, |this, cx| {
-                                                    this.edit_row(i, window, cx, |r| {
-                                                        r.column = value
-                                                    })
-                                                })
-                                                .ok();
-                                            },
-                                        ));
-                                    }
-                                    menu
-                                }),
-                        ),
-                    )
+                    .child(div().w(px(190.)).child(crate::pick::value_menu(
+                        ("qb-col", i),
+                        r.data.column.clone(),
+                        {
+                            let mut all = vec!["*".to_string()];
+                            all.extend(choices.iter().cloned());
+                            crate::pick::options_of(
+                                all.into_iter().map(|c| (c.clone(), c)).collect(),
+                            )
+                        },
+                        Some(r.data.column.clone()),
+                        move |value, window, cx| {
+                            let value = value.to_owned();
+                            w1.update(cx, |this, cx| {
+                                this.edit_row(i, window, cx, |r| r.column = value)
+                            })
+                            .ok();
+                        },
+                    )))
                     .child(div().w(px(110.)).child(Input::new(&r.alias).small()))
-                    .child(
-                        div().w(px(80.)).child(
-                            crate::pick::menu_button(("qb-agg", i), agg_label(r.data.aggregate))
-                                .w_full()
-                                .dropdown_menu(move |mut menu, _, _| {
-                                    let options = [
-                                        None,
-                                        Some(AggregateFn::Count),
-                                        Some(AggregateFn::Sum),
-                                        Some(AggregateFn::Avg),
-                                        Some(AggregateFn::Min),
-                                        Some(AggregateFn::Max),
-                                    ];
-                                    for a in options {
-                                        let w = w2.clone();
-                                        menu =
-                                            menu.item(PopupMenuItem::new(agg_label(a)).on_click(
-                                                move |_, window, cx| {
-                                                    w.update(cx, |this, cx| {
-                                                        this.edit_row(i, window, cx, |r| {
-                                                            r.aggregate = a
-                                                        })
-                                                    })
-                                                    .ok();
-                                                },
-                                            ));
-                                    }
-                                    menu
-                                }),
-                        ),
-                    )
-                    .child(
-                        div().w(px(64.)).child(
-                            crate::pick::menu_button(("qb-sort", i), sort_label(r.data.sort))
-                                .w_full()
-                                .dropdown_menu(move |mut menu, _, _| {
-                                    for s in [None, Some(SortDir::Asc), Some(SortDir::Desc)] {
-                                        let w = w3.clone();
-                                        menu =
-                                            menu.item(PopupMenuItem::new(sort_label(s)).on_click(
-                                                move |_, window, cx| {
-                                                    w.update(cx, |this, cx| {
-                                                        this.edit_row(i, window, cx, |r| r.sort = s)
-                                                    })
-                                                    .ok();
-                                                },
-                                            ));
-                                    }
-                                    menu
-                                }),
-                        ),
-                    )
+                    .child(div().w(px(80.)).child({
+                        const AGGS: [Option<AggregateFn>; 6] = [
+                            None,
+                            Some(AggregateFn::Count),
+                            Some(AggregateFn::Sum),
+                            Some(AggregateFn::Avg),
+                            Some(AggregateFn::Min),
+                            Some(AggregateFn::Max),
+                        ];
+                        crate::pick::value_menu(
+                            ("qb-agg", i),
+                            agg_label(r.data.aggregate),
+                            crate::pick::options_of(
+                                AGGS.iter()
+                                    .map(|a| (agg_label(*a).to_owned(), agg_label(*a).to_owned()))
+                                    .collect(),
+                            ),
+                            Some(agg_label(r.data.aggregate).to_owned()),
+                            move |value, window, cx| {
+                                let Some(a) = AGGS.iter().find(|a| agg_label(**a) == value) else {
+                                    return;
+                                };
+                                let a = *a;
+                                w2.update(cx, |this, cx| {
+                                    this.edit_row(i, window, cx, |r| r.aggregate = a)
+                                })
+                                .ok();
+                            },
+                        )
+                    }))
+                    .child(div().w(px(64.)).child({
+                        const SORTS: [Option<SortDir>; 3] =
+                            [None, Some(SortDir::Asc), Some(SortDir::Desc)];
+                        crate::pick::value_menu(
+                            ("qb-sort", i),
+                            sort_label(r.data.sort),
+                            crate::pick::options_of(
+                                SORTS
+                                    .iter()
+                                    .map(|d| (sort_label(*d).to_owned(), sort_label(*d).to_owned()))
+                                    .collect(),
+                            ),
+                            Some(sort_label(r.data.sort).to_owned()),
+                            move |value, window, cx| {
+                                let Some(d) = SORTS.iter().find(|d| sort_label(**d) == value)
+                                else {
+                                    return;
+                                };
+                                let d = *d;
+                                w3.update(cx, |this, cx| {
+                                    this.edit_row(i, window, cx, |r| r.sort = d)
+                                })
+                                .ok();
+                            },
+                        )
+                    }))
                     .child(
                         div().w(px(44.)).child(
                             Checkbox::new(("qb-visible", i))
@@ -1101,31 +1096,22 @@ impl QueryBuilderPanel {
                     )
             }))
             .child(
-                h_flex().child(
-                    Button::new("qb-add-col")
-                        .cursor_pointer()
-                        .small()
-                        .icon(IconName::Plus)
-                        .label("Add column")
+                h_flex().child(crate::pick::search_popover(
+                    "qb-add-col",
+                    crate::pick::action_menu("qb-add-col-button", IconName::Plus, "Add column")
                         .disabled(self.tables.is_empty())
-                        .pointer_if(!(self.tables.is_empty()))
-                        .dropdown_caret(true)
-                        .dropdown_menu(move |mut menu, _, _| {
-                            menu = menu.scrollable(true).max_h(px(360.));
-                            for c in add_choices.clone() {
-                                let w = weak.clone();
-                                let value = c.clone();
-                                menu = menu.item(PopupMenuItem::new(c).on_click(
-                                    move |_, window, cx| {
-                                        let value = value.clone();
-                                        w.update(cx, |this, cx| this.add_row(value, window, cx))
-                                            .ok();
-                                    },
-                                ));
-                            }
-                            menu
-                        }),
-                ),
+                        .pointer_if(!(self.tables.is_empty())),
+                    crate::pick::options_of(
+                        add_choices.iter().map(|c| (c.clone(), c.clone())).collect(),
+                    ),
+                    std::rc::Rc::new(|_, _| false),
+                    std::rc::Rc::new(move |value, window, cx| {
+                        let value = value.to_owned();
+                        weak.update(cx, |this, cx| this.add_row(value, window, cx))
+                            .ok();
+                    }),
+                    false,
+                )),
             )
     }
 
@@ -1168,64 +1154,49 @@ impl QueryBuilderPanel {
                     h_flex()
                         .gap_1()
                         .items_center()
-                        .child(
-                            div().w(px(200.)).child(
-                                Input::new(left).small().suffix(
-                                    Button::new(id(format!("qb-cond-col-{ikey}")))
-                                        .cursor_pointer()
-                                        .xsmall()
-                                        .ghost()
-                                        .icon(IconName::ChevronDown)
-                                        .tooltip("Pick a column")
-                                        .dropdown_menu(move |mut menu, _, _| {
-                                            menu = menu.scrollable(true).max_h(px(360.));
-                                            for c in choices.clone() {
-                                                let (w, p, value) =
-                                                    (wl.clone(), pl.clone(), c.clone());
-                                                menu = menu.item(PopupMenuItem::new(c).on_click(
-                                                    move |_, window, cx| {
-                                                        let (p, value) = (p.clone(), value.clone());
-                                                        w.update(cx, |this, cx| {
-                                                            this.set_condition_left(
-                                                                which, p, value, window, cx,
-                                                            )
-                                                        })
-                                                        .ok();
-                                                    },
-                                                ));
-                                            }
-                                            menu
-                                        }),
+                        .child(div().w(px(200.)).child(Input::new(left).small().suffix({
+                            let cid = id(format!("qb-cond-col-{ikey}"));
+                            let current = left.read(cx).value().trim().to_owned();
+                            crate::pick::search_popover(
+                                cid.clone(),
+                                crate::pick::chevron_button(cid, "Pick a column"),
+                                crate::pick::options_of(
+                                    choices.iter().map(|c| (c.clone(), c.clone())).collect(),
                                 ),
-                            ),
-                        )
+                                std::rc::Rc::new(move |v, _| v == current),
+                                std::rc::Rc::new(move |value, window, cx| {
+                                    let (p, value) = (pl.clone(), value.to_owned());
+                                    wl.update(cx, |this, cx| {
+                                        this.set_condition_left(which, p, value, window, cx)
+                                    })
+                                    .ok();
+                                }),
+                                false,
+                            )
+                            .anchor(Anchor::TopRight)
+                        })))
                         .child(
-                            div().w(px(96.)).child(
-                                crate::pick::menu_button(
-                                    id(format!("qb-cond-op-{ikey}")),
-                                    op.clone(),
-                                )
-                                .w_full()
-                                .dropdown_menu(
-                                    move |mut menu, _, _| {
-                                        for o in OPERATORS {
-                                            let (w, p) = (wo.clone(), po.clone());
-                                            menu = menu.item(PopupMenuItem::new(*o).on_click(
-                                                move |_, window, cx| {
-                                                    let p = p.clone();
-                                                    w.update(cx, |this, cx| {
-                                                        this.set_condition_op(
-                                                            which, p, o, window, cx,
-                                                        )
-                                                    })
-                                                    .ok();
-                                                },
-                                            ));
-                                        }
-                                        menu
-                                    },
+                            div().w(px(96.)).child(crate::pick::value_menu(
+                                id(format!("qb-cond-op-{ikey}")),
+                                op.clone(),
+                                crate::pick::options_of(
+                                    OPERATORS
+                                        .iter()
+                                        .map(|o| ((*o).to_owned(), (*o).to_owned()))
+                                        .collect(),
                                 ),
-                            ),
+                                Some(op.clone()),
+                                move |value, window, cx| {
+                                    let Some(o) = OPERATORS.iter().find(|o| **o == value) else {
+                                        return;
+                                    };
+                                    let p = po.clone();
+                                    wo.update(cx, |this, cx| {
+                                        this.set_condition_op(which, p, o, window, cx)
+                                    })
+                                    .ok();
+                                },
+                            )),
                         )
                         .when(op_takes_value(op), |el| {
                             el.child(div().w(px(170.)).child(Input::new(right).small()))
@@ -1423,8 +1394,8 @@ impl Render for QueryBuilderPanel {
                     .child(div().text_sm().font_semibold().child("Query Builder"))
                     .child(
                         div()
-                            .w(px(170.))
-                            .child(Select::new(&self.schema_select).cursor_pointer().small()),
+                            .w(px(crate::pick::TOOLBAR_SELECT_WIDTH))
+                            .child(crate::pick::select(&self.schema_select)),
                     )
                     .child(
                         Button::new("qb-reload")

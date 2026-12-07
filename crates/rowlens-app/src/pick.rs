@@ -14,11 +14,61 @@ use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::popover::Popover;
+use gpui_kit::component::select::{Select, SelectState};
 use gpui_kit::component::{IconName, Sizable as _};
 use gpui_kit::*;
 
+use crate::search_menu::{Checked, OnPick, SearchList};
 use crate::tools::ToolContext;
+
+/// Tallest a dropdown list gets before it scrolls.
+pub const MENU_MAX_HEIGHT: f32 = 360.;
+
+/// Width of a database / schema picker.
+pub const TOOLBAR_SELECT_WIDTH: f32 = 180.;
+
+/// Width of a short choice list (format, preset, operator…).
+pub const SELECT_SHORT_WIDTH: f32 = 150.;
+
+/// Width of a choice list with long entries (objects, providers, scopes).
+pub const SELECT_WIDE_WIDTH: f32 = 260.;
+
+/// A choice list (fixed values): every dropdown of this kind is built here, so
+/// they share size, cursor and the search box.
+pub fn select<D>(state: &Entity<SelectState<D>>) -> Select<D>
+where
+    D: gpui_kit::component::select::SelectDelegate + 'static,
+    <D::Item as gpui_kit::component::select::SelectItem>::Value: PartialEq + Clone,
+{
+    Select::new(state).cursor_pointer().small()
+}
+
+/// The chevron inside a text box that opens its suggestions.
+pub fn chevron_button(id: impl Into<ElementId>, tooltip: &'static str) -> Button {
+    Button::new(id)
+        .cursor_pointer()
+        .xsmall()
+        .ghost()
+        .icon(IconName::ChevronDown)
+        .tooltip(tooltip)
+}
+
+/// A menu of actions (Copy, Export, Tools, File…): a ghost button with an
+/// icon, a label and a caret. For picking a value use [`menu_button`].
+pub fn action_menu(
+    id: impl Into<ElementId>,
+    icon: impl Into<gpui_kit::component::Icon>,
+    label: impl Into<SharedString>,
+) -> Button {
+    Button::new(id)
+        .cursor_pointer()
+        .small()
+        .ghost()
+        .icon(icon)
+        .label(label)
+        .dropdown_caret(true)
+}
 
 /// What a pick menu shows when it opens.
 pub enum Options {
@@ -91,51 +141,101 @@ fn chevron(
     source: Source,
     mode: Mode,
 ) -> impl IntoElement {
-    let input = input.clone();
-    Button::new(id)
-        .cursor_pointer()
-        .xsmall()
-        .ghost()
-        .icon(IconName::ChevronDown)
-        .tooltip(tooltip)
-        .dropdown_menu(move |mut menu, _, cx| {
-            let current = input.read(cx).value().to_string();
-            let chosen = list_items(&current);
-            menu = menu.scrollable(true).max_h(px(320.));
-            match source(cx) {
-                Options::Ready(values) if values.is_empty() => {
-                    menu.item(PopupMenuItem::new("Nothing to choose from").disabled(true))
-                }
-                Options::Ready(values) => {
-                    for (value, label) in values {
-                        let input = input.clone();
-                        let checked = match mode {
-                            Mode::Replace => value == current.trim(),
-                            Mode::Toggle => chosen.contains(&value),
-                        };
-                        menu = menu.item(PopupMenuItem::new(label).checked(checked).on_click(
-                            move |_, window, cx| {
-                                input.update(cx, |i, cx| {
-                                    let text = match mode {
-                                        Mode::Replace => value.clone(),
-                                        Mode::Toggle => toggle_item(&i.value(), &value),
-                                    };
-                                    i.set_value(text, window, cx);
-                                    // set_value is silent; views that regenerate
-                                    // on typing (SQL previews) must hear it too.
-                                    cx.emit(InputEvent::Change);
-                                });
-                            },
-                        ));
-                    }
-                    menu
-                }
-                Options::Loading => {
-                    menu.item(PopupMenuItem::new("Loading… open again in a moment").disabled(true))
-                }
-                Options::Unavailable(why) => menu.item(PopupMenuItem::new(why).disabled(true)),
+    let id = id.into();
+    let checked: Checked = {
+        let input = input.clone();
+        Rc::new(move |value, cx| {
+            let text = input.read(cx).value();
+            match mode {
+                Mode::Replace => value == text.trim(),
+                Mode::Toggle => list_items(&text).iter().any(|v| v == value),
             }
         })
+    };
+    let on_pick: OnPick = {
+        let input = input.clone();
+        Rc::new(move |value, window, cx| {
+            input.update(cx, |i, cx| {
+                let text = match mode {
+                    Mode::Replace => value.to_owned(),
+                    Mode::Toggle => toggle_item(&i.value(), value),
+                };
+                i.set_value(text, window, cx);
+                // set_value is silent; views that regenerate on typing
+                // (SQL previews) must hear it too.
+                cx.emit(InputEvent::Change);
+            });
+        })
+    };
+    search_popover(
+        id.clone(),
+        chevron_button(id, tooltip),
+        source,
+        checked,
+        on_pick,
+        mode == Mode::Toggle,
+    )
+    .anchor(Anchor::TopRight)
+}
+
+/// A button that opens a searchable list of options. `checked` marks the
+/// current value(s); `on_pick` gets the picked value. `keep_open`: the list
+/// stays open after a pick.
+pub fn search_popover(
+    id: impl Into<ElementId>,
+    trigger: Button,
+    source: Source,
+    checked: Checked,
+    on_pick: OnPick,
+    keep_open: bool,
+) -> Popover {
+    let id: ElementId = id.into();
+    let key = ElementId::from((id.clone(), "list"));
+    Popover::new(ElementId::from((id, "popover")))
+        .p_1()
+        .trigger(trigger)
+        .content(move |state, window, cx| {
+            let popover = cx.entity();
+            let list = window.use_keyed_state(key.clone(), cx, |window, cx| {
+                SearchList::new(source.clone(), checked.clone(), on_pick.clone(), window, cx)
+            });
+            list.update(cx, |l, _| {
+                l.source = source.clone();
+                l.checked = checked.clone();
+                l.on_pick = on_pick.clone();
+                l.popover = Some(popover);
+                l.keep_open = keep_open;
+            });
+            let _ = state;
+            list
+        })
+}
+
+/// A value picker: an outlined button showing `label`, with a searchable list
+/// of `options` (`(value, label)`; `current` is checked) under it.
+pub fn value_menu(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    options: Source,
+    current: Option<String>,
+    on_pick: impl Fn(&str, &mut Window, &mut App) + 'static,
+) -> Popover {
+    let id: ElementId = id.into();
+    let checked: Checked = Rc::new(move |value, _| current.as_deref() == Some(value));
+    search_popover(
+        id.clone(),
+        menu_button(id, label).w_full(),
+        options,
+        checked,
+        Rc::new(on_pick),
+        false,
+    )
+    .trigger_style(StyleRefinement::default().w_full())
+}
+
+/// Fixed `(value, label)` options for [`value_menu`].
+pub fn options_of(values: Vec<(String, String)>) -> Source {
+    Rc::new(move |_| Options::Ready(values.clone()))
 }
 
 /// A text input with suggestions: the chevron is inside the box.

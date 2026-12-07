@@ -17,7 +17,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::select::{Select, SelectEvent, SelectState};
+use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, StyledExt as _, h_flex, v_flex,
 };
@@ -92,7 +92,8 @@ impl DumpPanel {
             .and_then(|d| db_choices.iter().position(|c| c.value == d))
             .or_else(|| (!db_choices.is_empty()).then_some(0))
             .map(IndexPath::new);
-        let db_select = cx.new(|cx| SelectState::new(db_choices, db_ix, window, cx));
+        let db_select =
+            cx.new(|cx| SelectState::new(db_choices, db_ix, window, cx).searchable(true));
 
         let initial_schema = req.schema.clone().unwrap_or_else(|| match ctx.kind() {
             DriverKind::Postgres => "public".into(),
@@ -105,7 +106,8 @@ impl DumpPanel {
             vec![Choice::new(initial_schema.clone(), initial_schema)]
         };
         let schema_ix = (!schema_choices.is_empty()).then(|| IndexPath::new(0));
-        let schema_select = cx.new(|cx| SelectState::new(schema_choices, schema_ix, window, cx));
+        let schema_select =
+            cx.new(|cx| SelectState::new(schema_choices, schema_ix, window, cx).searchable(true));
 
         let content_select = cx.new(|cx| {
             SelectState::new(
@@ -118,6 +120,7 @@ impl DumpPanel {
                 window,
                 cx,
             )
+            .searchable(true)
         });
         let base_name = target_db
             .as_deref()
@@ -651,20 +654,20 @@ impl Render for DumpPanel {
                     .flex_wrap()
                     .child(
                         div()
-                            .w(px(180.))
-                            .child(Select::new(&self.db_select).cursor_pointer().small()),
+                            .w(px(crate::pick::TOOLBAR_SELECT_WIDTH))
+                            .child(crate::pick::select(&self.db_select)),
                     )
                     .when(self.ctx.kind() == DriverKind::Postgres, |this| {
                         this.child(
                             div()
-                                .w(px(150.))
-                                .child(Select::new(&self.schema_select).cursor_pointer().small()),
+                                .w(px(crate::pick::TOOLBAR_SELECT_WIDTH))
+                                .child(crate::pick::select(&self.schema_select)),
                         )
                     })
                     .child(
                         div()
-                            .w(px(190.))
-                            .child(Select::new(&self.content_select).cursor_pointer().small()),
+                            .w(px(crate::pick::SELECT_WIDE_WIDTH))
+                            .child(crate::pick::select(&self.content_select)),
                     ),
             )
             .child(

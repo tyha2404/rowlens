@@ -12,7 +12,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::select::{Select, SelectState};
+use gpui_kit::component::select::SelectState;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, StyledExt as _, h_flex, v_flex,
 };
@@ -74,7 +74,8 @@ impl RestorePanel {
             .and_then(|d| db_choices.iter().position(|c| c.value == d))
             .or_else(|| (!db_choices.is_empty()).then_some(0))
             .map(IndexPath::new);
-        let db_select = cx.new(|cx| SelectState::new(db_choices, db_ix, window, cx));
+        let db_select =
+            cx.new(|cx| SelectState::new(db_choices, db_ix, window, cx).searchable(true));
 
         let file_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Path to .sql or .sql.gz file"));
@@ -321,8 +322,8 @@ impl Render for RestorePanel {
                     .items_center()
                     .child(
                         div()
-                            .w(px(200.))
-                            .child(Select::new(&self.db_select).cursor_pointer().small()),
+                            .w(px(crate::pick::TOOLBAR_SELECT_WIDTH))
+                            .child(crate::pick::select(&self.db_select)),
                     )
                     .child(div().flex_1().child(Input::new(&self.file_input).small()))
                     .child(

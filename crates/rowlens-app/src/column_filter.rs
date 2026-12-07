@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::select::{Select, SelectState};
+use gpui_kit::component::select::SelectState;
 use gpui_kit::component::table::TableState;
 use gpui_kit::component::{
     ActiveTheme as _, IndexPath, Sizable as _, StyledExt as _, h_flex, v_flex,
@@ -42,7 +42,7 @@ impl ColumnFilterEditor {
                 .iter()
                 .map(|op| Choice::new(*op, op.to_string()))
                 .collect();
-            SelectState::new(items, Some(IndexPath::new(0)), window, cx)
+            SelectState::new(items, Some(IndexPath::new(0)), window, cx).searchable(true)
         });
         let value = cx.new(|cx| InputState::new(window, cx).placeholder("value"));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search values…"));
@@ -52,11 +52,7 @@ impl ColumnFilterEditor {
                     this.apply_condition(window, cx);
                 }
             }),
-            cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
-                if let InputEvent::Change = event {
-                    cx.notify();
-                }
-            }),
+            crate::live_input::on_text_change(&search, window, cx, |_, _, _, cx| cx.notify()),
         ];
         Self {
             table: None,
@@ -259,8 +255,8 @@ impl Render for ColumnFilterEditor {
                     .gap_1()
                     .child(
                         div()
-                            .w(px(130.))
-                            .child(Select::new(&self.op).cursor_pointer().small()),
+                            .w(px(crate::pick::SELECT_SHORT_WIDTH))
+                            .child(crate::pick::select(&self.op)),
                     )
                     .when(needs_value, |this| {
                         this.child(div().flex_1().child(Input::new(&self.value).small()))

@@ -21,7 +21,7 @@ use gpui_kit::*;
 use rowlens_config::{History, HistoryEntry};
 
 use crate::connection_manager::Choice;
-use gpui_kit::component::select::{Select, SelectEvent, SelectState};
+use gpui_kit::component::select::{SelectEvent, SelectState};
 
 const ALL_DATABASES: &str = "All databases";
 
@@ -185,6 +185,7 @@ impl HistoryPanel {
                 window,
                 cx,
             )
+            .searchable(true)
         });
         let subscriptions = vec![
             cx.subscribe_in(
@@ -194,15 +195,14 @@ impl HistoryPanel {
                     this.refilter(window, cx)
                 },
             ),
-            cx.subscribe_in(
-                &search,
-                window,
-                |this, _, event: &InputEvent, window, cx| match event {
-                    InputEvent::Change => this.refilter(window, cx),
-                    InputEvent::PressEnter { .. } => this.insert_selected(false, cx),
-                    _ => {}
-                },
-            ),
+            crate::live_input::on_text_change(&search, window, cx, |this, _, window, cx| {
+                this.refilter(window, cx)
+            }),
+            cx.subscribe_in(&search, window, |this, _, event: &InputEvent, _, cx| {
+                if let InputEvent::PressEnter { .. } = event {
+                    this.insert_selected(false, cx)
+                }
+            }),
             cx.observe_in(&history, window, |this, _, window, cx| {
                 this.row_cache.clear();
                 this.rebuild_scopes(window, cx);
@@ -611,7 +611,7 @@ impl Render for HistoryPanel {
                 h_flex()
                     .gap_2()
                     .child(div().flex_1().child(Input::new(&self.search).small()))
-                    .child(div().w(px(240.)).child(Select::new(&self.scope).small()))
+                    .child(div().w(px(crate::pick::SELECT_WIDE_WIDTH)).child(crate::pick::select(&self.scope)))
                     .child(
                         div()
                             .text_xs()
