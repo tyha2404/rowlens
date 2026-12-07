@@ -70,8 +70,14 @@ PREFIX=${PREFIX:-$HOME/.local}
 HERE=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$PREFIX"
 cp -R "$HERE/bin" "$HERE/share" "$PREFIX/"
+ESCAPED_PREFIX=$(printf '%s\n' "$PREFIX" | sed 's/[&|\\]/\\&/g')
+sed -i.bak \
+  -e "s|^Exec=rowlens$|Exec=$ESCAPED_PREFIX/bin/rowlens|" \
+  -e "s|^Icon=rowlens$|Icon=$ESCAPED_PREFIX/share/icons/hicolor/scalable/apps/rowlens.svg|" \
+  "$PREFIX/share/applications/rowlens.desktop"
+rm -f "$PREFIX/share/applications/rowlens.desktop.bak"
 command -v update-desktop-database >/dev/null && update-desktop-database -q "$PREFIX/share/applications" || true
-command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -q -t "$PREFIX/share/icons/hicolor" || true
+command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -q -f -t "$PREFIX/share/icons/hicolor" || true
 echo "Installed to $PREFIX (run: $PREFIX/bin/rowlens)"
 case ":$PATH:" in *":$PREFIX/bin:"*) ;; *) echo "Note: $PREFIX/bin is not on your PATH." ;; esac
 EOF
