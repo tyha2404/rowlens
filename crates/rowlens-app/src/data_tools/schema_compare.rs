@@ -54,6 +54,8 @@ pub struct SchemaComparePanel {
     /// Optional output path for Save script / Save snapshot (otherwise a
     /// native save dialog is used).
     file: Entity<InputState>,
+    /// Snapshot saving and the output path stay folded away until asked for.
+    advanced: bool,
     script: Entity<EditorState>,
     comparison: Option<Comparison>,
     selected: Option<usize>,
@@ -83,6 +85,7 @@ impl SchemaComparePanel {
             source,
             target,
             file,
+            advanced: false,
             script,
             comparison: None,
             selected: None,
@@ -636,16 +639,16 @@ impl Render for SchemaComparePanel {
                                     })),
                             )
                             .child(
-                                Button::new("sc-snapshot").cursor_pointer()
+                                Button::new("sc-advanced").cursor_pointer()
                                     .small()
-                                    .icon(crate::icons::SNAPSHOT)
-                                    .label("Save snapshot…")
-                                    .disabled(busy).pointer_if(!busy)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.save_snapshot(window, cx)
+                                    .ghost()
+                                    .icon(crate::icons::SETTINGS)
+                                    .label(if self.advanced { "Hide snapshot" } else { "Snapshot" })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.advanced = !this.advanced;
+                                        cx.notify();
                                     })),
                             )
-                            .child(div().w(px(300.)).child(Input::new(&self.file).small()))
                             .child(
                                 div()
                                     .flex_1()
@@ -654,7 +657,24 @@ impl Render for SchemaComparePanel {
                                     .truncate()
                                     .child(status),
                             ),
-                    ),
+                    )
+                    .when(self.advanced, |this| {
+                        this.child(
+                            h_flex()
+                                .gap_2()
+                                .child(
+                                    Button::new("sc-snapshot").cursor_pointer()
+                                        .small()
+                                        .icon(crate::icons::SNAPSHOT)
+                                        .label("Save snapshot…")
+                                        .disabled(busy).pointer_if(!busy)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.save_snapshot(window, cx)
+                                        })),
+                                )
+                                .child(div().w(px(300.)).child(Input::new(&self.file).small())),
+                        )
+                    }),
             )
             .child(
                 h_flex()

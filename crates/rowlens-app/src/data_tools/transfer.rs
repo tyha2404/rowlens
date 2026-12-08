@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Editor, EditorState, Input, InputState};
-use gpui_kit::component::select::SelectState;
+use gpui_kit::component::select::{SearchableVec, SelectState};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, StyledExt as _, h_flex, v_flex,
 };
@@ -46,12 +46,14 @@ pub struct TransferPanel {
     batch: Entity<InputState>,
     parallel: Entity<InputState>,
     preset_name: Entity<InputState>,
-    preset: Entity<SelectState<Vec<Choice<String>>>>,
+    preset: Entity<SelectState<SearchableVec<Choice<String>>>>,
     /// Tables of the source schema and whether they are selected.
     tables: Vec<(String, bool)>,
     create: bool,
     truncate: bool,
     foreign_keys: bool,
+    /// Parallel/batch and presets stay folded away until asked for.
+    advanced: bool,
     ddl: Entity<EditorState>,
     status: Status,
     run: Option<MultiRun>,
@@ -125,6 +127,7 @@ impl TransferPanel {
             create: true,
             truncate: false,
             foreign_keys: true,
+            advanced: false,
             ddl,
             status: Status::Idle,
             run: None,
@@ -607,20 +610,18 @@ impl Render for TransferPanel {
                                     .truncate()
                                     .child(format!("Current: {}", self.ctx.source.display_name())),
                             )
-                            .child(pick::field(
+                            .child(pick::dropdown(
                                 "tr-db-pick",
                                 &self.database,
                                 130.,
                                 "Pick a database",
-                                pick::databases(&self.ctx),
-                            ))
-                            .child(pick::field(
+                                pick::databases(&self.ctx), cx))
+                            .child(pick::dropdown(
                                 "tr-schema-pick",
                                 &self.schema,
                                 120.,
                                 "Pick a schema",
-                                pick::schemas(&self.ctx, Some(self.database.clone())),
-                            ))
+                                pick::schemas(&self.ctx, Some(self.database.clone())), cx))
                             .child(
                                 Button::new("tr-load")
                                     .cursor_pointer()
@@ -671,23 +672,7 @@ impl Render for TransferPanel {
                                         this.truncate = *v;
                                         cx.notify();
                                     })),
-                            )
-                            .child(label("Parallel"))
-                            .child(pick::field(
-                                "tr-parallel-pick",
-                                &self.parallel,
-                                56.,
-                                "Tables copied at the same time",
-                                pick::fixed(pick::PARALLEL),
-                            ))
-                            .child(label("Batch"))
-                            .child(pick::field(
-                                "tr-batch-pick",
-                                &self.batch,
-                                70.,
-                                "Rows per INSERT batch",
-                                pick::fixed(pick::BATCH_SIZES),
-                            )),
+                            ),
                     )
                     .child(
                         h_flex()
@@ -733,8 +718,45 @@ impl Render for TransferPanel {
                                         cx.notify();
                                     })),
                             )
-                            .child(div().w(px(16.)))
-                            .child(label("Preset"))
+                            .child(
+                                Button::new("tr-advanced")
+                                    .cursor_pointer()
+                                    .small()
+                                    .ghost()
+                                    .icon(crate::icons::SETTINGS)
+                                    .label(if self.advanced { "Hide advanced" } else { "Advanced" })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.advanced = !this.advanced;
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .when(self.advanced, |this| {
+                        this.child(
+                            h_flex()
+                                .gap_2()
+                                .child(div().w(px(56.)))
+                            .child(label("Parallel"))
+                            .child(pick::dropdown(
+                                "tr-parallel-pick",
+                                &self.parallel,
+                                56.,
+                                "Tables copied at the same time",
+                                pick::fixed(pick::PARALLEL), cx))
+                            .child(label("Batch"))
+                            .child(pick::dropdown(
+                                "tr-batch-pick",
+                                &self.batch,
+                                70.,
+                                "Rows per INSERT batch",
+                                pick::fixed(pick::BATCH_SIZES), cx))
+                        )
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .child(div().w(px(56.)))
+                                .child(label("Preset"))
+
                             .child(
                                 div()
                                     .w(px(150.))
@@ -778,8 +800,9 @@ impl Render for TransferPanel {
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.load_preset(true, window, cx)
                                     })),
-                            ),
-                    )
+                            )
+                        )
+                    })
                     .child(div().text_sm().text_color(color).child(status)),
             )
             .child(
@@ -829,7 +852,16 @@ impl Render for TransferPanel {
                                     .flex_1()
                                     .min_h_0()
                                     .overflow_y_scroll()
-                                    .child(v_flex().children(table_rows)),
+                                    .child(v_flex().children(table_rows))
+                                    .when(self.tables.is_empty(), |this| {
+                                        this.child(
+                                            div()
+                                                .p_2()
+                                                .text_sm()
+                                                .text_color(theme.muted_foreground)
+                                                .child("No tables yet. Pick the source schema and press Load tables."),
+                                        )
+                                    }),
                             )
                             .when(!log.is_empty(), |this| {
                                 this.child(

@@ -154,13 +154,21 @@ where
     D: SearchableListDelegate + 'static,
     <D::Item as SearchableListItem>::Value: PartialEq + Clone,
 {
+    /// Rowlens: how many options the open list shows (after filtering).
+    pub fn visible_count(&self, cx: &App) -> usize {
+        self.state.list.read(cx).delegate().delegate.items_count(0)
+    }
+
     /// Create a new Select state.
     pub fn new(
-        delegate: D,
+        delegate: impl Into<D>,
         selected_index: Option<IndexPath>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        // Rowlens: a plain `Vec` of items becomes a `SearchableVec`, which
+        // filters as the user types (a `Vec` delegate never filters).
+        let delegate: D = delegate.into();
         let weak = cx.entity().downgrade();
         let weak_confirm = weak.clone();
         let weak_cancel = weak.clone();
@@ -361,10 +369,15 @@ where
     }
 
     /// Replace the delegate (item data) for the select state.
-    pub fn set_items(&mut self, items: D, window: &mut Window, cx: &mut Context<Self>)
-    where
+    pub fn set_items(
+        &mut self,
+        items: impl Into<D>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) where
         D: SearchableListDelegate + 'static,
     {
+        let items: D = items.into();
         let mut selection = self.state.selection.clone();
         self.state.list.update(cx, |list, cx| {
             let cursor = list

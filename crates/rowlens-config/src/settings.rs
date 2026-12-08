@@ -88,7 +88,7 @@ impl Default for EditorSettings {
             soft_wrap: false,
             auto_complete: true,
             format_keyword_case: FormatKeywordCase::Upper,
-            format_indent: 2,
+            format_indent: 4,
             format_leading_commas: false,
         }
     }

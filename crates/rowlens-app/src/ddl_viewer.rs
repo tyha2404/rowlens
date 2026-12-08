@@ -10,7 +10,7 @@ use std::sync::Arc;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Editor, EditorState};
-use gpui_kit::component::select::{SelectEvent, SelectState};
+use gpui_kit::component::select::{SearchableVec, SelectEvent, SelectState};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, StyledExt as _, h_flex, v_flex,
 };
@@ -70,8 +70,8 @@ pub struct DdlViewerPanel {
     ctx: ToolContext,
     database: Option<String>,
     meta: Entity<Metadata>,
-    schema_select: Entity<SelectState<Vec<Choice<String>>>>,
-    object_select: Entity<SelectState<Vec<Choice<String>>>>,
+    schema_select: Entity<SelectState<SearchableVec<Choice<String>>>>,
+    object_select: Entity<SelectState<SearchableVec<Choice<String>>>>,
     editor: Entity<EditorState>,
     current_sql: String,
     /// Object to show once its schema is introspected.
@@ -116,7 +116,7 @@ impl DdlViewerPanel {
             cx.subscribe_in(
                 &schema_select,
                 window,
-                |this, _, event: &SelectEvent<Vec<Choice<String>>>, window, cx| {
+                |this, _, event: &SelectEvent<SearchableVec<Choice<String>>>, window, cx| {
                     if let SelectEvent::Confirm(Some(_)) = event {
                         this.shown = None;
                         this.wanted = None;
@@ -127,7 +127,7 @@ impl DdlViewerPanel {
             cx.subscribe_in(
                 &object_select,
                 window,
-                |this, _, event: &SelectEvent<Vec<Choice<String>>>, window, cx| {
+                |this, _, event: &SelectEvent<SearchableVec<Choice<String>>>, window, cx| {
                     if let SelectEvent::Confirm(Some(key)) = event {
                         this.wanted = Some(key.clone());
                         this.render_ddl(window, cx);

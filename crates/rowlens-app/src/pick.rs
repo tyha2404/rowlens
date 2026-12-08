@@ -16,7 +16,11 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::select::{Select, SelectState};
-use gpui_kit::component::{IconName, Sizable as _};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, IconName, Selectable, Sizable as _, Size, StyleSized as _, h_flex,
+};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::search_menu::{Checked, OnPick, SearchList};
@@ -181,14 +185,17 @@ fn chevron(
 /// A button that opens a searchable list of options. `checked` marks the
 /// current value(s); `on_pick` gets the picked value. `keep_open`: the list
 /// stays open after a pick.
-pub fn search_popover(
+pub fn search_popover<T>(
     id: impl Into<ElementId>,
-    trigger: Button,
+    trigger: T,
     source: Source,
     checked: Checked,
     on_pick: OnPick,
     keep_open: bool,
-) -> Popover {
+) -> Popover
+where
+    T: Selectable + IntoElement + 'static,
+{
     let id: ElementId = id.into();
     let key = ElementId::from((id.clone(), "list"));
     Popover::new(ElementId::from((id, "popover")))
@@ -224,7 +231,7 @@ pub fn value_menu(
     let checked: Checked = Rc::new(move |value, _| current.as_deref() == Some(value));
     search_popover(
         id.clone(),
-        menu_button(id, label).w_full(),
+        menu_button(id, label),
         options,
         checked,
         Rc::new(on_pick),
@@ -274,15 +281,160 @@ pub fn field(
     div().w(px(width)).child(input(id, state, tooltip, source))
 }
 
-/// A button that opens a menu of values (shows the current one): outlined,
-/// with a caret, like a `Select`.
-pub fn menu_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
-    Button::new(id)
-        .cursor_pointer()
-        .small()
-        .outline()
-        .label(label)
-        .dropdown_caret(true)
+/// A real dropdown over a text state: shows the current value on an outlined
+/// button (nothing to type), and the value is picked from a searchable list.
+/// Use [`field`] instead where a value outside the list is allowed.
+pub fn dropdown(
+    id: impl Into<ElementId>,
+    state: &Entity<InputState>,
+    width: f32,
+    tooltip: &'static str,
+    source: Source,
+    cx: &App,
+) -> Div {
+    dropdown_empty(id, state, width, tooltip, source, "(default)", cx)
+}
+
+/// [`dropdown`] with the text shown while the value is empty.
+pub fn dropdown_empty(
+    id: impl Into<ElementId>,
+    state: &Entity<InputState>,
+    width: f32,
+    tooltip: &'static str,
+    source: Source,
+    empty: &'static str,
+    cx: &App,
+) -> Div {
+    let id: ElementId = id.into();
+    let current = state.read(cx).value().trim().to_owned();
+    let label = if current.is_empty() {
+        SharedString::from(empty)
+    } else {
+        SharedString::from(current.clone())
+    };
+    let checked: Checked = {
+        let state = state.clone();
+        Rc::new(move |value, cx| value == state.read(cx).value().trim())
+    };
+    let on_pick: OnPick = {
+        let state = state.clone();
+        Rc::new(move |value, window, cx| {
+            state.update(cx, |i, cx| {
+                i.set_value(value.to_owned(), window, cx);
+                // set_value is silent; views that react to the change must hear it.
+                cx.emit(InputEvent::Change);
+            });
+            // The button shows the value: redraw the view that owns it.
+            window.refresh();
+        })
+    };
+    // A value outside the list (an introspected `varchar(120)`) stays pickable.
+    let source: Source = {
+        let state = state.clone();
+        Rc::new(move |cx| {
+            let current = state.read(cx).value().trim().to_owned();
+            match source(cx) {
+                Options::Ready(mut items)
+                    if !current.is_empty() && !items.iter().any(|(v, _)| *v == current) =>
+                {
+                    items.insert(0, (current.clone(), current));
+                    Options::Ready(items)
+                }
+                other => other,
+            }
+        })
+    };
+    let trigger = menu_button(id.clone(), label).tooltip(tooltip);
+    div().w(px(width)).child(
+        search_popover(id, trigger, source, checked, on_pick, false)
+            .trigger_style(StyleRefinement::default().w_full()),
+    )
+}
+
+/// The closed face of every value dropdown. It is drawn exactly like a
+/// [`Select`] (input background and border, left-aligned text, muted caret on
+/// the right, ring while open), so a `Select` and a popover picker look the same.
+#[derive(IntoElement)]
+pub struct PickTrigger {
+    id: ElementId,
+    label: SharedString,
+    tooltip: Option<SharedString>,
+    open: bool,
+}
+
+impl PickTrigger {
+    pub fn tooltip(mut self, tooltip: impl Into<SharedString>) -> Self {
+        self.tooltip = Some(tooltip.into());
+        self
+    }
+}
+
+impl Selectable for PickTrigger {
+    fn selected(mut self, selected: bool) -> Self {
+        self.open = selected;
+        self
+    }
+
+    fn is_selected(&self) -> bool {
+        self.open
+    }
+}
+
+impl RenderOnce for PickTrigger {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        let (bg, fg, border, ring, muted) = (
+            theme.input_background(),
+            theme.foreground,
+            theme.input,
+            theme.ring,
+            theme.muted_foreground,
+        );
+        let radius = theme.radius;
+        h_flex()
+            .id(self.id)
+            .w_full()
+            .items_center()
+            .justify_between()
+            .gap_1()
+            .border_1()
+            .bg(bg)
+            .text_color(fg)
+            .border_color(if self.open { ring } else { border })
+            .rounded(radius)
+            .input_size(Size::Small)
+            .input_text_size(Size::Small)
+            .cursor_pointer()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .truncate()
+                    .child(self.label),
+            )
+            .child(
+                Icon::new(IconName::ChevronDown)
+                    .with_size(Size::Small)
+                    .text_color(muted),
+            )
+            .when_some(self.tooltip, |this, tip| {
+                this.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            })
+            .test_support()
+    }
+}
+
+/// A trigger that opens a menu of values and shows the current one: the same
+/// face as a [`Select`].
+pub fn menu_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> PickTrigger {
+    PickTrigger {
+        id: id.into(),
+        label: label.into(),
+        tooltip: None,
+        open: false,
+    }
 }
 
 /// Fixed choices, e.g. batch sizes.
@@ -465,74 +617,134 @@ pub fn column_types(dialect: rowlens_sql::Dialect) -> Source {
     use rowlens_sql::Dialect;
     let types: &'static [&'static str] = match dialect {
         Dialect::Postgres => &[
+            // Numbers
+            "smallint",
             "integer",
             "bigint",
-            "smallint",
+            "smallserial",
             "serial",
             "bigserial",
             "numeric(12,2)",
+            "decimal(12,2)",
             "real",
             "double precision",
-            "boolean",
+            "money",
+            // Text
             "text",
             "varchar(255)",
             "char(1)",
-            "uuid",
+            "citext",
+            "name",
+            // Date and time
             "date",
-            "timestamp",
-            "timestamptz",
             "time",
+            "time with time zone",
+            "timestamp",
+            "timestamp with time zone",
+            "timestamptz",
             "interval",
-            "jsonb",
+            // Other
+            "boolean",
+            "uuid",
             "json",
+            "jsonb",
+            "xml",
             "bytea",
+            "bit(8)",
+            "bit varying(64)",
             "inet",
+            "cidr",
+            "macaddr",
+            "tsvector",
+            "tsquery",
+            "hstore",
+            "point",
+            "box",
+            "circle",
+            "polygon",
+            "int4range",
+            "int8range",
+            "numrange",
+            "daterange",
+            "tstzrange",
+            // Arrays of the common ones
+            "text[]",
+            "integer[]",
+            "bigint[]",
+            "uuid[]",
+            "jsonb[]",
         ],
         Dialect::MySql => &[
+            // Numbers
+            "TINYINT",
+            "SMALLINT",
+            "MEDIUMINT",
             "INT",
             "BIGINT",
-            "SMALLINT",
-            "TINYINT(1)",
+            "INT UNSIGNED",
+            "BIGINT UNSIGNED",
             "DECIMAL(12,2)",
-            "DOUBLE",
+            "NUMERIC(12,2)",
             "FLOAT",
+            "DOUBLE",
+            "BIT(1)",
+            "TINYINT(1)",
             "BOOLEAN",
+            // Text
+            "CHAR(1)",
             "VARCHAR(255)",
+            "TINYTEXT",
             "TEXT",
             "MEDIUMTEXT",
             "LONGTEXT",
-            "CHAR(1)",
+            "ENUM('a','b')",
+            "SET('a','b')",
+            // Binary
+            "BINARY(16)",
+            "VARBINARY(255)",
+            "TINYBLOB",
+            "BLOB",
+            "MEDIUMBLOB",
+            "LONGBLOB",
+            // Date and time
             "DATE",
+            "TIME",
+            "DATETIME",
+            "DATETIME(6)",
+            "TIMESTAMP",
+            "TIMESTAMP(6)",
+            "YEAR",
+            // Other
+            "JSON",
+            "GEOMETRY",
+            "POINT",
+            "LINESTRING",
+            "POLYGON",
+        ],
+        _ => &[
+            "INTEGER",
+            "BIGINT",
+            "SMALLINT",
+            "TINYINT",
+            "REAL",
+            "DOUBLE",
+            "FLOAT",
+            "NUMERIC",
+            "DECIMAL(10,2)",
+            "BOOLEAN",
+            "TEXT",
+            "VARCHAR(255)",
+            "CHAR(1)",
+            "CLOB",
+            "BLOB",
+            "DATE",
+            "TIME",
             "DATETIME",
             "TIMESTAMP",
-            "TIME",
             "JSON",
-            "BLOB",
-            "BINARY(16)",
         ],
-        _ => &["INTEGER", "REAL", "NUMERIC", "TEXT", "BLOB"],
     };
     fixed(types)
-}
-
-/// Common column defaults of `dialect`, for the Table Designer.
-pub fn column_defaults(dialect: rowlens_sql::Dialect) -> Source {
-    use rowlens_sql::Dialect;
-    let values: &'static [&'static str] = match dialect {
-        Dialect::Postgres => &[
-            "now()",
-            "CURRENT_DATE",
-            "gen_random_uuid()",
-            "0",
-            "''",
-            "true",
-            "false",
-            "'{}'::jsonb",
-        ],
-        Dialect::MySql => &["CURRENT_TIMESTAMP", "(UUID())", "0", "''", "TRUE", "FALSE"],
-        _ => &["CURRENT_TIMESTAMP", "0", "''"],
-    };
-    fixed(values)
 }
 
 /// Schemas the server keeps for itself: listed after the user's own.

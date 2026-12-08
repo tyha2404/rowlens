@@ -172,6 +172,12 @@ impl Workspace {
                         schema,
                         table,
                     } => this.open_table(conn_id, database.clone(), schema, table, window, cx),
+                    ExplorerEvent::ShowTable {
+                        conn_id,
+                        database,
+                        schema,
+                        table,
+                    } => this.show_open_table(conn_id, database.as_deref(), schema, table, cx),
                     ExplorerEvent::OpenPartition {
                         conn_id,
                         database,
@@ -1785,6 +1791,26 @@ impl Workspace {
 
     /// Show a table's rows: in the existing tab for `(conn_id, database, table)`
     /// or in a new console bound to `conn_id`.
+    /// Switch to the tab already showing `schema.table`, if there is one.
+    fn show_open_table(
+        &mut self,
+        conn_id: &str,
+        database: Option<&str>,
+        schema: &str,
+        table: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let key = format!("{schema}.{table}");
+        let existing = self.consoles.iter().position(|c| {
+            let c = c.read(cx);
+            c.slot_id.as_deref() == Some(conn_id) && c.opened_for(database, &key, cx)
+        });
+        if let Some(ix) = existing {
+            self.active_conn = Some(conn_id.to_owned());
+            self.activate(ix, cx);
+        }
+    }
+
     fn open_table(
         &mut self,
         conn_id: &str,

@@ -4,7 +4,7 @@
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::select::{SelectEvent, SelectState};
+use gpui_kit::component::select::{SearchableVec, SelectEvent, SelectState};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, StyledExt as _, Theme, ThemeMode,
     h_flex, v_flex,
@@ -92,18 +92,18 @@ enum Status {
 const AI_SECTION: usize = 1;
 
 pub struct SettingsPanel {
-    theme: Entity<SelectState<Vec<Choice<ThemeChoice>>>>,
+    theme: Entity<SelectState<SearchableVec<Choice<ThemeChoice>>>>,
     ui_font_size: Entity<InputState>,
     editor_font_size: Entity<InputState>,
     editor_font_family: Entity<InputState>,
     open_table_limit: Entity<InputState>,
     max_result_rows: Entity<InputState>,
     transaction_warn_minutes: Entity<InputState>,
-    format_case: Entity<SelectState<Vec<Choice<FormatKeywordCase>>>>,
-    format_indent: Entity<SelectState<Vec<Choice<u8>>>>,
-    ai_provider: Entity<SelectState<Vec<Choice<AiProviderChoice>>>>,
+    format_case: Entity<SelectState<SearchableVec<Choice<FormatKeywordCase>>>>,
+    format_indent: Entity<SelectState<SearchableVec<Choice<u8>>>>,
+    ai_provider: Entity<SelectState<SearchableVec<Choice<AiProviderChoice>>>>,
     ai_model: Entity<InputState>,
-    ai_effort: Entity<SelectState<Vec<Choice<&'static str>>>>,
+    ai_effort: Entity<SelectState<SearchableVec<Choice<&'static str>>>>,
     ai_base_url: Entity<InputState>,
     ai_key: Entity<InputState>,
     /// Whether an AI key is saved (`None` while checking).
@@ -121,7 +121,7 @@ impl SettingsPanel {
             let items = ThemeChoice::ALL
                 .iter()
                 .map(|t| Choice::new(*t, t.to_string()))
-                .collect();
+                .collect::<Vec<_>>();
             SelectState::new(items, Some(IndexPath::new(0)), window, cx).searchable(true)
         });
         let input = |placeholder: &str, window: &mut Window, cx: &mut Context<Self>| {
@@ -132,28 +132,28 @@ impl SettingsPanel {
             let items = AiProviderChoice::ALL
                 .iter()
                 .map(|p| Choice::new(*p, crate::ai::provider_from_choice(*p).label()))
-                .collect();
+                .collect::<Vec<_>>();
             SelectState::new(items, Some(IndexPath::new(0)), window, cx).searchable(true)
         });
         let ai_effort = cx.new(|cx| {
             let items = AI_EFFORTS
                 .iter()
                 .map(|e| Choice::new(*e, e.to_string()))
-                .collect();
+                .collect::<Vec<_>>();
             SelectState::new(items, Some(IndexPath::new(1)), window, cx).searchable(true)
         });
         let format_case = cx.new(|cx| {
             let items = FORMAT_CASES
                 .iter()
                 .map(|(c, label)| Choice::new(*c, label.to_string()))
-                .collect();
+                .collect::<Vec<_>>();
             SelectState::new(items, Some(IndexPath::new(0)), window, cx).searchable(true)
         });
         let format_indent = cx.new(|cx| {
             let items = FORMAT_INDENTS
                 .iter()
                 .map(|(n, label)| Choice::new(*n, label.to_string()))
-                .collect();
+                .collect::<Vec<_>>();
             SelectState::new(items, Some(IndexPath::new(0)), window, cx).searchable(true)
         });
         let ai_key = cx.new(|cx| {
@@ -184,7 +184,7 @@ impl SettingsPanel {
         cx.subscribe_in(
             &ai_provider,
             window,
-            |this, _, event: &SelectEvent<Vec<Choice<AiProviderChoice>>>, window, cx| {
+            |this, _, event: &SelectEvent<SearchableVec<Choice<AiProviderChoice>>>, window, cx| {
                 if let SelectEvent::Confirm(Some(choice)) = event {
                     let provider = crate::ai::provider_from_choice(*choice);
                     let cur_model = this.ai_model.read(cx).value().trim().to_string();

@@ -17,8 +17,8 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, WindowExt as _, h_flex,
-    v_flex,
+    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, StyledExt as _,
+    WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -440,16 +440,6 @@ impl Section {
         Section::Checks,
     ];
 
-    fn title(self) -> &'static str {
-        match self {
-            Section::Columns => "Columns",
-            Section::Indexes => "Indexes",
-            Section::ForeignKeys => "Foreign keys",
-            Section::Uniques => "Unique constraints",
-            Section::Checks => "Check constraints",
-        }
-    }
-
     /// Text inputs: placeholder and width (`None` = takes the rest).
     fn inputs(self) -> &'static [(&'static str, Option<f32>)] {
         match self {
@@ -471,9 +461,29 @@ impl Section {
         }
     }
 
+    fn singular(self) -> &'static str {
+        match self {
+            Section::Columns => "column",
+            Section::Indexes => "index",
+            Section::ForeignKeys => "foreign key",
+            Section::Uniques => "unique constraint",
+            Section::Checks => "check constraint",
+        }
+    }
+
+    fn tab(self) -> &'static str {
+        match self {
+            Section::Columns => "Columns",
+            Section::Indexes => "Indexes",
+            Section::ForeignKeys => "Foreign keys",
+            Section::Uniques => "Unique",
+            Section::Checks => "Checks",
+        }
+    }
+
     fn flags(self) -> &'static [&'static str] {
         match self {
-            Section::Columns => &["NULL", "PK", "Auto inc."],
+            Section::Columns => &["Nullable", "PK", "Auto-inc"],
             Section::Indexes => &["Unique"],
             _ => &[],
         }
@@ -505,6 +515,8 @@ pub struct TableDesigner {
     name: Entity<InputState>,
     comment: Entity<InputState>,
     rows: Vec<(Section, Vec<Row>)>,
+    /// The section shown in the form.
+    active: Section,
     preview: Entity<EditorState>,
     /// Statements the preview shows (what Apply runs).
     planned: Result<Vec<String>, String>,
@@ -546,6 +558,7 @@ impl TableDesigner {
             name,
             comment,
             rows: Section::ALL.iter().map(|s| (*s, Vec::new())).collect(),
+            active: Section::Columns,
             preview,
             planned: Ok(Vec::new()),
             applying: false,
@@ -907,12 +920,26 @@ impl TableDesigner {
     fn render_section(&self, section: Section, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let muted = theme.muted_foreground;
+        let border = theme.border;
+        let head_bg = theme.muted.opacity(0.5);
+        let theme_warning = theme.warning;
         let s_ix = Section::ALL.iter().position(|s| *s == section).unwrap_or(0);
+        let actions_w = if section == Section::Columns {
+            84.
+        } else {
+            28.
+        };
         let header = h_flex()
             .gap_2()
+            .px_2()
+            .py_1()
             .text_xs()
+            .font_semibold()
             .text_color(muted)
-            .pl_1()
+            .bg(head_bg)
+            .border_b_1()
+            .border_color(border)
+            .child(div().w(px(20.)).child("#"))
             .children(section.inputs().iter().map(|(label, width)| {
                 let label = label.split(" (").next().unwrap_or(label).to_owned();
                 match width {
@@ -920,51 +947,67 @@ impl TableDesigner {
                     None => div().flex_1().child(label),
                 }
             }))
-            .children(
-                section
-                    .flags()
-                    .iter()
-                    .map(|f| div().w(px(64.)).child(f.to_string())),
-            )
-            .child(div().w(px(if section == Section::Columns {
-                84.
-            } else {
-                28.
-            })));
+            .children(section.flags().iter().map(|f| {
+                div()
+                    .w(px(64.))
+                    .flex()
+                    .justify_center()
+                    .child(f.to_string())
+            }))
+            .child(div().w(px(actions_w)));
         let dialect = self.dialect();
+        let n_rows = self.rows(section).len();
         let rows = self.rows(section).iter().enumerate().map(|(r_ix, row)| {
             let id = s_ix * 10_000 + r_ix;
+            let is_pk = section == Section::Columns && row.flags.get(1).copied().unwrap_or(false);
             h_flex()
                 .gap_2()
+                .px_2()
+                .py_1()
+                .when(r_ix + 1 < n_rows, |this| {
+                    this.border_b_1().border_color(border)
+                })
+                .hover(|this| this.bg(head_bg.opacity(0.4)))
+                .child(
+                    div()
+                        .w(px(20.))
+                        .text_xs()
+                        .text_color(muted)
+                        .child(if is_pk {
+                            Icon::new(crate::icons::KEY)
+                                .xsmall()
+                                .text_color(theme_warning)
+                                .into_any_element()
+                        } else {
+                            (r_ix + 1).to_string().into_any_element()
+                        }),
+                )
                 .children(row.inputs.iter().zip(section.inputs()).enumerate().map(
                     |(i_ix, (input, (_, width)))| {
                         let field = Input::new(input).small();
                         let cell = match width {
                             Some(w) => div().w(px(*w)),
-                            None => div().flex_1(),
+                            None => div().flex_1().min_w_0(),
                         };
-                        // Column type and default: pick a common one or type any.
-                        let source = (section == Section::Columns)
-                            .then(|| match i_ix {
-                                1 => Some(("Pick a type", pick::column_types(dialect))),
-                                2 => Some(("Pick a default", pick::column_defaults(dialect))),
-                                _ => None,
-                            })
-                            .flatten();
-                        match source {
-                            Some((tooltip, source)) => cell.child(pick::input(
+                        // Column type: a real dropdown (nothing to type); the
+                        // default and the rest are plain text boxes.
+                        if section == Section::Columns && i_ix == 1 {
+                            pick::dropdown(
                                 ("designer-pick", id * 10 + i_ix),
                                 input,
-                                tooltip,
-                                source,
-                            )),
-                            None => cell.child(field),
+                                width.unwrap_or(170.),
+                                "Pick a type",
+                                pick::column_types(dialect),
+                                cx,
+                            )
+                        } else {
+                            cell.child(field)
                         }
                     },
                 ))
                 .children(row.flags.iter().enumerate().map(|(f_ix, checked)| {
                     let checked = *checked;
-                    div().w(px(64.)).child(
+                    div().w(px(64.)).flex().justify_center().child(
                         Checkbox::new(("designer-flag", id * 10 + f_ix))
                             .cursor_pointer()
                             .small()
@@ -981,68 +1024,93 @@ impl TableDesigner {
                             })),
                     )
                 }))
-                .when(section == Section::Columns, |this| {
-                    this.child(
-                        Button::new(("designer-up", id))
-                            .cursor_pointer()
-                            .xsmall()
-                            .ghost()
-                            .icon(IconName::ArrowUp)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.move_row(r_ix, true, window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new(("designer-down", id))
-                            .cursor_pointer()
-                            .xsmall()
-                            .ghost()
-                            .icon(IconName::ArrowDown)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.move_row(r_ix, false, window, cx)
-                            })),
-                    )
-                })
                 .child(
-                    Button::new(("designer-remove", id))
-                        .cursor_pointer()
-                        .xsmall()
-                        .ghost()
-                        .icon(IconName::Trash)
-                        .tooltip("Remove")
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.remove_row(section, r_ix, window, cx)
-                        })),
+                    h_flex()
+                        .w(px(actions_w))
+                        .justify_end()
+                        .when(section == Section::Columns, |this| {
+                            this.child(
+                                Button::new(("designer-up", id))
+                                    .cursor_pointer()
+                                    .xsmall()
+                                    .ghost()
+                                    .icon(IconName::ArrowUp)
+                                    .tooltip("Move up")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.move_row(r_ix, true, window, cx)
+                                    })),
+                            )
+                            .child(
+                                Button::new(("designer-down", id))
+                                    .cursor_pointer()
+                                    .xsmall()
+                                    .ghost()
+                                    .icon(IconName::ArrowDown)
+                                    .tooltip("Move down")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.move_row(r_ix, false, window, cx)
+                                    })),
+                            )
+                        })
+                        .child(
+                            Button::new(("designer-remove", id))
+                                .cursor_pointer()
+                                .xsmall()
+                                .ghost()
+                                .icon(IconName::Trash)
+                                .tooltip("Remove")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.remove_row(section, r_ix, window, cx)
+                                })),
+                        ),
                 )
         });
         v_flex()
-            .gap_1()
+            .gap_2()
             .child(
-                h_flex()
-                    .gap_2()
-                    .child(div().text_sm().font_semibold().child(section.title()))
-                    .child(
-                        Button::new(("designer-add", s_ix))
-                            .cursor_pointer()
-                            .small()
-                            .ghost()
-                            .icon(IconName::Plus)
-                            .label("Add")
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.add_row(section, &[], &[], window, cx);
-                                if let Some(input) =
-                                    this.rows(section).last().map(|r| r.inputs[0].clone())
-                                {
-                                    window.defer(cx, move |window, cx| {
-                                        input.update(cx, |i, cx| i.focus(window, cx))
-                                    });
-                                }
-                                this.update_preview(window, cx);
-                            })),
-                    ),
+                h_flex().gap_2().child(
+                    Button::new(("designer-add", s_ix))
+                        .cursor_pointer()
+                        .small()
+                        .icon(IconName::Plus)
+                        .label(format!("Add {}", section.singular()))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.add_row(section, &[], &[], window, cx);
+                            if let Some(input) =
+                                this.rows(section).last().map(|r| r.inputs[0].clone())
+                            {
+                                window.defer(cx, move |window, cx| {
+                                    input.update(cx, |i, cx| i.focus(window, cx))
+                                });
+                            }
+                            this.update_preview(window, cx);
+                        })),
+                ),
             )
-            .when(!self.rows(section).is_empty(), |this| this.child(header))
-            .children(rows)
+            .child(if n_rows == 0 {
+                div()
+                    .p_4()
+                    .border_1()
+                    .border_color(border)
+                    .rounded(cx.theme().radius)
+                    .text_sm()
+                    .text_color(muted)
+                    .child(format!(
+                        "No {}s yet. Press Add {} to create the first one.",
+                        section.singular(),
+                        section.singular()
+                    ))
+                    .into_any_element()
+            } else {
+                v_flex()
+                    .border_1()
+                    .border_color(border)
+                    .rounded(cx.theme().radius)
+                    .overflow_hidden()
+                    .child(header)
+                    .children(rows)
+                    .into_any_element()
+            })
     }
 }
 
@@ -1059,10 +1127,26 @@ impl Render for TableDesigner {
             Some(s) => format!("in {s}"),
             None => String::new(),
         };
-        let sections: Vec<AnyElement> = Section::ALL
-            .iter()
-            .map(|s| self.render_section(*s, cx).into_any_element())
-            .collect();
+        let active = self.active;
+        let tabs = h_flex().gap_1().children(Section::ALL.iter().map(|sec| {
+            let sec = *sec;
+            let n = self.rows(sec).len();
+            Button::new(("designer-tab", sec as usize))
+                .cursor_pointer()
+                .small()
+                .ghost()
+                .selected(sec == active)
+                .label(if n > 0 {
+                    format!("{} ({n})", sec.tab())
+                } else {
+                    sec.tab().to_owned()
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.active = sec;
+                    cx.notify();
+                }))
+        }));
+        let section_view = self.render_section(active, cx).into_any_element();
         v_flex()
             .size_full()
             .bg(theme.background)
@@ -1084,8 +1168,25 @@ impl Render for TableDesigner {
                             .text_color(theme.muted_foreground)
                             .child(target),
                     )
-                    .child(div().w(px(200.)).child(Input::new(&self.name).small()))
-                    .child(div().flex_1().child(Input::new(&self.comment).small()))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child("Name"),
+                    )
+                    .child(div().w(px(220.)).child(Input::new(&self.name).small()))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child("Comment"),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&self.comment).small()),
+                    )
                     .when(editing, |this| {
                         this.child(
                             Button::new("designer-reload")
@@ -1149,7 +1250,7 @@ impl Render for TableDesigner {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .child(v_flex().gap_4().p_3().children(sections)),
+                    .child(v_flex().gap_3().p_3().child(tabs).child(section_view)),
             )
             .child(
                 v_flex()

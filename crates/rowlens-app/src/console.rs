@@ -26,7 +26,7 @@ use rowlens_config::HistoryEntry;
 use rowlens_core::{CancelHandle, Connection, Environment, Error, QueryEvent, Row, Value};
 use rowlens_sql::{Dialect, StatementKind, TxControl};
 
-use gpui_kit::component::select::{SelectEvent, SelectState};
+use gpui_kit::component::select::{SearchableVec, SelectEvent, SelectState};
 
 use crate::completion::{CompletionTarget, SqlCompletion};
 use crate::connection_manager::Choice;
@@ -137,7 +137,7 @@ pub struct ConsoleTab {
     database: Option<String>,
     /// Locked to its database: no picker, a badge instead (see [`DbBinding`]).
     pinned: bool,
-    db_select: Entity<SelectState<Vec<Choice<String>>>>,
+    db_select: Entity<SelectState<SearchableVec<Choice<String>>>>,
     completion: Rc<RefCell<CompletionTarget>>,
     session: Option<Arc<dyn Connection>>,
     cancel: Option<Arc<dyn CancelHandle>>,
@@ -226,7 +226,7 @@ impl ConsoleTab {
             cx.subscribe_in(
                 &db_select,
                 window,
-                |this, _, event: &SelectEvent<Vec<Choice<String>>>, window, cx| {
+                |this, _, event: &SelectEvent<SearchableVec<Choice<String>>>, window, cx| {
                     if let SelectEvent::Confirm(Some(db)) = event {
                         this.set_database(Some(db.clone()), window, cx);
                     }
@@ -2947,7 +2947,7 @@ mod tests {
         use rowlens_config::{EditorSettings, FormatKeywordCase};
         let mut e = EditorSettings::default();
         let o = super::format_options(&e);
-        assert_eq!(o.indent, "  ");
+        assert_eq!(o.indent, "    ");
         assert_eq!(o.keyword_case, rowlens_sql::KeywordCase::Upper);
         assert_eq!(o.comma_style, rowlens_sql::CommaStyle::Trailing);
         e.format_indent = 0;

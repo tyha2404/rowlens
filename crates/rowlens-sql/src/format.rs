@@ -33,7 +33,7 @@ impl Default for FormatOptions {
     fn default() -> Self {
         Self {
             keyword_case: KeywordCase::Upper,
-            indent: "  ".to_string(),
+            indent: "    ".to_string(),
             comma_style: CommaStyle::Trailing,
             newline_before_clause: true,
         }
@@ -48,37 +48,122 @@ enum Sep {
     Newline(usize),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BlockKind {
+    /// The statement itself.
+    Stmt,
+    /// A parenthesised subquery: its clauses go on their own lines.
+    Sub,
+    /// A parenthesised list that is broken one item per line
+    /// (`CREATE TABLE t ( … )`).
+    List,
+}
+
+/// A statement or a parenthesised block being laid out.
+struct Block {
+    kind: BlockKind,
+    /// Indent level of the clauses (or items) of this block.
+    base: usize,
+    /// Open `(` of the plain kind (function calls, `IN (1, 2)`) inside it.
+    plain: usize,
+    /// Inside `WHERE` / `HAVING`: `AND` / `OR` start a new line.
+    cond: bool,
+    /// Before the main statement of a `WITH`: commas separate the CTEs.
+    cte: bool,
+}
+
+impl Block {
+    fn new(kind: BlockKind, base: usize) -> Self {
+        Self {
+            kind,
+            base,
+            plain: 0,
+            cond: false,
+            cte: false,
+        }
+    }
+}
+
 pub fn format_sql(sql: &str, dialect: Dialect, opts: &FormatOptions) -> String {
     let tokens: Vec<Token> = Lexer::new(sql, dialect)
         .filter(|t| t.kind != TokenKind::Whitespace)
         .collect();
-    let mut out = String::with_capacity(sql.len() + 32);
-    let mut depth: usize = 0;
+    let mut out = String::with_capacity(sql.len() + 64);
+    let mut blocks = vec![Block::new(BlockKind::Stmt, 0)];
     // Last emitted token (comments included).
     let mut prev: Option<usize> = None;
     // A line comment or `;` was emitted: the next token starts a new line.
     let mut pending_newline = false;
+    // The next code token goes on a new line at this indent level (the first
+    // item of a `SELECT` list, the first statement of a subquery…).
+    let mut next_break: Option<usize> = None;
     // Whether the current statement has emitted any code token yet.
     let mut stmt_started = false;
+    // First word of the current statement, upper-cased.
+    let mut stmt_first = String::new();
+    // Indent level of the line being written.
+    let mut line_level: usize = 0;
+    // Line level of each open `CASE`.
+    let mut cases: Vec<usize> = Vec::new();
+    let mut between = false;
     let leading_commas = opts.comma_style == CommaStyle::Leading;
+    let breaks = opts.newline_before_clause;
 
     for (i, tok) in tokens.iter().enumerate() {
         let text = tok.text(sql);
+        let upper = text.to_ascii_uppercase();
         let is_comment = tok.kind == TokenKind::Comment;
         let is_punct = |s: &str| tok.kind == TokenKind::Punct && text == s;
+        let is_kw = tok.kind == TokenKind::Word && !is_identifier_position(sql, &tokens, i);
+        let prev_is_open =
+            prev.is_some_and(|p| tokens[p].kind == TokenKind::Punct && tokens[p].text(sql) == "(");
+
+        // ---- closing paren: which kind of paren is it? -------------------
+        let mut closes_block: Option<usize> = None;
         if is_punct(")") {
-            depth = depth.saturating_sub(1);
+            let top = blocks.last_mut().expect("statement block");
+            if top.plain > 0 {
+                top.plain -= 1;
+            } else if blocks.len() > 1 {
+                let b = blocks.pop().expect("block");
+                closes_block = Some(b.base.saturating_sub(1));
+            }
         }
+        let top = blocks.last().expect("statement block");
+        let in_stmt_level = top.plain == 0 && top.kind != BlockKind::List;
+
         let clause = !is_comment
-            && opts.newline_before_clause
-            && depth == 0
-            && starts_clause(sql, &tokens, i);
+            && breaks
+            && in_stmt_level
+            && starts_clause(sql, &tokens, i)
+            && !(is_punct("(") || is_punct(")"));
+        let is_join = clause && is_join_clause(&upper);
+        let clause_level = if is_join { top.base + 1 } else { top.base };
         // Indent of a fresh line before this token.
-        let line_indent = if is_punct(")") || clause || !stmt_started {
-            depth
+        let line_indent = if let Some(level) = closes_block {
+            level
+        } else if clause {
+            clause_level
+        } else if !stmt_started {
+            top.base
         } else {
-            depth + 1
+            top.base + 1
         };
+
+        // AND / OR of a WHERE or HAVING, CASE arms.
+        let mut forced: Option<usize> = None;
+        if is_kw && breaks {
+            match upper.as_str() {
+                "BETWEEN" => between = true,
+                "AND" if between => between = false,
+                "AND" | "OR" if top.cond && top.plain == 0 => forced = Some(top.base + 1),
+                "WHEN" | "ELSE" if !cases.is_empty() => {
+                    forced = cases.last().map(|l| l + 1);
+                }
+                "END" if !cases.is_empty() => forced = cases.last().copied(),
+                _ => {}
+            }
+        }
 
         let sep = match prev {
             None => Sep::None,
@@ -97,22 +182,37 @@ pub fn format_sql(sql: &str, dialect: Dialect, opts: &FormatOptions) -> String {
                     }
                 } else if p_tok.kind == TokenKind::Comment {
                     Sep::Space
+                } else if let Some(level) = closes_block {
+                    // `)` of a subquery / column list: on its own line, unless empty.
+                    if prev_is_open {
+                        Sep::None
+                    } else {
+                        Sep::Newline(level)
+                    }
+                } else if let Some(level) = next_break {
+                    Sep::Newline(level)
                 } else if is_punct(",") {
-                    if leading_commas && depth == 0 {
-                        Sep::Newline(depth + 1)
+                    if leading_commas && top.plain == 0 && top.kind != BlockKind::List {
+                        Sep::Newline(top.base + 1)
                     } else {
                         Sep::None
                     }
                 } else if is_punct(")") || is_punct(";") || p_punct("(") {
                     Sep::None
                 } else if p_punct(",") {
-                    if !leading_commas && opts.newline_before_clause && depth == 0 {
-                        Sep::Newline(depth + 1)
+                    if !leading_commas && breaks && top.plain == 0 {
+                        Sep::Newline(match top.kind {
+                            BlockKind::List => top.base,
+                            _ if top.cte => top.base,
+                            _ => top.base + 1,
+                        })
                     } else {
                         Sep::Space
                     }
+                } else if let Some(level) = forced {
+                    Sep::Newline(level)
                 } else if clause && (!gap.is_empty() || p_punct(")")) {
-                    Sep::Newline(depth)
+                    Sep::Newline(clause_level)
                 } else if gap.is_empty() {
                     // Touching tokens stay touching: `>=`, `::`, `E'x'`, `@v`, `$1`.
                     Sep::None
@@ -121,6 +221,9 @@ pub fn format_sql(sql: &str, dialect: Dialect, opts: &FormatOptions) -> String {
                 }
             }
         };
+        if !is_comment {
+            next_break = None;
+        }
 
         match sep {
             Sep::None => {}
@@ -130,15 +233,13 @@ pub fn format_sql(sql: &str, dialect: Dialect, opts: &FormatOptions) -> String {
                 for _ in 0..level {
                     out.push_str(&opts.indent);
                 }
+                line_level = level;
             }
         }
 
-        if tok.kind == TokenKind::Word
-            && is_keyword(text)
-            && !is_identifier_position(sql, &tokens, i)
-        {
+        if is_kw && is_keyword(text) {
             match opts.keyword_case {
-                KeywordCase::Upper => out.push_str(&text.to_ascii_uppercase()),
+                KeywordCase::Upper => out.push_str(&upper),
                 KeywordCase::Lower => out.push_str(&text.to_ascii_lowercase()),
                 KeywordCase::Preserve => out.push_str(text),
             }
@@ -146,23 +247,112 @@ pub fn format_sql(sql: &str, dialect: Dialect, opts: &FormatOptions) -> String {
             out.push_str(text);
         }
 
+        // ---- state after the token ----------------------------------------
         pending_newline = false;
         if is_comment {
             pending_newline = text.starts_with("--") || text.starts_with('#');
         } else if is_punct(";") {
             pending_newline = true;
             stmt_started = false;
-            depth = 0;
+            stmt_first.clear();
+            blocks.truncate(1);
+            blocks[0] = Block::new(BlockKind::Stmt, 0);
+            cases.clear();
+            between = false;
+            line_level = 0;
         } else {
+            if !stmt_started {
+                stmt_first = upper.clone();
+                if is_kw && upper == "WITH" {
+                    blocks[0].cte = true;
+                }
+            }
             stmt_started = true;
             if is_punct("(") {
-                depth += 1;
+                let next = next_code(&tokens, i);
+                let next_word = word_at(sql, &tokens, next);
+                let top = blocks.last_mut().expect("statement block");
+                let sub = breaks && matches!(next_word.as_deref(), Some("SELECT" | "WITH"));
+                let list = breaks
+                    && top.kind == BlockKind::Stmt
+                    && top.plain == 0
+                    && stmt_first == "CREATE"
+                    && prev.is_some_and(|p| tokens[p].kind == TokenKind::Word)
+                    && next.is_some();
+                if sub || list {
+                    let base = line_level + 1;
+                    blocks.push(Block::new(
+                        if sub { BlockKind::Sub } else { BlockKind::List },
+                        base,
+                    ));
+                    next_break = Some(base);
+                } else {
+                    top.plain += 1;
+                }
+            } else if clause {
+                let top = blocks.last_mut().expect("statement block");
+                top.cond = matches!(upper.as_str(), "WHERE" | "HAVING");
+                if top.cte && matches!(upper.as_str(), "SELECT" | "INSERT" | "UPDATE" | "DELETE") {
+                    top.cte = false;
+                }
+                let lists = match upper.as_str() {
+                    "SELECT" | "VALUES" => true,
+                    "SET" => stmt_first == "UPDATE",
+                    _ => false,
+                };
+                // A single item (`SELECT 1`, `SELECT *`) stays on the keyword's line.
+                if lists && list_has_comma(sql, &tokens, i) {
+                    next_break = Some(top.base + 1);
+                }
+            } else if is_kw
+                && matches!(upper.as_str(), "DISTINCT" | "ALL")
+                && prev.is_some_and(|p| word_at(sql, &tokens, Some(p)).as_deref() == Some("SELECT"))
+            {
+                // `SELECT DISTINCT`: the list still starts on the next line.
+                if list_has_comma(sql, &tokens, i) {
+                    next_break = Some(blocks.last().map_or(1, |b| b.base + 1));
+                }
+            } else if is_kw && upper == "CASE" {
+                cases.push(line_level);
+            } else if is_kw && upper == "END" && !cases.is_empty() {
+                cases.pop();
             }
         }
         prev = Some(i);
     }
 
     out
+}
+
+/// Whether the list that follows token `i` (up to the next clause, `;` or the
+/// closing paren of the block) has more than one item.
+fn list_has_comma(sql: &str, tokens: &[Token], i: usize) -> bool {
+    let mut depth = 0usize;
+    for j in i + 1..tokens.len() {
+        let t = &tokens[j];
+        if t.kind == TokenKind::Punct {
+            match t.text(sql) {
+                "(" => depth += 1,
+                ")" if depth == 0 => return false,
+                ")" => depth -= 1,
+                ";" => return false,
+                "," if depth == 0 => return true,
+                _ => {}
+            }
+        } else if depth == 0 && starts_clause(sql, tokens, j) {
+            return false;
+        }
+    }
+    false
+}
+
+/// Whether `upper` (a clause keyword) starts a join: those lines are indented
+/// under `FROM`.
+fn is_join_clause(upper: &str) -> bool {
+    matches!(
+        upper,
+        "JOIN" | "INNER" | "LEFT" | "RIGHT" | "FULL" | "CROSS" | "NATURAL"
+    )
 }
 
 /// Index of the nearest non-comment token before `i`.
@@ -552,7 +742,10 @@ mod tests {
             "select MyCol, \"Quoted\", 'Str' from MyTable",
             Dialect::Postgres,
         );
-        assert_eq!(out, "SELECT MyCol,\n  \"Quoted\",\n  'Str'\nFROM MyTable");
+        assert_eq!(
+            out,
+            "SELECT\n    MyCol,\n    \"Quoted\",\n    'Str'\nFROM MyTable"
+        );
         let out = fmt("SELECT a FROM t", Dialect::Postgres);
         let lower = format_sql(
             "SELECT A FROM T",
@@ -591,14 +784,14 @@ mod tests {
     fn layout() {
         assert_eq!(
             fmt(
-                "select u.id, count(*) from users u left join orders o on o.uid = u.id where u.id > 1 group by u.id order by 2 desc limit 5",
+                "select u.id, count(*) from users u left join orders o on o.uid = u.id where u.id > 1 and o.total between 1 and 5 or u.x is null group by u.id order by 2 desc limit 5",
                 Dialect::Postgres
             ),
-            "SELECT u.id,\n  count(*)\nFROM users u\nLEFT JOIN orders o ON o.uid = u.id\nWHERE u.id > 1\nGROUP BY u.id\nORDER BY 2 DESC\nLIMIT 5"
+            "SELECT\n    u.id,\n    count(*)\nFROM users u\n    LEFT JOIN orders o ON o.uid = u.id\nWHERE u.id > 1\n    AND o.total BETWEEN 1 AND 5\n    OR u.x IS NULL\nGROUP BY u.id\nORDER BY 2 DESC\nLIMIT 5"
         );
         assert_eq!(
             fmt("select a, -- first\n b from t; select 2", Dialect::Postgres),
-            "SELECT a, -- first\n  b\nFROM t;\nSELECT 2"
+            "SELECT\n    a, -- first\n    b\nFROM t;\nSELECT 2"
         );
         let leading = FormatOptions {
             comma_style: CommaStyle::Leading,
@@ -606,7 +799,59 @@ mod tests {
         };
         assert_eq!(
             format_sql("select a, b from t", Dialect::Postgres, &leading),
-            "SELECT a\n  , b\nFROM t"
+            "SELECT\n    a\n    , b\nFROM t"
+        );
+    }
+
+    #[test]
+    fn single_item_lists_stay_on_the_keyword_line() {
+        assert_eq!(fmt("select 1", Dialect::Postgres), "SELECT 1");
+        assert_eq!(
+            fmt("select * from t", Dialect::Postgres),
+            "SELECT *\nFROM t"
+        );
+    }
+
+    #[test]
+    fn subqueries_case_and_ctes_are_indented() {
+        assert_eq!(
+            fmt(
+                "select id, (select max(total) from orders o where o.uid = u.id) as m, case when a > 1 then 'x' else 'z' end as c from users u where id in (select uid from t)",
+                Dialect::Postgres
+            ),
+            "SELECT\n    id,\n    (\n        SELECT max(total)\n        FROM orders o\n        WHERE o.uid = u.id\n    ) AS m,\n    CASE\n        WHEN a > 1 THEN 'x'\n        ELSE 'z'\n    END AS c\nFROM users u\nWHERE id IN (\n    SELECT uid\n    FROM t\n)"
+        );
+        assert_eq!(
+            fmt(
+                "with a as (select 1 as x, 2 as y), b as (select 2) select * from a join b on a.x = b.x",
+                Dialect::Postgres
+            ),
+            "WITH a AS (\n    SELECT\n        1 AS x,\n        2 AS y\n),\nb AS (\n    SELECT 2\n)\nSELECT *\nFROM a\n    JOIN b ON a.x = b.x"
+        );
+    }
+
+    #[test]
+    fn dml_and_ddl_lists_go_one_per_line() {
+        assert_eq!(
+            fmt(
+                "create table t (id int primary key, name varchar(20) not null, price numeric(12,2))",
+                Dialect::Postgres
+            ),
+            "CREATE TABLE t (\n    id int primary key,\n    name varchar(20) NOT NULL,\n    price numeric(12, 2)\n)"
+        );
+        assert_eq!(
+            fmt(
+                "insert into t (a, b) values (1, 2), (3, 4)",
+                Dialect::Postgres
+            ),
+            "INSERT INTO t (a, b)\nVALUES\n    (1, 2),\n    (3, 4)"
+        );
+        assert_eq!(
+            fmt(
+                "update t set a = 1, b = 2 where c = 3 and d = 4",
+                Dialect::Postgres
+            ),
+            "UPDATE t\nSET\n    a = 1,\n    b = 2\nWHERE c = 3\n    AND d = 4"
         );
     }
 }

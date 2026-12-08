@@ -286,9 +286,11 @@ mod ui_tests {
 
     impl Render for Host {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .size_full()
-                .child(crate::pick::select(&self.select).id("db").w(px(200.)))
+            div().size_full().child(
+                crate::pick::select(&self.select)
+                    .id("db")
+                    .w(px(crate::pick::TOOLBAR_SELECT_WIDTH)),
+            )
         }
     }
 
@@ -298,7 +300,7 @@ mod ui_tests {
             cx.new(|cx| Host {
                 select: cx.new(|cx| {
                     SelectState::new(
-                        SearchableVec::new(vec!["postgres", "shop", "stats"]),
+                        vec!["postgres", "shop", "stats"], // a plain Vec, as the app passes it
                         Some(IndexPath::new(0)),
                         window,
                         cx,
@@ -312,7 +314,13 @@ mod ui_tests {
             window.within("db").click("input", cx);
             assert_eq!(window.find("db").expanded(), Some(true));
             window.input("sh", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
             window.render_frame(cx);
+            let n = host.read(cx).select.read(cx).visible_count(cx);
+            assert_eq!(n, 1, "the visible list is filtered");
             window.press("enter", cx);
         })
         .unwrap();
@@ -335,13 +343,15 @@ mod ui_tests {
             let picked = self.picked.clone();
             div()
                 .size_full()
-                .child(div().w(px(200.)).child(crate::pick::value_menu(
-                    "table-menu",
-                    "table",
-                    tables(),
-                    None,
-                    move |value, _, _| picked.borrow_mut().push(value.to_owned()),
-                )))
+                .child(div().w(px(crate::pick::TOOLBAR_SELECT_WIDTH)).child(
+                    crate::pick::value_menu(
+                        "table-menu",
+                        "table",
+                        tables(),
+                        None,
+                        move |value, _, _| picked.borrow_mut().push(value.to_owned()),
+                    ),
+                ))
         }
     }
 

@@ -10,7 +10,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::searchable_list::SearchableListItem;
-use gpui_kit::component::select::{SelectEvent, SelectState};
+use gpui_kit::component::select::{SearchableVec, SelectEvent, SelectState};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, StyledExt as _, h_flex, v_flex,
 };
@@ -118,9 +118,9 @@ pub struct ConnectionManager {
     password: Entity<InputState>,
     database: Entity<InputState>,
     root_cert: Entity<InputState>,
-    kind: Entity<SelectState<Vec<KindChoice>>>,
-    ssl_mode: Entity<SelectState<Vec<Choice<SslMode>>>>,
-    environment: Entity<SelectState<Vec<Choice<Environment>>>>,
+    kind: Entity<SelectState<SearchableVec<KindChoice>>>,
+    ssl_mode: Entity<SelectState<SearchableVec<Choice<SslMode>>>>,
+    environment: Entity<SelectState<SearchableVec<Choice<Environment>>>>,
     remember_password: bool,
     read_only: bool,
     show_all_databases: bool,
@@ -128,7 +128,7 @@ pub struct ConnectionManager {
     ssh_host: Entity<InputState>,
     ssh_port: Entity<InputState>,
     ssh_user: Entity<InputState>,
-    ssh_auth: Entity<SelectState<Vec<Choice<SshAuth>>>>,
+    ssh_auth: Entity<SelectState<SearchableVec<Choice<SshAuth>>>>,
     /// SSH password or key passphrase.
     ssh_secret: Entity<InputState>,
     ssh_key_path: Entity<InputState>,
@@ -157,7 +157,10 @@ impl ConnectionManager {
         };
         let kind = cx.new(|cx| {
             SelectState::new(
-                DriverKind::ALL.iter().map(|k| KindChoice(*k)).collect(),
+                DriverKind::ALL
+                    .iter()
+                    .map(|k| KindChoice(*k))
+                    .collect::<Vec<_>>(),
                 Some(IndexPath::new(0)),
                 window,
                 cx,
@@ -192,7 +195,7 @@ impl ConnectionManager {
             cx.subscribe_in(
                 &ssh_auth,
                 window,
-                |this, _, event: &SelectEvent<Vec<Choice<SshAuth>>>, window, cx| {
+                |this, _, event: &SelectEvent<SearchableVec<Choice<SshAuth>>>, window, cx| {
                     if let SelectEvent::Confirm(Some(_)) = event {
                         this.update_ssh_placeholder(window, cx);
                         cx.notify();
@@ -202,7 +205,7 @@ impl ConnectionManager {
             cx.subscribe_in(
                 &kind,
                 window,
-                |this, _, event: &SelectEvent<Vec<KindChoice>>, window, cx| {
+                |this, _, event: &SelectEvent<SearchableVec<KindChoice>>, window, cx| {
                     if let SelectEvent::Confirm(Some(kind)) = event {
                         this.on_kind_changed(*kind, window, cx);
                     }

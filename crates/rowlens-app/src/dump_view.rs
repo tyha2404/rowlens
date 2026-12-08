@@ -17,7 +17,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::select::{SelectEvent, SelectState};
+use gpui_kit::component::select::{SearchableVec, SelectEvent, SelectState};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, StyledExt as _, h_flex, v_flex,
 };
@@ -43,9 +43,9 @@ pub struct DumpRequest {
 
 pub struct DumpPanel {
     ctx: ToolContext,
-    db_select: Entity<SelectState<Vec<Choice<String>>>>,
-    schema_select: Entity<SelectState<Vec<Choice<String>>>>,
-    content_select: Entity<SelectState<Vec<Choice<DumpContent>>>>,
+    db_select: Entity<SelectState<SearchableVec<Choice<String>>>>,
+    schema_select: Entity<SelectState<SearchableVec<Choice<String>>>>,
+    content_select: Entity<SelectState<SearchableVec<Choice<DumpContent>>>>,
     output_input: Entity<InputState>,
     gzip: bool,
     available_tables: Vec<String>,
@@ -140,7 +140,7 @@ impl DumpPanel {
         subs.push(cx.subscribe_in(
             &db_select,
             window,
-            |this, _, _: &SelectEvent<Vec<Choice<String>>>, window, cx| {
+            |this, _, _: &SelectEvent<SearchableVec<Choice<String>>>, window, cx| {
                 this.rename_default_output(window, cx);
                 this.load_schemas_and_tables(Vec::new(), window, cx);
             },
@@ -148,7 +148,7 @@ impl DumpPanel {
         subs.push(cx.subscribe_in(
             &schema_select,
             window,
-            |this, _, _: &SelectEvent<Vec<Choice<String>>>, _window, cx| {
+            |this, _, _: &SelectEvent<SearchableVec<Choice<String>>>, _window, cx| {
                 this.load_tables_only(Vec::new(), cx);
             },
         ));

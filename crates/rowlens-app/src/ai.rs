@@ -23,7 +23,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::select::SelectState;
+use gpui_kit::component::select::{SearchableVec, SelectState};
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IndexPath, Sizable as _, StyledExt as _,
@@ -230,7 +230,7 @@ pub struct AiChat {
     /// Database the active console works in (`None`: the default).
     database: Option<String>,
     conversations: HashMap<String, Conversation>,
-    mode: Entity<SelectState<Vec<Choice<AiMode>>>>,
+    mode: Entity<SelectState<SearchableVec<Choice<AiMode>>>>,
     input: Entity<TextareaState>,
     error: Entity<TextareaState>,
     running: Option<Running>,
@@ -246,7 +246,7 @@ impl AiChat {
             let items = AiMode::ALL
                 .iter()
                 .map(|m| Choice::new(*m, m.label()))
-                .collect();
+                .collect::<Vec<_>>();
             SelectState::new(items, Some(IndexPath::new(0)), window, cx).searchable(true)
         });
         let input = cx.new(|cx| {
