@@ -21,7 +21,7 @@ use gpui_kit::*;
 use rowlens_config::{History, HistoryEntry};
 
 use crate::connection_manager::Choice;
-use gpui_kit::component::select::{SelectEvent, SelectState};
+use gpui_kit::component::select::{SearchableVec, SelectEvent, SelectState};
 
 const ALL_DATABASES: &str = "All databases";
 
@@ -146,7 +146,7 @@ pub struct HistoryPanel {
     search: Entity<InputState>,
     preview: Entity<EditorState>,
     /// Connection / database shown (`""`: all), from the entries' sources.
-    scope: Entity<SelectState<Vec<Choice<String>>>>,
+    scope: Entity<SelectState<SearchableVec<Choice<String>>>>,
     /// Show the change log instead of executed statements.
     changes_mode: bool,
     /// Indices into the shown entries, newest first.
@@ -191,7 +191,7 @@ impl HistoryPanel {
             cx.subscribe_in(
                 &scope,
                 window,
-                |this, _, _: &SelectEvent<Vec<Choice<String>>>, window, cx| {
+                |this, _, _: &SelectEvent<SearchableVec<Choice<String>>>, window, cx| {
                     this.refilter(window, cx)
                 },
             ),

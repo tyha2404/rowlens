@@ -20,7 +20,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::select::{SelectEvent, SelectState};
+use gpui_kit::component::select::{SearchableVec, SelectEvent, SelectState};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, StyledExt as _, WindowExt as _,
     h_flex, v_flex,
@@ -139,7 +139,7 @@ enum Preview {
 
 pub struct QueryBuilderPanel {
     ctx: ToolContext,
-    schema_select: Entity<SelectState<Vec<Choice<String>>>>,
+    schema_select: Entity<SelectState<SearchableVec<Choice<String>>>>,
     table_filter: Entity<InputState>,
     schema: Option<Arc<SchemaObjects>>,
     tables: Vec<QbTable>,
@@ -183,7 +183,7 @@ impl QueryBuilderPanel {
             cx.subscribe_in(
                 &schema_select,
                 window,
-                |this, _, event: &SelectEvent<Vec<Choice<String>>>, window, cx| {
+                |this, _, event: &SelectEvent<SearchableVec<Choice<String>>>, window, cx| {
                     if let SelectEvent::Confirm(Some(_)) = event {
                         this.load_schema(window, cx);
                     }
@@ -978,25 +978,27 @@ impl QueryBuilderPanel {
                 h_flex()
                     .gap_2()
                     .items_center()
-                    .child(div().w(px(190.)).child(crate::pick::value_menu(
-                        ("qb-col", i),
-                        r.data.column.clone(),
-                        {
-                            let mut all = vec!["*".to_string()];
-                            all.extend(choices.iter().cloned());
-                            crate::pick::options_of(
-                                all.into_iter().map(|c| (c.clone(), c)).collect(),
-                            )
-                        },
-                        Some(r.data.column.clone()),
-                        move |value, window, cx| {
-                            let value = value.to_owned();
-                            w1.update(cx, |this, cx| {
-                                this.edit_row(i, window, cx, |r| r.column = value)
-                            })
-                            .ok();
-                        },
-                    )))
+                    .child(div().w(px(crate::pick::TOOLBAR_SELECT_WIDTH)).child(
+                        crate::pick::value_menu(
+                            ("qb-col", i),
+                            r.data.column.clone(),
+                            {
+                                let mut all = vec!["*".to_string()];
+                                all.extend(choices.iter().cloned());
+                                crate::pick::options_of(
+                                    all.into_iter().map(|c| (c.clone(), c)).collect(),
+                                )
+                            },
+                            Some(r.data.column.clone()),
+                            move |value, window, cx| {
+                                let value = value.to_owned();
+                                w1.update(cx, |this, cx| {
+                                    this.edit_row(i, window, cx, |r| r.column = value)
+                                })
+                                .ok();
+                            },
+                        ),
+                    ))
                     .child(div().w(px(110.)).child(Input::new(&r.alias).small()))
                     .child(div().w(px(80.)).child({
                         const AGGS: [Option<AggregateFn>; 6] = [

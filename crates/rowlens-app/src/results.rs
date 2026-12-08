@@ -14,7 +14,7 @@ use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputSt
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::popover::Popover;
-use gpui_kit::component::select::{SelectEvent, SelectState};
+use gpui_kit::component::select::{SearchableVec, SelectEvent, SelectState};
 use gpui_kit::component::skeleton::Skeleton;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::table::{
@@ -574,7 +574,7 @@ struct ResultSet {
     title: SharedString,
     table: Entity<TableState<ResultDelegate>>,
     filter: Entity<InputState>,
-    page_size_select: Entity<SelectState<Vec<Choice<usize>>>>,
+    page_size_select: Entity<SelectState<SearchableVec<Choice<usize>>>>,
     /// Table the rows came from, as the default INSERT target.
     source_table: Option<String>,
     summary: Option<SharedString>,
@@ -1066,7 +1066,7 @@ impl ResultsPanel {
             cx.subscribe_in(
                 &page_size_select,
                 window,
-                move |this, _, event: &SelectEvent<Vec<Choice<usize>>>, _, cx| {
+                move |this, _, event: &SelectEvent<SearchableVec<Choice<usize>>>, _, cx| {
                     if let SelectEvent::Confirm(Some(size)) = event {
                         this.set_page_size(set_ix, *size, cx);
                     }

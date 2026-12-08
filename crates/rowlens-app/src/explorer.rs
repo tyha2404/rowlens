@@ -17,7 +17,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::list::ListItem;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::component::select::{SelectEvent, SelectState};
+use gpui_kit::component::select::{SearchableVec, SelectEvent, SelectState};
 use gpui_kit::component::skeleton::Skeleton;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tree::{TreeEvent, TreeItem, TreeState, tree};
@@ -47,6 +47,14 @@ const SEP: char = '\u{1f}';
 pub enum ExplorerEvent {
     /// The user double-clicked a table or view.
     OpenTable {
+        conn_id: String,
+        database: Option<String>,
+        schema: String,
+        table: String,
+    },
+    /// The user clicked a table or view: switch to its tab when one is
+    /// already open (nothing is opened otherwise).
+    ShowTable {
         conn_id: String,
         database: Option<String>,
         schema: String,
@@ -95,7 +103,7 @@ const SYSTEM_SCHEMAS: [&str; 4] = [
 /// A schema to load after a rebuild (and whether to introspect it too).
 type Reload = (Entity<Metadata>, String, bool);
 
-type DatabaseSelect = SelectState<Vec<Choice<Option<String>>>>;
+type DatabaseSelect = SelectState<SearchableVec<Choice<Option<String>>>>;
 
 pub(crate) fn is_system_schema(name: &str) -> bool {
     SYSTEM_SCHEMAS.contains(&name) || name.starts_with("pg_toast") || name.starts_with("pg_temp")
@@ -257,7 +265,11 @@ impl Explorer {
             cx.subscribe_in(
                 &db_select,
                 window,
-                |this, _, event: &SelectEvent<Vec<Choice<Option<String>>>>, window, cx| {
+                |this,
+                 _,
+                 event: &SelectEvent<SearchableVec<Choice<Option<String>>>>,
+                 window,
+                 cx| {
                     let SelectEvent::Confirm(Some(choice)) = event else {
                         return;
                     };
@@ -2117,7 +2129,18 @@ impl Render for Explorer {
                             )
                             .when_some(target, |this, (conn_id, database, schema, table)| {
                                 this.cursor_pointer().on_click(move |event, window, cx| {
-                                    if event.click_count() == 2 {
+                                    if event.click_count() == 1 {
+                                        explorer
+                                            .update(cx, |_, cx| {
+                                                cx.emit(ExplorerEvent::ShowTable {
+                                                    conn_id: conn_id.clone(),
+                                                    database: database.clone(),
+                                                    schema: schema.clone(),
+                                                    table: table.clone(),
+                                                })
+                                            })
+                                            .ok();
+                                    } else if event.click_count() == 2 {
                                         explorer
                                             .update(cx, |e, cx| {
                                                 e.open_table(

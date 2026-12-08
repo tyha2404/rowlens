@@ -12,7 +12,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::select::SelectState;
+use gpui_kit::component::select::{SearchableVec, SelectState};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, StyledExt as _, h_flex, v_flex,
 };
@@ -32,7 +32,7 @@ pub struct RestoreRequest {
 
 pub struct RestorePanel {
     ctx: ToolContext,
-    db_select: Entity<SelectState<Vec<Choice<String>>>>,
+    db_select: Entity<SelectState<SearchableVec<Choice<String>>>>,
     file_input: Entity<InputState>,
     transactional: bool,
     continue_on_error: bool,

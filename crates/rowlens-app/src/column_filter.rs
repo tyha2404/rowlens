@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::select::SelectState;
+use gpui_kit::component::select::{SearchableVec, SelectState};
 use gpui_kit::component::table::TableState;
 use gpui_kit::component::{
     ActiveTheme as _, IndexPath, Sizable as _, StyledExt as _, h_flex, v_flex,
@@ -26,7 +26,7 @@ pub struct ColumnFilterEditor {
     table: Option<WeakEntity<TableState<ResultDelegate>>>,
     col: usize,
     col_name: SharedString,
-    op: Entity<SelectState<Vec<Choice<FilterOp>>>>,
+    op: Entity<SelectState<SearchableVec<Choice<FilterOp>>>>,
     value: Entity<InputState>,
     search: Entity<InputState>,
     values: Vec<(Option<String>, usize)>,
@@ -41,7 +41,7 @@ impl ColumnFilterEditor {
             let items = FilterOp::ALL
                 .iter()
                 .map(|op| Choice::new(*op, op.to_string()))
-                .collect();
+                .collect::<Vec<_>>();
             SelectState::new(items, Some(IndexPath::new(0)), window, cx).searchable(true)
         });
         let value = cx.new(|cx| InputState::new(window, cx).placeholder("value"));

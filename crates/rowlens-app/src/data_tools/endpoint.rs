@@ -14,7 +14,7 @@ use async_trait::async_trait;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::select::SelectState;
+use gpui_kit::component::select::{SearchableVec, SelectState};
 use gpui_kit::component::{IndexPath, Sizable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -170,7 +170,7 @@ pub enum Resolved {
 /// Connection + database + schema (+ table) inputs for one side of a tool.
 pub struct EndpointPicker {
     ctx: ToolContext,
-    pub select: Entity<SelectState<Vec<Choice<EndpointId>>>>,
+    pub select: Entity<SelectState<SearchableVec<Choice<EndpointId>>>>,
     pub database: Entity<InputState>,
     pub schema: Entity<InputState>,
     pub table: Option<Entity<InputState>>,
@@ -330,14 +330,15 @@ impl EndpointPicker {
                     });
                     remote
                 };
-                this.child(pick::field(
+                this.child(pick::dropdown(
                     SharedString::from(format!("{id}-db-pick")),
                     &self.database,
                     130.,
                     "Pick a database",
                     pick(pick::databases(&self.ctx), |_, _| NamesKey::Databases),
+                    cx,
                 ))
-                .child(pick::field(
+                .child(pick::dropdown(
                     SharedString::from(format!("{id}-schema-pick")),
                     &self.schema,
                     120.,
@@ -346,9 +347,10 @@ impl EndpointPicker {
                         pick::schemas(&self.ctx, Some(self.database.clone())),
                         |db, _| NamesKey::Schemas(db),
                     ),
+                    cx,
                 ))
                 .when_some(self.table.as_ref(), |this, t| {
-                    this.child(pick::field(
+                    this.child(pick::dropdown(
                         SharedString::from(format!("{id}-table-pick")),
                         t,
                         150.,
@@ -361,6 +363,7 @@ impl EndpointPicker {
                             ),
                             NamesKey::Tables,
                         ),
+                        cx,
                     ))
                 })
             })

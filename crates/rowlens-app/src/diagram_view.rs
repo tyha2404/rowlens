@@ -18,7 +18,7 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::select::{SelectEvent, SelectState};
+use gpui_kit::component::select::{SearchableVec, SelectEvent, SelectState};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, StyledExt as _, WindowExt as _,
     h_flex, v_flex,
@@ -53,8 +53,8 @@ pub struct DiagramPanel {
     ctx: ToolContext,
     /// Database drawn (PostgreSQL; `None` is the connection's default).
     database: Option<String>,
-    db_select: Entity<SelectState<Vec<Choice<Option<String>>>>>,
-    schema_select: Entity<SelectState<Vec<Choice<String>>>>,
+    db_select: Entity<SelectState<SearchableVec<Choice<Option<String>>>>>,
+    schema_select: Entity<SelectState<SearchableVec<Choice<String>>>>,
     schemas: Vec<String>,
     filter: Entity<InputState>,
     diagram: Rc<Diagram>,
@@ -114,7 +114,11 @@ impl DiagramPanel {
             cx.subscribe_in(
                 &db_select,
                 window,
-                |this, _, event: &SelectEvent<Vec<Choice<Option<String>>>>, window, cx| {
+                |this,
+                 _,
+                 event: &SelectEvent<SearchableVec<Choice<Option<String>>>>,
+                 window,
+                 cx| {
                     if let SelectEvent::Confirm(Some(db)) = event {
                         this.database = db.clone();
                         this.load_schemas(window, cx);
@@ -124,7 +128,7 @@ impl DiagramPanel {
             cx.subscribe_in(
                 &schema_select,
                 window,
-                |this, _, event: &SelectEvent<Vec<Choice<String>>>, window, cx| {
+                |this, _, event: &SelectEvent<SearchableVec<Choice<String>>>, window, cx| {
                     if let SelectEvent::Confirm(Some(_)) = event {
                         this.load(None, window, cx);
                     }

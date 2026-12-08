@@ -2269,6 +2269,9 @@ where
                                 table.drag_row_origin = None;
                                 cx.notify();
                             } else {
+                                // Start over: an earlier drag's range must not
+                                // swallow this click.
+                                table.range_anchor = None;
                                 table.drag_row_origin = Some(row_ix);
                             }
                         }),
@@ -2966,9 +2969,16 @@ where
                             if e.modifiers.shift && table.selected_cell().is_some() {
                                 table.drag_cell_origin = None;
                                 table.extend_range_to(row_ix, col_ix, false, cx);
-                            } else if e.click_count == 1 {
-                                // The click itself selects the cell on mouse up.
-                                table.drag_cell_origin = Some((row_ix, col_ix));
+                            } else {
+                                // A plain press starts over: a range left by an
+                                // earlier drag must not swallow this click.
+                                if table.range_anchor.take().is_some() {
+                                    cx.notify();
+                                }
+                                if e.click_count == 1 {
+                                    // The click itself selects the cell on mouse up.
+                                    table.drag_cell_origin = Some((row_ix, col_ix));
+                                }
                             }
                         }),
                     )

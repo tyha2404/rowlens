@@ -6,7 +6,7 @@
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Editor, EditorState};
-use gpui_kit::component::select::{SelectEvent, SelectState};
+use gpui_kit::component::select::{SearchableVec, SelectEvent, SelectState};
 use gpui_kit::component::{
     ActiveTheme as _, IndexPath, Sizable as _, StyledExt as _, h_flex, v_flex,
 };
@@ -157,7 +157,7 @@ pub fn diff_stats(rows: &[DiffRow]) -> (usize, usize, usize) {
 const MAX_ROWS: usize = 5000;
 
 /// Where a side's text comes from: `0` = typed / pasted, `i` = console `i - 1`.
-type Pick = Entity<SelectState<Vec<Choice<usize>>>>;
+type Pick = Entity<SelectState<SearchableVec<Choice<usize>>>>;
 
 pub struct SqlDiffPanel {
     workspace: WeakEntity<Workspace>,
@@ -202,7 +202,11 @@ impl SqlDiffPanel {
                 cx.subscribe_in(
                     &pick,
                     window,
-                    move |this, _, event: &SelectEvent<Vec<Choice<usize>>>, window, cx| {
+                    move |this,
+                          _,
+                          event: &SelectEvent<SearchableVec<Choice<usize>>>,
+                          window,
+                          cx| {
                         if let SelectEvent::Confirm(Some(ix)) = event {
                             this.load(is_left, *ix, window, cx);
                         }

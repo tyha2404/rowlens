@@ -13,7 +13,7 @@ use std::time::Duration;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Editor, EditorState, Input, InputState};
-use gpui_kit::component::select::SelectState;
+use gpui_kit::component::select::{SearchableVec, SelectState};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, StyledExt as _, h_flex, v_flex,
 };
@@ -36,8 +36,8 @@ use crate::tools::{ToolContext, ToolEvent};
 
 const PREVIEW_ROWS: usize = 100;
 
-type MapSelect = Entity<SelectState<Vec<Choice<String>>>>;
-type ConvSelect = Entity<SelectState<Vec<Choice<Conversion>>>>;
+type MapSelect = Entity<SelectState<SearchableVec<Choice<String>>>>;
+type ConvSelect = Entity<SelectState<SearchableVec<Choice<Conversion>>>>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileKind {
@@ -125,18 +125,20 @@ struct Outcome {
 pub struct ImportPanel {
     ctx: ToolContext,
     path: Entity<InputState>,
-    kind: Entity<SelectState<Vec<Choice<FileKind>>>>,
-    sheet: Entity<SelectState<Vec<Choice<String>>>>,
+    kind: Entity<SelectState<SearchableVec<Choice<FileKind>>>>,
+    sheet: Entity<SelectState<SearchableVec<Choice<String>>>>,
     database: Entity<InputState>,
     schema: Entity<InputState>,
     table: Entity<InputState>,
     batch: Entity<InputState>,
     keys: Entity<InputState>,
     preset_name: Entity<InputState>,
-    preset: Entity<SelectState<Vec<Choice<String>>>>,
+    preset: Entity<SelectState<SearchableVec<Choice<String>>>>,
     create: bool,
     mode: Mode,
     skip_bad: bool,
+    /// Batch size and presets stay folded away until asked for.
+    advanced: bool,
     ddl: Entity<EditorState>,
     file_columns: Vec<String>,
     preview: Vec<Row>,
@@ -161,7 +163,7 @@ fn select<T: Clone + PartialEq + 'static>(
     selected: usize,
     window: &mut Window,
     cx: &mut Context<ImportPanel>,
-) -> Entity<SelectState<Vec<Choice<T>>>> {
+) -> Entity<SelectState<SearchableVec<Choice<T>>>> {
     cx.new(|cx| {
         SelectState::new(items, Some(IndexPath::new(selected)), window, cx).searchable(true)
     })
@@ -229,6 +231,7 @@ impl ImportPanel {
             create: false,
             mode: Mode::Append,
             skip_bad: false,
+            advanced: false,
             ddl,
             file_columns: Vec::new(),
             preview: Vec::new(),
@@ -1027,21 +1030,27 @@ impl Render for ImportPanel {
                         h_flex()
                             .gap_2()
                             .child(label("Target"))
-                            .child(pick::field("imp-db-pick", &self.database, 130., "Pick a database", pick::databases(&self.ctx)))
-                            .child(pick::field(
+                            .child(pick::dropdown("imp-db-pick", &self.database, 130., "Pick a database", pick::databases(&self.ctx), cx))
+                            .child(pick::dropdown(
                                 "imp-schema-pick",
                                 &self.schema,
                                 120.,
                                 "Pick a schema",
-                                pick::schemas(&self.ctx, Some(self.database.clone())),
-                            ))
-                            .child(pick::field(
-                                "imp-table-pick",
-                                &self.table,
-                                160.,
-                                "Pick an existing table (or type a new name)",
-                                pick::tables(&self.ctx, Some(self.database.clone()), self.schema.clone()),
-                            ))
+                                pick::schemas(&self.ctx, Some(self.database.clone())), cx))
+                            .child(if self.create {
+                                // A new table: any name.
+                                div().w(px(160.)).child(Input::new(&self.table).small())
+                            } else {
+                                pick::dropdown_empty(
+                                    "imp-table-pick",
+                                    &self.table,
+                                    160.,
+                                    "Pick an existing table",
+                                    pick::tables(&self.ctx, Some(self.database.clone()), self.schema.clone()),
+                                    "Pick a table",
+                                    cx,
+                                )
+                            })
                             .child(
                                 Checkbox::new("imp-create").cursor_pointer().small()
                                     .label("Create new table")
@@ -1053,9 +1062,7 @@ impl Render for ImportPanel {
                                         }
                                         cx.notify();
                                     })),
-                            )
-                            .child(label("Batch"))
-                            .child(pick::field("imp-batch-pick", &self.batch, 70., "Rows per INSERT batch", pick::fixed(pick::BATCH_SIZES))),
+                            ),
                     )
                     .child(
                         h_flex()
@@ -1123,8 +1130,27 @@ impl Render for ImportPanel {
                                         cx.notify();
                                     })),
                             )
-                            .child(div().w(px(16.)))
-                            .child(label("Preset"))
+                            .child(
+                                Button::new("imp-advanced").cursor_pointer()
+                                    .small()
+                                    .ghost()
+                                    .icon(crate::icons::SETTINGS)
+                                    .label(if self.advanced { "Hide advanced" } else { "Advanced" })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.advanced = !this.advanced;
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .when(self.advanced, |this| {
+                        this.child(
+                            h_flex()
+                                .gap_2()
+                                .child(label("Batch"))
+                                .child(pick::dropdown("imp-batch-pick", &self.batch, 70., "Rows per INSERT batch", pick::fixed(pick::BATCH_SIZES), cx))
+                                .child(div().w(px(16.)))
+                                .child(label("Preset"))
+
                             .child(div().w(px(150.)).child(Input::new(&self.preset_name).small()))
                             .child(
                                 Button::new("imp-preset-save").cursor_pointer()
@@ -1149,8 +1175,9 @@ impl Render for ImportPanel {
                                     .label("Run preset")
                                     .disabled(busy).pointer_if(!busy)
                                     .on_click(cx.listener(|this, _, window, cx| this.load_preset(true, window, cx))),
-                            ),
-                    )
+                            )
+                        )
+                    })
                     .child(div().text_sm().text_color(color).child(status))
                     .when_some(self.outcome.as_ref().map(|o| o.stats), |this, s| {
                         this.child(div().text_xs().text_color(theme.muted_foreground).child(format!(

@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Editor, EditorState, Input, InputState};
-use gpui_kit::component::select::{SelectEvent, SelectState};
+use gpui_kit::component::select::{SearchableVec, SelectEvent, SelectState};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, StyledExt as _, h_flex, v_flex,
 };
@@ -47,7 +47,7 @@ pub struct ExportPanel {
     ctx: ToolContext,
     sql: Entity<EditorState>,
     database: Entity<InputState>,
-    format: Entity<SelectState<Vec<Choice<Format>>>>,
+    format: Entity<SelectState<SearchableVec<Choice<Format>>>>,
     delimiter: Entity<InputState>,
     null_text: Entity<InputState>,
     table: Entity<InputState>,
@@ -157,7 +157,7 @@ impl ExportPanel {
         let subscription = cx.subscribe_in(
             &format,
             window,
-            |this, _, event: &SelectEvent<Vec<Choice<Format>>>, window, cx| {
+            |this, _, event: &SelectEvent<SearchableVec<Choice<Format>>>, window, cx| {
                 if let SelectEvent::Confirm(Some(f)) = event {
                     let f = *f;
                     if f == Format::Xlsx {
@@ -422,7 +422,7 @@ impl Render for ExportPanel {
                                 self.ctx.source.display_name()
                             )))
                             .child(label("Database"))
-                            .child(pick::field("exp-db-pick", &self.database, 150., "Pick a database", pick::databases(&self.ctx))),
+                            .child(pick::dropdown("exp-db-pick", &self.database, 150., "Pick a database", pick::databases(&self.ctx), cx)),
                     )
                     .child(
                         h_flex()
@@ -440,17 +440,17 @@ impl Render for ExportPanel {
                                     })),
                             )
                             .child(label("Delimiter"))
-                            .child(div().w(px(72.)).child(if format == Format::Csv {
-                                pick::input("exp-delim-pick", &self.delimiter, "Pick a delimiter", pick::labeled(pick::DELIMITERS))
+                            .child(if format == Format::Csv {
+                                pick::dropdown("exp-delim-pick", &self.delimiter, 72., "Pick a delimiter", pick::labeled(pick::DELIMITERS), cx)
                             } else {
-                                Input::new(&self.delimiter).small().disabled(true)
-                            }))
+                                div().w(px(72.)).child(Input::new(&self.delimiter).small().disabled(true))
+                            })
                             .child(label("NULL as"))
-                            .child(div().w(px(100.)).child(if delimited {
-                                pick::input("exp-null-pick", &self.null_text, "How NULL is written", pick::labeled(pick::NULL_TEXTS))
+                            .child(if delimited {
+                                pick::dropdown_empty("exp-null-pick", &self.null_text, 100., "How NULL is written", pick::labeled(pick::NULL_TEXTS), "(empty)", cx)
                             } else {
-                                Input::new(&self.null_text).small().disabled(true)
-                            }))
+                                div().w(px(100.)).child(Input::new(&self.null_text).small().disabled(true))
+                            })
                             .child(
                                 Checkbox::new("exp-gzip").cursor_pointer().small()
                                     .label("gzip (.gz)")

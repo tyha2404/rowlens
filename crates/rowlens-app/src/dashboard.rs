@@ -17,7 +17,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::select::{SelectEvent, SelectState};
+use gpui_kit::component::select::{SearchableVec, SelectEvent, SelectState};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IndexPath, Selectable as _, Sizable as _, StyledExt as _,
     h_flex, v_flex,
@@ -60,7 +60,7 @@ enum SessionFilter {
 pub struct DashboardPanel {
     ctx: ToolContext,
     database: Option<String>,
-    db_select: Entity<SelectState<Vec<Choice<String>>>>,
+    db_select: Entity<SelectState<SearchableVec<Choice<String>>>>,
     history: MetricsHistory,
 
     // Sessions
@@ -139,7 +139,7 @@ impl DashboardPanel {
         let sub_db = cx.subscribe_in(
             &db_select,
             window,
-            |this, sel, ev: &SelectEvent<Vec<Choice<String>>>, window, cx| {
+            |this, sel, ev: &SelectEvent<SearchableVec<Choice<String>>>, window, cx| {
                 let SelectEvent::Confirm(_) = ev;
                 let val = sel.read(cx).selected_value().cloned().unwrap_or_default();
                 let next_db = (!val.is_empty()).then_some(val);
