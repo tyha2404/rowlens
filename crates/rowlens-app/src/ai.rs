@@ -9,8 +9,8 @@
 //! conversation are picked when the database is large.
 //!
 //! Answers stream in. Generated SQL is shown with its safety check and only
-//! goes to a console of the same database when the user clicks Insert or
-//! Run.
+//! is only offered with a Copy button: the user pastes it into a console
+//! and runs it there.
 
 use crate::pointer::PointerExt as _;
 use std::collections::HashMap;
@@ -162,12 +162,6 @@ impl AiMode {
 /// What the chat asks of the workspace.
 #[derive(Debug, Clone)]
 pub enum AiChatEvent {
-    /// Put `sql` in a console of `database`, optionally running it.
-    Insert {
-        database: Option<String>,
-        sql: String,
-        run: bool,
-    },
     OpenSettings,
     Close,
 }
@@ -609,14 +603,6 @@ impl AiChat {
         }
         cx.notify();
     }
-
-    fn insert(&mut self, sql: String, run: bool, cx: &mut Context<Self>) {
-        cx.emit(AiChatEvent::Insert {
-            database: self.database.clone(),
-            sql,
-            run,
-        });
-    }
 }
 
 /// Load the schemas `database` needs (waiting up to [`SCHEMA_WAIT`]) and
@@ -999,33 +985,21 @@ fn render_turn(
     });
 
     let actions = t.sql.clone().filter(|_| !t.running).map(|sql| {
-        let run_sql = sql.clone();
         h_flex()
             .gap_2()
             .flex_wrap()
             .children(verdict.map(|(text, color)| div().text_xs().text_color(color).child(text)))
             .child(div().flex_1())
             .child(
-                Button::new(("ai-insert", ix))
+                Button::new(("ai-copy", ix))
                     .cursor_pointer()
                     .small()
-                    .icon(crate::icons::INSERT)
-                    .label("Insert")
-                    .tooltip("Put the SQL in a console of this database")
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.insert(sql.clone(), false, cx)),
-                    ),
-            )
-            .child(
-                Button::new(("ai-run", ix))
-                    .cursor_pointer()
-                    .small()
-                    .icon(crate::icons::RUN)
-                    .label("Run")
-                    .tooltip("Insert and run; the usual confirmations still apply")
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.insert(run_sql.clone(), true, cx)),
-                    ),
+                    .icon(IconName::Copy)
+                    .label("Copy")
+                    .tooltip("Copy the SQL, then paste it into a console")
+                    .on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(sql.clone()))
+                    }),
             )
     });
 

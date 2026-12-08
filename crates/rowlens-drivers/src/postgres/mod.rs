@@ -107,9 +107,12 @@ fn to_pg_config(config: &ConnectionConfig) -> tokio_postgres::Config {
     if let Some(password) = &config.password {
         pg.password(password);
     }
-    if let Some(db) = &config.database {
-        pg.dbname(db);
-    }
+    // Without a database the server would use the user name as one, which
+    // usually does not exist: start in `postgres` and list the rest.
+    match config.database.as_deref().map(str::trim) {
+        Some(db) if !db.is_empty() => pg.dbname(db),
+        _ => pg.dbname("postgres"),
+    };
     pg.application_name(config.option("application_name").unwrap_or("Rowlens"));
     let timeout = config
         .option("connect_timeout")

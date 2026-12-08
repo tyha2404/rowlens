@@ -27,6 +27,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rowlens_core::DriverKind;
+use rowlens_meta::Partitioning;
 use rowlens_sql::TableMeta;
 
 use crate::connection_manager::Choice;
@@ -50,6 +51,14 @@ pub enum ExplorerEvent {
         database: Option<String>,
         schema: String,
         table: String,
+    },
+    /// The user double-clicked a partition of `table`.
+    OpenPartition {
+        conn_id: String,
+        database: Option<String>,
+        schema: String,
+        table: String,
+        partition: String,
     },
     /// The user picked a database to work in (the active console follows).
     Focus { conn_id: String, database: String },
@@ -211,6 +220,11 @@ pub struct Explorer {
 
 impl EventEmitter<ExplorerEvent> for Explorer {}
 
+/// Whether a node id is a table, view or materialized view row.
+fn is_relation_id(id: &str) -> bool {
+    matches!(id.chars().next(), Some('t' | 'v' | 'm')) && id.chars().nth(1) == Some(SEP)
+}
+
 /// `tag␟part␟part…`
 fn node_id(tag: char, parts: &[&str]) -> String {
     let mut id = tag.to_string();
@@ -261,6 +275,11 @@ impl Explorer {
                 },
             ),
             cx.subscribe_in(&tree, window, |this, _, event, _, cx| match event {
+                // A click on a table row must not toggle its columns: only the
+                // row's arrow does (it calls `set_expanded` itself).
+                TreeEvent::Expanded(id) | TreeEvent::Collapsed(id) if is_relation_id(id) => {
+                    this.rebuild(cx)
+                }
                 TreeEvent::Expanded(id) => this.set_expanded(id, true, cx),
                 TreeEvent::Collapsed(id) => this.set_expanded(id, false, cx),
             }),
@@ -373,8 +392,9 @@ impl Explorer {
             }
             self.expanded.insert(node_id('d', &[&conn_id, db]));
         }
+        let mut reveal: Vec<SharedString> = Vec::new();
         if let Some(table) = self.active_table.clone()
-            && let Some((schema, _)) = table.split_once('.')
+            && let Some((schema, name)) = table.split_once('.')
         {
             let db_key = if multi {
                 db.as_deref().unwrap_or("")
@@ -382,8 +402,29 @@ impl Explorer {
                 ""
             };
             self.open_schema(&conn_id, db_key, schema);
+            // The group may have been collapsed by hand.
+            for kind in [
+                ObjectKind::Table,
+                ObjectKind::View,
+                ObjectKind::MaterializedView,
+            ] {
+                let gid = node_id('g', &[&conn_id, db_key, schema, kind.key()]);
+                if kind == ObjectKind::Table || self.expanded.contains(&gid) {
+                    self.expanded.insert(gid);
+                }
+            }
+            reveal = ['t', 'v', 'm']
+                .iter()
+                .map(|tag| node_id(*tag, &[&conn_id, db_key, schema, name]).into())
+                .collect();
         }
         self.rebuild(cx);
+        // Bring the table's row into view (the tree is virtualised).
+        self.tree.update(cx, |tree, _| {
+            if let Some(ix) = reveal.iter().find_map(|id| tree.index_of(id)) {
+                tree.scroll_to_item(ix, gpui::ScrollStrategy::Center);
+            }
+        });
     }
 
     fn is_db_visible(&self, conn_id: &str, db: &str) -> bool {
@@ -967,7 +1008,7 @@ impl Explorer {
         tables
             .iter()
             .filter(|t| m.is_empty() || m.table(schema, &t.name))
-            .map(|t| self.table_node(conn_id, db, schema, t, if t.view { 'v' } else { 't' }))
+            .map(|t| self.table_node(conn_id, db, schema, t, if t.view { 'v' } else { 't' }, None))
             .collect()
     }
 
@@ -1087,10 +1128,11 @@ impl Explorer {
         schema: &str,
         t: &TableMeta,
         tag: char,
+        partitioning: Option<&Partitioning>,
     ) -> TreeItem {
         let id = node_id(tag, &[conn_id, db, schema, &t.name]);
         let open = self.expanded.contains(&id);
-        let columns: Vec<TreeItem> = if t.columns.is_empty() {
+        let mut columns: Vec<TreeItem> = if t.columns.is_empty() && partitioning.is_none() {
             Vec::new()
         } else if !open {
             vec![TreeItem::new(node_id('q', &[conn_id, db, schema, &t.name]), "…").disabled(true)]
@@ -1106,6 +1148,34 @@ impl Explorer {
                 })
                 .collect()
         };
+        // Partitions of a partitioned table, each openable like a table.
+        if open && let Some(p) = partitioning {
+            let pid = node_id('P', &[conn_id, db, schema, &t.name]);
+            let pen = self.expanded.contains(&pid);
+            let children: Vec<TreeItem> = if !pen {
+                vec![
+                    TreeItem::new(node_id('q', &[conn_id, db, schema, &t.name, "parts"]), "…")
+                        .disabled(true),
+                ]
+            } else {
+                p.partitions
+                    .iter()
+                    .map(|part| {
+                        let label = if part.bound.is_empty() {
+                            part.name.clone()
+                        } else {
+                            format!("{}  {}", part.name, part.bound)
+                        };
+                        TreeItem::new(
+                            node_id('a', &[conn_id, db, schema, &part.name, &t.name]),
+                            label,
+                        )
+                    })
+                    .collect()
+            };
+            let title = format!("Partitions ({} · {})", p.method, p.partitions.len());
+            columns.push(TreeItem::new(pid, title).expanded(pen).children(children));
+        }
         TreeItem::new(id, t.name.clone())
             .expanded(open)
             .children(columns)
@@ -1172,7 +1242,14 @@ impl Explorer {
                                     _ => 'm',
                                 };
                                 match tables.iter().find(|t| t.name == item.name) {
-                                    Some(t) => self.table_node(conn_id, db, schema, t, tag),
+                                    Some(t) => self.table_node(
+                                        conn_id,
+                                        db,
+                                        schema,
+                                        t,
+                                        tag,
+                                        ready.and_then(|o| o.partitions.get(&t.name)),
+                                    ),
                                     None => TreeItem::new(
                                         node_id(tag, &[conn_id, db, schema, &item.name]),
                                         item.label.clone(),
@@ -1864,7 +1941,8 @@ impl Render for Explorer {
                             "F" => Some(icons::FOLDER),
                             "d" | "x" => Some(icons::DATABASE),
                             "s" | "X" => Some(icons::SCHEMA),
-                            "t" => Some(icons::TABLE),
+                            "t" | "a" => Some(icons::TABLE),
+                            "P" => Some(icons::FOLDER),
                             "v" => Some(icons::VIEW),
                             "m" => Some(icons::MATERIALIZED_VIEW),
                             "f" => Some(icons::ROUTINE),
@@ -1884,6 +1962,17 @@ impl Render for Explorer {
                             )),
                             _ => None,
                         };
+                        let partition = match parts.as_slice() {
+                            ["a", conn_id, db, schema, part, table] => Some((
+                                (*conn_id).to_string(),
+                                (!db.is_empty()).then(|| (*db).to_string()),
+                                (*schema).to_string(),
+                                (*table).to_string(),
+                                (*part).to_string(),
+                            )),
+                            _ => None,
+                        };
+                        let part_explorer = explorer.clone();
                         let jump = match parts.as_slice() {
                             ["x" | "X", conn_id, name] => {
                                 Some(((*conn_id).to_string(), (*name).to_string()))
@@ -2044,6 +2133,23 @@ impl Render for Explorer {
                                     }
                                 })
                             })
+                            .when_some(partition, |this, (conn_id, database, schema, table, part)| {
+                                this.cursor_pointer().on_click(move |event, _, cx| {
+                                    if event.click_count() == 2 {
+                                        part_explorer
+                                            .update(cx, |_, cx| {
+                                                cx.emit(ExplorerEvent::OpenPartition {
+                                                    conn_id: conn_id.clone(),
+                                                    database: database.clone(),
+                                                    schema: schema.clone(),
+                                                    table: table.clone(),
+                                                    partition: part.clone(),
+                                                })
+                                            })
+                                            .ok();
+                                    }
+                                })
+                            })
                             .when_some(jump, |this, (conn_id, name)| {
                                 this.cursor_pointer().on_click(move |_, window, cx| {
                                     select_explorer
@@ -2145,6 +2251,21 @@ fn render_connection_row(
                     this.font_semibold().text_color(theme.foreground)
                 })
                 .when(connected && !is_active, |this| this.font_medium())
+                // Connection state: green = connected, red = failed,
+                // hollow grey = disconnected (a spinner replaces it while connecting).
+                .child({
+                    let failed = matches!(slot.state, ExplorerSlotState::Failed(_));
+                    let dot = div().size_2().flex_shrink_0().rounded_full();
+                    if connecting {
+                        dot.bg(theme.primary.opacity(0.0))
+                    } else if connected {
+                        dot.bg(theme.success)
+                    } else if failed {
+                        dot.bg(theme.danger)
+                    } else {
+                        dot.border_1().border_color(theme.muted_foreground)
+                    }
+                })
                 .child(
                     crate::assets::driver_icon(slot.config.kind)
                         .size_4()
@@ -2279,4 +2400,24 @@ fn render_connection_row(
                     .ok();
             }
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_relation_id, node_id};
+
+    #[test]
+    fn only_table_like_nodes_are_relations() {
+        for tag in ['t', 'v', 'm'] {
+            assert!(is_relation_id(&node_id(tag, &["c", "", "public", "users"])));
+        }
+        // Partitions, their folder, columns and groups are not.
+        for tag in ['a', 'P', 'c', 'k', 'g', 's', 'd', 'C'] {
+            assert!(!is_relation_id(&node_id(
+                tag,
+                &["c", "", "public", "users"]
+            )));
+        }
+        assert!(!is_relation_id("tables"));
+    }
 }
