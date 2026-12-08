@@ -172,6 +172,21 @@ impl Workspace {
                         schema,
                         table,
                     } => this.open_table(conn_id, database.clone(), schema, table, window, cx),
+                    ExplorerEvent::OpenPartition {
+                        conn_id,
+                        database,
+                        schema,
+                        table,
+                        partition,
+                    } => this.open_partition(
+                        conn_id,
+                        database.clone(),
+                        schema,
+                        table,
+                        partition,
+                        window,
+                        cx,
+                    ),
                     ExplorerEvent::Focus { conn_id, database } => {
                         this.active_tool = None;
                         this.active_conn = Some(conn_id.clone());
@@ -252,9 +267,6 @@ impl Workspace {
                 &ai,
                 window,
                 |this, _, event: &AiChatEvent, window, cx| match event {
-                    AiChatEvent::Insert { database, sql, run } => {
-                        this.sql_to_database(database.clone(), sql.clone(), *run, window, cx)
-                    }
                     AiChatEvent::OpenSettings => this.open_ai_settings(window, cx),
                     AiChatEvent::Close => {
                         this.ai_open = false;
@@ -1083,32 +1095,6 @@ impl Workspace {
         self.sync_focus(cx);
     }
 
-    /// Put SQL from the assistant in a console of `database`: the active
-    /// one when it works there, another one that does, or a new one.
-    fn sql_to_database(
-        &mut self,
-        database: Option<String>,
-        sql: String,
-        run: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let uses = |c: &Entity<ConsoleTab>, cx: &App| c.read(cx).database() == database;
-        if !self.active_console().is_some_and(|c| uses(c, cx)) {
-            match self.consoles.iter().position(|c| uses(c, cx)) {
-                Some(ix) => self.activate(ix, cx),
-                None => {
-                    self.add_console(None, "", None, window, cx);
-                    if let Some(console) = self.active_console().cloned() {
-                        let database = database.clone();
-                        console.update(cx, |c, cx| c.set_database(database, window, cx));
-                    }
-                }
-            }
-        }
-        self.sql_to_console(None, sql, run, window, cx);
-    }
-
     /// ER Diagram reverse-engineered from `database` (or the default one).
     pub fn open_diagram_for(
         &mut self,
@@ -1744,6 +1730,57 @@ impl Workspace {
                 .w(px(960.))
                 .child(panel.clone())
         });
+    }
+
+    /// Show the rows of one partition of `table`. On PostgreSQL a partition
+    /// is a table of its own; MySQL reads it with `PARTITION (name)`.
+    #[allow(clippy::too_many_arguments)]
+    fn open_partition(
+        &mut self,
+        conn_id: &str,
+        database: Option<String>,
+        schema: &str,
+        table: &str,
+        partition: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(slot) = self.slots.get(conn_id) else {
+            return;
+        };
+        if !slot.is_connected() {
+            return;
+        }
+        let databases = slot.databases.clone();
+        if databases.read(cx).kind() == Some(rowlens_core::DriverKind::Postgres) {
+            // The name is schema-qualified when the partition lives elsewhere.
+            let (part_schema, part_name) = partition.split_once('.').unwrap_or((schema, partition));
+            self.open_table(conn_id, database, part_schema, part_name, window, cx);
+            return;
+        }
+        let meta = databases.read(cx).default_metadata();
+        let meta = meta.read(cx);
+        let sql = format!(
+            "SELECT * FROM {}.{} PARTITION ({}) LIMIT {}",
+            meta.quote_ident(schema),
+            meta.quote_ident(table),
+            meta.quote_ident(partition),
+            settings(cx).query.open_table_limit
+        );
+        self.active_conn = Some(conn_id.to_owned());
+        self.open_console(
+            OpenConsole {
+                conn_id: Some(conn_id.to_owned()),
+                database,
+                binding: DbBinding::Pinned,
+                title: Some(format!("{table} · {partition}")),
+                sql,
+                run: true,
+                ..Default::default()
+            },
+            window,
+            cx,
+        );
     }
 
     /// Show a table's rows: in the existing tab for `(conn_id, database, table)`

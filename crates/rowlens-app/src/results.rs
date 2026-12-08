@@ -445,6 +445,21 @@ impl TableDelegate for ResultDelegate {
     }
 }
 
+/// The cells of a selected block: its columns and the fetched rows in it
+/// (rows past the fetched ones, i.e. staged inserts, are left out).
+fn range_block(
+    data: &ResultData,
+    rows: std::ops::Range<usize>,
+    cols: std::ops::Range<usize>,
+) -> (Vec<rowlens_core::Column>, Vec<rowlens_core::Row>) {
+    let columns = data.columns[cols.clone()].to_vec();
+    let block = rows
+        .filter(|r| *r < data.visible_len())
+        .map(|r| data.visible_row(r)[cols.clone()].to_vec())
+        .collect();
+    (columns, block)
+}
+
 /// Copy / export entries shared by the context menu and the toolbar.
 fn grid_menu(
     menu: PopupMenu,
@@ -1218,23 +1233,44 @@ impl ResultsPanel {
         let table = self.sets[set_ix].table.read(cx);
         let data = &table.delegate().data;
         let fetched = data.visible_len();
-        let text = match table.selection() {
-            TableSelection::Cell(r, _) | TableSelection::Row(r) if r >= fetched => return,
-            TableSelection::Cell(r, c) => raw_text(&data.visible_row(r)[c]),
-            TableSelection::Row(r) => {
+        let text = match table.selected_range() {
+            // Several cells (drag, shift-click, Ctrl+A): a block as TSV, like DataGrip.
+            Some((rows, cols)) => {
+                let (columns, block) = range_block(data, rows, cols);
+                if block.is_empty() {
+                    return;
+                }
                 let opts = Options {
                     header: false,
                     ..Options::default()
                 };
-                rowlens_export::to_string(Format::Tsv, &data.columns, [data.visible_row(r)], &opts)
-                    .trim_end()
+                rowlens_export::to_string(Format::Tsv, &columns, &block, &opts)
+                    .trim_end_matches('\n')
                     .to_owned()
             }
-            TableSelection::Column(c) => (0..data.visible_len())
-                .map(|r| raw_text(&data.visible_row(r)[c]))
-                .collect::<Vec<_>>()
-                .join("\n"),
-            TableSelection::None => return,
+            None => match table.selection() {
+                TableSelection::Cell(r, _) | TableSelection::Row(r) if r >= fetched => return,
+                TableSelection::Cell(r, c) => raw_text(&data.visible_row(r)[c]),
+                TableSelection::Row(r) => {
+                    let opts = Options {
+                        header: false,
+                        ..Options::default()
+                    };
+                    rowlens_export::to_string(
+                        Format::Tsv,
+                        &data.columns,
+                        [data.visible_row(r)],
+                        &opts,
+                    )
+                    .trim_end()
+                    .to_owned()
+                }
+                TableSelection::Column(c) => (0..data.visible_len())
+                    .map(|r| raw_text(&data.visible_row(r)[c]))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                TableSelection::None => return,
+            },
         };
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         window.push_notification(Notification::info("Copied to clipboard"), cx);
@@ -1251,6 +1287,19 @@ impl ResultsPanel {
         let options = self.export_options(set_ix, cx);
         let table = self.sets[set_ix].table.read(cx);
         let data = &table.delegate().data;
+        if matches!(target, Target::Selection)
+            && let Some((rows, cols)) = table.selected_range()
+        {
+            let (columns, block) = range_block(data, rows, cols);
+            let text = rowlens_export::to_string(format, &columns, &block, &options);
+            let count = block.len();
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            window.push_notification(
+                Notification::info(format!("Copied {count} row(s) as {format}")),
+                cx,
+            );
+            return;
+        }
         let row = match target {
             Target::Row(r) => Some(r),
             Target::Selection => match table.selection() {

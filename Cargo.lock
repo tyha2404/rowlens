@@ -2844,8 +2844,6 @@ dependencies = [
 [[package]]
 name = "gpui-component"
 version = "0.12.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c69c8be4a5f947c555bbd89867529d54166f644831898c27bfe561207633a5c7"
 dependencies = [
  "anyhow",
  "core-text",
@@ -7320,7 +7318,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens-ai"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "futures",
  "reqwest",
@@ -7333,7 +7331,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens-app"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -7369,7 +7367,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens-compare"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "futures",
  "rowlens-core",
@@ -7381,7 +7379,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens-config"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -7400,7 +7398,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens-core"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "async-trait",
  "futures",
@@ -7412,7 +7410,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens-diagram"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "rowlens-core",
  "rowlens-meta",
@@ -7423,7 +7421,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens-drivers"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "async-trait",
  "bytes",
@@ -7451,7 +7449,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens-export"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "flate2",
  "futures",
@@ -7467,7 +7465,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens-introspect"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "futures",
  "rowlens-core",
@@ -7480,7 +7478,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens-meta"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "rowlens-sql",
  "serde",
@@ -7488,7 +7486,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens-report"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "printpdf",
  "rowlens-core",
@@ -7498,11 +7496,11 @@ dependencies = [
 
 [[package]]
 name = "rowlens-sql"
-version = "0.3.8"
+version = "0.3.9"
 
 [[package]]
 name = "rowlens-transfer"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "async-trait",
  "calamine",
@@ -7524,7 +7522,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens-updater"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "futures",
  "hex",
