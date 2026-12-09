@@ -84,7 +84,8 @@ pub(crate) async fn schema(conn: &dyn Connection, schema: &str) -> Result<Schema
 }
 
 /// Partitioned tables of `schema` (`information_schema.PARTITIONS`). With
-/// sub-partitions the row counts and sizes are summed per partition.
+/// sub-partitions each partition lists them in `children`, and its row
+/// count and size are their sum.
 pub(crate) async fn partitions(
     conn: &dyn Connection,
     schema: &str,
@@ -96,7 +97,7 @@ pub(crate) async fn partitions(
             "SELECT TABLE_NAME, PARTITION_NAME, PARTITION_METHOD, PARTITION_EXPRESSION,
                     PARTITION_DESCRIPTION, TABLE_ROWS,
                     COALESCE(DATA_LENGTH, 0) + COALESCE(INDEX_LENGTH, 0),
-                    SUBPARTITION_METHOD, SUBPARTITION_EXPRESSION
+                    SUBPARTITION_METHOD, SUBPARTITION_EXPRESSION, SUBPARTITION_NAME
              FROM information_schema.PARTITIONS
              WHERE TABLE_SCHEMA = {s} AND PARTITION_NAME IS NOT NULL
              ORDER BY TABLE_NAME, PARTITION_ORDINAL_POSITION, SUBPARTITION_ORDINAL_POSITION"
@@ -122,29 +123,42 @@ pub(crate) async fn partitions(
         });
         let name = text(r, 1);
         let (rows_n, size) = (int(r, 5), int(r, 6));
-        if let Some(last) = entry.partitions.last_mut()
-            && last.name == name
-        {
-            // another sub-partition of the same partition
-            last.rows = Some(last.rows.unwrap_or(0) + rows_n);
-            last.size_bytes = Some(last.size_bytes.unwrap_or(0) + size);
-            continue;
-        }
-        let desc = text(r, 4);
-        let bound = if desc.is_empty() {
-            String::new()
-        } else if entry.method.starts_with("LIST") {
-            format!("VALUES IN ({desc})")
-        } else {
-            format!("VALUES LESS THAN ({desc})")
-        };
-        entry.partitions.push(Partition {
-            name,
-            bound,
+        let subpart = opt_text(r, 9).map(|sub_name| Partition {
+            name: sub_name,
+            bound: String::new(),
             rows: Some(rows_n),
             size_bytes: Some(size),
             partitioned_by: None,
+            children: Vec::new(),
         });
+        let same = entry
+            .partitions
+            .last()
+            .is_some_and(|last| last.name == name);
+        if !same {
+            let desc = text(r, 4);
+            let bound = if desc.is_empty() {
+                String::new()
+            } else if entry.method.starts_with("LIST") {
+                format!("VALUES IN ({desc})")
+            } else {
+                format!("VALUES LESS THAN ({desc})")
+            };
+            entry.partitions.push(Partition {
+                name,
+                bound,
+                rows: Some(0),
+                size_bytes: Some(0),
+                partitioned_by: None,
+                children: Vec::new(),
+            });
+        }
+        let Some(last) = entry.partitions.last_mut() else {
+            continue;
+        };
+        last.rows = Some(last.rows.unwrap_or(0) + rows_n);
+        last.size_bytes = Some(last.size_bytes.unwrap_or(0) + size);
+        last.children.extend(subpart);
     }
     Ok(out)
 }

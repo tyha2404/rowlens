@@ -49,6 +49,7 @@ gpui_kit::assets::icon_assets!(
         FunnelX,
         GitCompareArrows,
         HardDriveDownload,
+        Hash,
         Inbox,
         KeyRound,
         Layers,
@@ -75,6 +76,7 @@ gpui_kit::assets::icon_assets!(
         Rows3,
         Save,
         Scan,
+        ScanEye,
         ScanText,
         Search,
         SendHorizontal,
@@ -89,7 +91,7 @@ gpui_kit::assets::icon_assets!(
         Unplug,
         WandSparkles,
         Wrench,
-        Zap
+        Zap,
     ]
 );
 

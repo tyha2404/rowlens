@@ -38,7 +38,8 @@ pub struct RestorePanel {
     continue_on_error: bool,
     progress: Option<Arc<RestoreProgress>>,
     cancel: Option<Arc<AtomicBool>>,
-    status_note: Option<String>,
+    /// Outcome of the last run and how it went (colours the line).
+    status_note: Option<(String, Tone)>,
     _run_task: Option<Task<()>>,
 }
 
@@ -192,6 +193,8 @@ impl RestorePanel {
             stop_on_error: !self.continue_on_error,
         };
         let path_display = path.display().to_string();
+        // MySQL commits DDL at once, so its rollback cannot undo a dump.
+        let rolled_back = self.transactional && self.ctx.kind() != rowlens_core::DriverKind::MySql;
 
         self._run_task = Some(cx.spawn_in(window, async move |this, cx| {
             let progress_bg = progress.clone();
@@ -219,30 +222,35 @@ impl RestorePanel {
                 let note = match result {
                     Ok(stats) if stats.failed_statements.is_empty() => {
                         let msg = format!(
-                            "Restored {} statements from {path_display}",
-                            stats.statements_executed
+                            "Restored {} from {path_display}",
+                            crate::results::plural(stats.statements_executed, "statement")
                         );
-                        this.status_note = Some(msg.clone());
+                        this.status_note = Some((msg.clone(), Tone::Ok));
                         Notification::success(msg)
                     }
                     Ok(stats) => {
                         let msg = format!(
-                            "Restored {} statements, {} failed (first: {})",
-                            stats.statements_executed,
+                            "Restored {}, {} failed (first: {})",
+                            crate::results::plural(stats.statements_executed, "statement"),
                             stats.failed_statements.len(),
                             stats.failed_statements[0].1
                         );
-                        this.status_note = Some(msg.clone());
+                        this.status_note = Some((msg.clone(), Tone::Warn));
                         Notification::warning(msg)
                     }
                     Err(rowlens_core::Error::Cancelled) => {
                         let msg = "Restore cancelled. Changes made so far were rolled back if the restore ran in a transaction.".to_string();
-                        this.status_note = Some(msg.clone());
+                        this.status_note = Some((msg.clone(), Tone::Warn));
                         Notification::warning(msg)
                     }
                     Err(e) => {
-                        let msg = format!("Restore failed: {e}");
-                        this.status_note = Some(msg.clone());
+                        // Say whether the database was left as it was.
+                        let msg = if rolled_back {
+                            format!("Restore failed: {e}. Nothing was changed: the transaction was rolled back.")
+                        } else {
+                            format!("Restore failed: {e}. Statements before it may have run.")
+                        };
+                        this.status_note = Some((msg.clone(), Tone::Err));
                         Notification::error(msg)
                     }
                 };
@@ -258,6 +266,13 @@ impl RestorePanel {
         }
         cx.notify();
     }
+}
+
+#[derive(Clone, Copy)]
+enum Tone {
+    Ok,
+    Warn,
+    Err,
 }
 
 impl Render for RestorePanel {
@@ -372,13 +387,25 @@ impl Render for RestorePanel {
                     ),
             );
 
-        if let Some(note) = &self.status_note {
-            root = root.child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(note.clone()),
-            );
+        match &self.status_note {
+            Some((note, tone)) => {
+                let color = match tone {
+                    Tone::Ok => theme.success,
+                    Tone::Warn => theme.warning,
+                    Tone::Err => theme.danger,
+                };
+                root = root.child(div().text_sm().text_color(color).child(note.clone()));
+            }
+            None if !busy => {
+                root = root.child(div().text_sm().text_color(theme.muted_foreground).child(
+                    format!(
+                        "Runs every statement of a .sql or .sql.gz file (from Dump, or any SQL \
+                         script) on {}. Pick the file, then Start Restore.",
+                        self.ctx.source.display_name()
+                    ),
+                ));
+            }
+            None => {}
         }
 
         root

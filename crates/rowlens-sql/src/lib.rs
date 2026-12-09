@@ -7,6 +7,7 @@
 mod ai;
 mod analyze;
 mod complete;
+mod error_pos;
 mod format;
 mod inspect;
 mod lexer;
@@ -27,6 +28,7 @@ pub use complete::{
     Catalog, ColumnMeta, Completion, Item, ItemKind, Lookup, SchemaMeta, TableMeta, complete,
     complete_in, quote_if_needed,
 };
+pub use error_pos::error_position;
 pub use format::{CommaStyle, FormatOptions, KeywordCase, format_sql};
 pub use inspect::{Diagnostic, QuickFix, Severity, inspect};
 pub use lexer::{Lexer, Token, TokenKind};

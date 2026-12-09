@@ -230,7 +230,7 @@ impl EventEmitter<ExplorerEvent> for Explorer {}
 
 /// Whether a node id is a table, view or materialized view row.
 fn is_relation_id(id: &str) -> bool {
-    matches!(id.chars().next(), Some('t' | 'v' | 'm')) && id.chars().nth(1) == Some(SEP)
+    matches!(id.chars().next(), Some('t' | 'v' | 'm' | 'a')) && id.chars().nth(1) == Some(SEP)
 }
 
 /// `tag␟part␟part…`
@@ -358,6 +358,47 @@ impl Explorer {
         self.auto_opened.retain(|k| !k.starts_with(conn_id));
         self.auto_expanded.remove(conn_id);
         self.watched.retain(|(c, _), _| c != conn_id);
+        self.picker_dirty = true;
+        self.rebuild(cx);
+    }
+
+    /// A connection got a new id (an open, unsaved connection was saved):
+    /// keep its expanded nodes, so the tree looks the same afterwards.
+    pub fn rename_connection(&mut self, old: &str, new: &str, cx: &mut Context<Self>) {
+        let (from, to) = (format!("{SEP}{old}"), format!("{SEP}{new}"));
+        let rename = |set: &mut HashSet<String>| {
+            *set = set
+                .drain()
+                .map(|id| {
+                    if id.contains(&from) {
+                        id.replace(&from, &to)
+                    } else {
+                        id
+                    }
+                })
+                .collect();
+        };
+        rename(&mut self.expanded);
+        rename(&mut self.opened_schemas);
+        self.auto_opened = self
+            .auto_opened
+            .drain()
+            .map(|k| match k.strip_prefix(old) {
+                Some(rest) => format!("{new}{rest}"),
+                None => k,
+            })
+            .collect();
+        if self.auto_expanded.remove(old) {
+            self.auto_expanded.insert(new.to_owned());
+        }
+        // Observers are made again for the new id on the next rebuild.
+        // The saved id may already watch the empty placeholder slot.
+        self.watched.retain(|(c, _), _| c != old && c != new);
+        self.watched_dbs.remove(old);
+        self.watched_dbs.remove(new);
+        if self.active_conn.as_deref() == Some(old) {
+            self.active_conn = Some(new.to_owned());
+        }
         self.picker_dirty = true;
         self.rebuild(cx);
     }
@@ -1172,25 +1213,52 @@ impl Explorer {
             } else {
                 p.partitions
                     .iter()
-                    .map(|part| {
-                        let label = if part.bound.is_empty() {
-                            part.name.clone()
-                        } else {
-                            format!("{}  {}", part.name, part.bound)
-                        };
-                        TreeItem::new(
-                            node_id('a', &[conn_id, db, schema, &part.name, &t.name]),
-                            label,
-                        )
-                    })
+                    .map(|part| self.partition_node(conn_id, db, schema, &t.name, part))
                     .collect()
             };
-            let title = format!("Partitions ({} · {})", p.method, p.partitions.len());
+            // "Partitions (3)  RANGE (at)": the method is drawn muted.
+            let title = format!(
+                "Partitions ({})  {} ({}){}",
+                p.partitions.len(),
+                p.method,
+                p.key.trim(),
+                p.subpartition
+                    .as_ref()
+                    .map(|s| format!(" · sub {s}"))
+                    .unwrap_or_default()
+            );
             columns.push(TreeItem::new(pid, title).expanded(pen).children(children));
         }
         TreeItem::new(id, t.name.clone())
             .expanded(open)
             .children(columns)
+    }
+
+    /// A partition row ("name  bound"), with its own partitions under it
+    /// when it is partitioned again (PostgreSQL).
+    fn partition_node(
+        &self,
+        conn_id: &str,
+        db: &str,
+        schema: &str,
+        table: &str,
+        part: &rowlens_meta::Partition,
+    ) -> TreeItem {
+        let id = node_id('a', &[conn_id, db, schema, &part.name, table]);
+        let bound = part.short_bound();
+        let label = match (&part.partitioned_by, bound.is_empty()) {
+            (Some(by), false) => format!("{}  {bound} · by {by}", part.name),
+            (Some(by), true) => format!("{}  by {by}", part.name),
+            (None, false) => format!("{}  {bound}", part.name),
+            (None, true) => part.name.clone(),
+        };
+        let open = self.expanded.contains(&id);
+        let children = part
+            .children
+            .iter()
+            .map(|c| self.partition_node(conn_id, db, schema, table, c))
+            .collect::<Vec<_>>();
+        TreeItem::new(id, label).expanded(open).children(children)
     }
 
     fn group_nodes(
@@ -1949,21 +2017,24 @@ impl Render for Explorer {
                             }
                         }
 
-                        let icon = match tag {
-                            "F" => Some(icons::FOLDER),
-                            "d" | "x" => Some(icons::DATABASE),
-                            "s" | "X" => Some(icons::SCHEMA),
-                            "t" | "a" => Some(icons::TABLE),
-                            "P" => Some(icons::FOLDER),
-                            "v" => Some(icons::VIEW),
-                            "m" => Some(icons::MATERIALIZED_VIEW),
-                            "f" => Some(icons::ROUTINE),
-                            "u" => Some(icons::SEQUENCE),
-                            "r" => Some(icons::TRIGGER),
-                            "g" => Some(icons::FOLDER),
-                            "k" => Some(IconName::KeyRound),
-                            "c" => Some(IconName::Columns3),
-                            _ => None,
+                        let folder = if entry.is_expanded() {
+                            icons::FOLDER_OPEN
+                        } else {
+                            icons::FOLDER
+                        };
+                        let (icon, tint) = match tag {
+                            "F" | "P" | "g" => (Some(folder), None),
+                            "d" | "x" => (Some(icons::DATABASE), Some(icons::Tint::Database)),
+                            "s" | "X" => (Some(icons::SCHEMA), None),
+                            "t" | "a" => (Some(icons::TABLE), Some(icons::Tint::Table)),
+                            "v" => (Some(icons::VIEW), Some(icons::Tint::View)),
+                            "m" => (Some(icons::MATERIALIZED_VIEW), Some(icons::Tint::View)),
+                            "f" => (Some(icons::ROUTINE), Some(icons::Tint::Routine)),
+                            "u" => (Some(icons::SEQUENCE), Some(icons::Tint::Sequence)),
+                            "r" => (Some(icons::TRIGGER), Some(icons::Tint::Trigger)),
+                            "k" => (Some(icons::KEY_COLUMN), Some(icons::Tint::Key)),
+                            "c" => (Some(icons::COLUMN), None),
+                            _ => (None, None),
                         };
                         let target = match parts.as_slice() {
                             ["t" | "v" | "m", conn_id, db, schema, table] => Some((
@@ -2010,7 +2081,9 @@ impl Render for Explorer {
                         let focus_explorer = explorer.clone();
                         let header = tag == "h";
 
-                        let relation = matches!(tag, "t" | "v" | "m");
+                        // Table-like rows: an arrow (only) unfolds them. A
+                        // partition partitioned again unfolds the same way.
+                        let relation = matches!(tag, "t" | "v" | "m" | "a");
                         let unfold = (relation && entry.is_folder())
                             .then(|| (id.clone(), entry.is_expanded()));
                         let select_explorer = explorer.clone();
@@ -2073,20 +2146,55 @@ impl Render for Explorer {
                                     })
                                     .when_some(icon, |this, icon| {
                                         this.child(
-                                            Icon::new(icon).small().text_color(if is_active {
-                                                cx.theme().primary
-                                            } else {
-                                                cx.theme().muted_foreground
-                                            }),
+                                            Icon::new(icon).small().text_color(
+                                                match (is_active, tint) {
+                                                    (true, _) => cx.theme().primary,
+                                                    (false, Some(t)) => t.color(cx),
+                                                    (false, None) => cx.theme().muted_foreground,
+                                                },
+                                            ),
                                         )
                                     })
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .child(item.label.clone()),
-                                    )
+                                    .child({
+                                        // "name  detail" (a column's type, a
+                                        // trigger's table, a routine's
+                                        // signature): the detail is muted.
+                                        let label = item.label.clone();
+                                        let split = match tag {
+                                            "c" | "k" | "a" | "r" | "P" => label
+                                                .split_once("  ")
+                                                .map(|(n, d)| (n.to_owned(), d.to_owned())),
+                                            // A routine's signature after its name.
+                                            "f" => label
+                                                .find('(')
+                                                .filter(|&i| i > 0)
+                                                .map(|i| (label[..i].to_owned(), label[i..].to_owned())),
+                                            _ => None,
+                                        };
+                                        let muted = cx.theme().muted_foreground;
+                                        match split {
+                                            Some((name, detail)) => h_flex()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .gap_2()
+                                                .child(div().flex_shrink_0().child(name))
+                                                .child(
+                                                    div()
+                                                        .min_w_0()
+                                                        .truncate()
+                                                        .text_xs()
+                                                        .text_color(muted)
+                                                        .child(detail),
+                                                )
+                                                .into_any_element(),
+                                            None => div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .child(label)
+                                                .into_any_element(),
+                                        }
+                                    })
                                     .when(tag == "l", |this| {
                                         this.child(Skeleton::new().w(px(64.)).h(px(10.)).rounded_sm())
                                     })
@@ -2299,7 +2407,21 @@ fn render_connection_row(
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .child(div().min_w_0().truncate().child(slot.config.display_name()))
+                        .child({
+                            // Hover shows where it points (the full file path for SQLite).
+                            let target: SharedString = slot.config.display_target().into();
+                            div()
+                                .id(SharedString::from(format!("conn-name-{}", slot.config.id)))
+                                .min_w_0()
+                                .truncate()
+                                .when(!target.is_empty(), |this| {
+                                    this.tooltip(move |window, cx| {
+                                        gpui_kit::component::tooltip::Tooltip::new(target.clone())
+                                            .build(window, cx)
+                                    })
+                                })
+                                .child(slot.config.display_name())
+                        })
                         // Keep the focused database visible: the tree below
                         // starts at its schemas, so its name is nowhere else.
                         .when_some(focused_db, |this, db| {
@@ -2431,11 +2553,12 @@ mod tests {
 
     #[test]
     fn only_table_like_nodes_are_relations() {
-        for tag in ['t', 'v', 'm'] {
+        // Tables, views and partitions (which may hold partitions).
+        for tag in ['t', 'v', 'm', 'a'] {
             assert!(is_relation_id(&node_id(tag, &["c", "", "public", "users"])));
         }
-        // Partitions, their folder, columns and groups are not.
-        for tag in ['a', 'P', 'c', 'k', 'g', 's', 'd', 'C'] {
+        // The partitions folder, columns and groups are not.
+        for tag in ['P', 'c', 'k', 'g', 's', 'd', 'C'] {
             assert!(!is_relation_id(&node_id(
                 tag,
                 &["c", "", "public", "users"]

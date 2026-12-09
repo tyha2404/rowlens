@@ -425,6 +425,7 @@ impl DumpPanel {
                 let schema_name = schema.clone().unwrap_or_default();
 
                 let mut ddl_header = String::from("-- Rowlens SQL Dump\n\n");
+                let (mut views_dumped, mut views_skipped) = (0usize, 0usize);
                 let mut ddl_footer = String::new();
                 // Parents before children, so the INSERTs satisfy foreign keys
                 // even where they are checked immediately (SQLite, MySQL).
@@ -456,6 +457,20 @@ impl DumpPanel {
                         content == DumpContent::StructureAndData,
                     );
                     ddl_header.push_str(&header);
+                    let mut footer = footer;
+                    // Views last, once their tables exist and are filled. A
+                    // partial dump leaves them out: a view may read a table
+                    // that is not in the file, and restoring it would fail.
+                    if picked.len() == catalog.tables.len() {
+                        footer.push_str(&rowlens_meta::generate_dump_views(
+                            dialect,
+                            (!schema_name.is_empty()).then_some(schema_name.as_str()),
+                            &catalog.views,
+                        ));
+                        views_dumped = catalog.views.len();
+                    } else {
+                        views_skipped = catalog.views.len();
+                    }
                     if !footer.is_empty() {
                         ddl_footer = format!("\n{footer}");
                     }
@@ -519,11 +534,15 @@ impl DumpPanel {
                     gzip,
                 )
                 .map_err(io_err)?;
-                Ok(rowlens_transfer::SchemaDumpStats {
-                    tables_dumped: summary.tables_dumped,
-                    bytes_written: final_bytes,
-                    failed: summary.failed,
-                })
+                Ok((
+                    rowlens_transfer::SchemaDumpStats {
+                        tables_dumped: summary.tables_dumped,
+                        bytes_written: final_bytes,
+                        failed: summary.failed,
+                    },
+                    views_dumped,
+                    views_skipped,
+                ))
             });
 
             let mut dump_task = std::pin::pin!(dump_task);
@@ -542,19 +561,33 @@ impl DumpPanel {
                 this.cancel = None;
                 this._run_task = None;
                 let note = match result {
-                    Ok(summary) if summary.failed.is_empty() => {
+                    Ok((summary, views, skipped)) if summary.failed.is_empty() => {
                         let mb = summary.bytes_written as f64 / (1024.0 * 1024.0);
+                        use crate::results::plural;
                         let msg = format!(
-                            "Dump finished: {} tables ({mb:.1} MB) -> {out_display}",
-                            summary.tables_dumped
+                            "Dump finished: {}{} ({mb:.1} MB) -> {out_display}{}",
+                            plural(summary.tables_dumped, "table"),
+                            if views > 0 {
+                                format!(", {}", plural(views, "view"))
+                            } else {
+                                String::new()
+                            },
+                            if skipped > 0 {
+                                format!(
+                                    ". {} left out: select every table to include views.",
+                                    plural(skipped, "view")
+                                )
+                            } else {
+                                String::new()
+                            }
                         );
                         this.status_note = Some(msg.clone());
                         Notification::success(msg)
                     }
-                    Ok(summary) => {
+                    Ok((summary, _, _)) => {
                         let msg = format!(
-                            "Dumped {} tables, {} failed ({})",
-                            summary.tables_dumped,
+                            "Dumped {}, {} failed ({})",
+                            crate::results::plural(summary.tables_dumped, "table"),
                             summary.failed.len(),
                             summary.failed[0].1
                         );

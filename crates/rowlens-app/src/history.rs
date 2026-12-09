@@ -450,7 +450,7 @@ impl HistoryPanel {
                         let c = entry.change.as_ref().expect("checked");
                         let undo = if c.undo.is_some() { "" } else { " · no undo" };
                         (
-                            format!("{} row(s){undo}", c.rows.len()),
+                            format!("{}{undo}", crate::results::plural(c.rows.len(), "row")),
                             if c.undo.is_some() {
                                 muted_foreground
                             } else {
@@ -459,7 +459,10 @@ impl HistoryPanel {
                         )
                     }
                     (Some(_), _) => ("error".to_string(), danger),
-                    (None, Some(rows)) => (format!("{rows} rows"), muted_foreground),
+                    (None, Some(rows)) => (
+                        crate::results::plural(rows as usize, "row"),
+                        muted_foreground,
+                    ),
                     (None, None) => ("ok".to_string(), muted_foreground),
                 };
                 let (sql_text, sql_styles) = self

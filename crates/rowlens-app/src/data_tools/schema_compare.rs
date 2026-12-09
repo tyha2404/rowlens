@@ -80,6 +80,7 @@ impl SchemaComparePanel {
                 .line_number(true)
                 .soft_wrap(false)
                 .language("sql")
+                .placeholder("The migration script appears here after Compare.")
         });
         Self {
             source,
@@ -99,6 +100,13 @@ impl SchemaComparePanel {
     }
 
     fn compare(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.source.same_place(&self.target, cx) {
+            self.status = Status::Error(
+                "Source and target are the same schema: pick a different target.".into(),
+            );
+            cx.notify();
+            return;
+        }
         let (src, tgt) = match (self.source.resolve(cx), self.target.resolve(cx)) {
             (Ok(s), Ok(t)) => (s, t),
             (Err(e), _) | (_, Err(e)) => {
@@ -147,14 +155,22 @@ impl SchemaComparePanel {
             "0 differences — the schemas match.".into()
         } else {
             format!(
-                "{} object(s) differ{} ({} change(s)).",
-                items.len() - recreated,
+                "{} {}{} ({}).",
+                crate::results::plural(items.len() - recreated, "object"),
+                if items.len() - recreated == 1 {
+                    "differs"
+                } else {
+                    "differ"
+                },
                 if recreated > 0 {
-                    format!(", {recreated} dependent view(s) re-created")
+                    format!(
+                        ", {} re-created",
+                        crate::results::plural(recreated, "dependent view")
+                    )
                 } else {
                     String::new()
                 },
-                diff.changes.len()
+                crate::results::plural(diff.changes.len(), "change")
             )
         });
         // The first item of the tree (grouped by object kind).
@@ -268,8 +284,8 @@ impl SchemaComparePanel {
         let warnings = sql.matches("-- WARNING: data loss").count();
         let transactional = c.dialect != Dialect::MySql;
         let description = format!(
-            "Run {} statement(s) on {}{}.{}",
-            statements.len(),
+            "Run {} on {}{}.{}",
+            crate::results::plural(statements.len(), "statement"),
             c.target.label,
             if transactional {
                 " in one transaction"
@@ -318,7 +334,10 @@ impl SchemaComparePanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.status = Status::Busy(format!("Applying {} statement(s)…", statements.len()));
+        self.status = Status::Busy(format!(
+            "Applying {}…",
+            crate::results::plural(statements.len(), "statement")
+        ));
         cx.notify();
         self._task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = runtime::run(async move {
@@ -328,7 +347,12 @@ impl SchemaComparePanel {
             .await;
             this.update_in(cx, |this, window, cx| match result {
                 Ok(n) => {
-                    notify(window, cx, format!("Applied {n} statement(s)."), false);
+                    notify(
+                        window,
+                        cx,
+                        format!("Applied {}.", crate::results::plural(n, "statement")),
+                        false,
+                    );
                     this.compare(window, cx);
                 }
                 Err(e) => {
@@ -628,22 +652,29 @@ impl Render for SchemaComparePanel {
                         h_flex()
                             .gap_2()
                             .child(
-                                Button::new("sc-compare").cursor_pointer()
+                                Button::new("sc-compare")
+                                    .cursor_pointer()
                                     .small()
                                     .primary()
                                     .icon(crate::icons::COMPARE)
                                     .label("Compare")
-                                    .disabled(busy).pointer_if(!busy)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.compare(window, cx)
-                                    })),
+                                    .disabled(busy)
+                                    .pointer_if(!busy)
+                                    .on_click(
+                                        cx.listener(|this, _, window, cx| this.compare(window, cx)),
+                                    ),
                             )
                             .child(
-                                Button::new("sc-advanced").cursor_pointer()
+                                Button::new("sc-advanced")
+                                    .cursor_pointer()
                                     .small()
                                     .ghost()
                                     .icon(crate::icons::SETTINGS)
-                                    .label(if self.advanced { "Hide snapshot" } else { "Snapshot" })
+                                    .label(if self.advanced {
+                                        "Hide snapshot"
+                                    } else {
+                                        "Snapshot"
+                                    })
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.advanced = !this.advanced;
                                         cx.notify();
@@ -663,11 +694,13 @@ impl Render for SchemaComparePanel {
                             h_flex()
                                 .gap_2()
                                 .child(
-                                    Button::new("sc-snapshot").cursor_pointer()
+                                    Button::new("sc-snapshot")
+                                        .cursor_pointer()
                                         .small()
                                         .icon(crate::icons::SNAPSHOT)
                                         .label("Save snapshot…")
-                                        .disabled(busy).pointer_if(!busy)
+                                        .disabled(busy)
+                                        .pointer_if(!busy)
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.save_snapshot(window, cx)
                                         })),
@@ -676,13 +709,39 @@ impl Render for SchemaComparePanel {
                         )
                     }),
             )
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .child(self.render_tree(cx))
-                    .child(self.render_ddl(cx)),
-            )
+            .map(|this| {
+                let empty = match &self.comparison {
+                    None => Some(
+                        "Differences show here after Compare: each object that differs, with \
+                         its source and target DDL side by side.",
+                    ),
+                    Some(c) if c.items.is_empty() => {
+                        Some("The schemas match: there is nothing to change.")
+                    }
+                    Some(_) => None,
+                };
+                match empty {
+                    Some(text) => this.child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .px_6()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child(text),
+                    ),
+                    None => this.child(
+                        h_flex()
+                            .flex_1()
+                            .min_h_0()
+                            .child(self.render_tree(cx))
+                            .child(self.render_ddl(cx)),
+                    ),
+                }
+            })
             .child(
                 v_flex()
                     .h(px(250.))
@@ -697,43 +756,57 @@ impl Render for SchemaComparePanel {
                             .child(div().text_sm().font_semibold().child("Migration script"))
                             .when(script_warnings > 0, |this| {
                                 this.child(div().text_xs().text_color(theme.danger).child(format!(
-                                    "⚠ {script_warnings} selected object(s) may lose data — see WARNING lines"
+                                    "⚠ {} may lose data — see WARNING lines",
+                                    crate::results::plural(script_warnings, "selected object")
                                 )))
                             })
                             .child(div().flex_1())
                             .child(
-                                Button::new("sc-save").cursor_pointer()
+                                Button::new("sc-save")
+                                    .cursor_pointer()
                                     .small()
                                     .icon(crate::icons::SAVE_SCRIPT)
                                     .label("Save script…")
-                                    .disabled(!has_result).pointer_if(has_result)
+                                    .disabled(!has_result)
+                                    .pointer_if(has_result)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.save_script(window, cx)
                                     })),
                             )
                             .child(
-                                Button::new("sc-console").cursor_pointer()
+                                Button::new("sc-console")
+                                    .cursor_pointer()
                                     .small()
                                     .icon(crate::icons::TO_CONSOLE)
                                     .label("Open in console")
-                                    .disabled(!has_result).pointer_if(has_result)
+                                    .disabled(!has_result)
+                                    .pointer_if(has_result)
                                     .on_click(
                                         cx.listener(|this, _, _, cx| this.open_in_console(cx)),
                                     ),
                             )
                             .child(
-                                Button::new("sc-apply").cursor_pointer()
+                                Button::new("sc-apply")
+                                    .cursor_pointer()
                                     .small()
                                     .danger()
                                     .icon(crate::icons::APPLY)
                                     .label("Apply")
-                                    .disabled(!can_apply || busy).pointer_if(!(!can_apply || busy))
+                                    .disabled(!can_apply || busy)
+                                    .pointer_if(!(!can_apply || busy))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.confirm_apply(window, cx)
                                     })),
                             ),
                     )
-                    .child(div().flex_1().min_h_0().px_2().pb_2().child(Editor::new(&self.script).h_full())),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .px_2()
+                            .pb_2()
+                            .child(Editor::new(&self.script).h_full()),
+                    ),
             )
     }
 }

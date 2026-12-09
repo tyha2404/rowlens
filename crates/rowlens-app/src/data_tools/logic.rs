@@ -260,15 +260,15 @@ pub fn sync_script(
 ) -> String {
     let mut out = String::new();
     out.push_str(&format!(
-        "-- Sync {table}: {} delete(s), {} update(s), {} insert(s)\n",
-        diff.only_in_target.len(),
-        diff.different.len(),
-        diff.only_in_source.len()
+        "-- Sync {table}: {}, {}, {}\n",
+        crate::results::plural(diff.only_in_target.len(), "delete"),
+        crate::results::plural(diff.different.len(), "update"),
+        crate::results::plural(diff.only_in_source.len(), "insert")
     ));
     for dup in &diff.duplicates {
         let key: Vec<String> = dup.key.iter().map(|v| v.display().into_owned()).collect();
         out.push_str(&format!(
-            "-- skipped duplicate key ({}): {} source / {} target row(s)\n",
+            "-- skipped duplicate key ({}): {} source / {} target rows\n",
             key.join(", "),
             dup.source_rows.len(),
             dup.target_rows.len()

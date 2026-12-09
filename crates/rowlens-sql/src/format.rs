@@ -94,6 +94,8 @@ pub fn format_sql(sql: &str, dialect: Dialect, opts: &FormatOptions) -> String {
     let mut prev: Option<usize> = None;
     // A line comment or `;` was emitted: the next token starts a new line.
     let mut pending_newline = false;
+    // A `;` ended a statement: a blank line separates it from the next one.
+    let mut after_statement = false;
     // The next code token goes on a new line at this indent level (the first
     // item of a `SELECT` list, the first statement of a subquery…).
     let mut next_break: Option<usize> = None;
@@ -230,6 +232,9 @@ pub fn format_sql(sql: &str, dialect: Dialect, opts: &FormatOptions) -> String {
             Sep::Space => out.push(' '),
             Sep::Newline(level) => {
                 out.push('\n');
+                if after_statement {
+                    out.push('\n');
+                }
                 for _ in 0..level {
                     out.push_str(&opts.indent);
                 }
@@ -249,10 +254,12 @@ pub fn format_sql(sql: &str, dialect: Dialect, opts: &FormatOptions) -> String {
 
         // ---- state after the token ----------------------------------------
         pending_newline = false;
+        after_statement = false;
         if is_comment {
             pending_newline = text.starts_with("--") || text.starts_with('#');
         } else if is_punct(";") {
             pending_newline = true;
+            after_statement = true;
             stmt_started = false;
             stmt_first.clear();
             blocks.truncate(1);
@@ -791,7 +798,7 @@ mod tests {
         );
         assert_eq!(
             fmt("select a, -- first\n b from t; select 2", Dialect::Postgres),
-            "SELECT\n    a, -- first\n    b\nFROM t;\nSELECT 2"
+            "SELECT\n    a, -- first\n    b\nFROM t;\n\nSELECT 2"
         );
         let leading = FormatOptions {
             comma_style: CommaStyle::Leading,

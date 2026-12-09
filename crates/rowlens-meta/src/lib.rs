@@ -6,7 +6,7 @@ mod types;
 
 pub use ddl::{
     dependency_order, generate_add_constraint_ddl, generate_dml_templates,
-    generate_drop_constraint_ddl, generate_drop_table_ddl, generate_dump_ddl,
+    generate_drop_constraint_ddl, generate_drop_table_ddl, generate_dump_ddl, generate_dump_views,
     generate_partitioned_table_ddl, generate_table_ddl, generate_view_ddl, primary_key_columns,
     qual_name, quote_ident,
 };
@@ -63,6 +63,74 @@ pub struct Partition {
     pub size_bytes: Option<i64>,
     /// The partition is itself partitioned by this (PostgreSQL), e.g. `HASH (id)`.
     pub partitioned_by: Option<String>,
+    /// Its own partitions when `partitioned_by` is set, nested the same way.
+    #[serde(default)]
+    pub children: Vec<Partition>,
+}
+
+impl Partition {
+    /// The bound in a few words for a tree row: `2025-01-01 → 2026-01-01`,
+    /// `in click, view`, `< 2024`, `hash 0 of 4`, `default`. Anything else is
+    /// returned as the server wrote it.
+    pub fn short_bound(&self) -> String {
+        short_bound(&self.bound)
+    }
+}
+
+/// See [`Partition::short_bound`].
+pub fn short_bound(bound: &str) -> String {
+    let b = bound.trim();
+    let upper = b.to_ascii_uppercase();
+    // `('a', 'b')` → `a, b`: quotes and parentheses only add noise here.
+    let unwrap = |s: &str| -> String {
+        let s = s.trim();
+        let s = s
+            .strip_prefix('(')
+            .and_then(|s| s.strip_suffix(')'))
+            .unwrap_or(s);
+        s.split(',')
+            .map(|v| {
+                let v = v.trim();
+                v.strip_prefix('\'')
+                    .and_then(|v| v.strip_suffix('\''))
+                    .unwrap_or(v)
+                    .to_string()
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    if upper == "DEFAULT" {
+        return "default".into();
+    }
+    if let Some(rest) = upper.strip_prefix("FOR VALUES FROM ") {
+        let rest_raw = &b[b.len() - rest.len()..];
+        if let Some(ix) = rest.find(") TO (") {
+            let from = &rest_raw[..=ix];
+            let to = &rest_raw[ix + ") TO ".len()..];
+            return format!("{} → {}", unwrap(from), unwrap(to));
+        }
+    }
+    if upper.starts_with("FOR VALUES IN ") {
+        return format!("in {}", unwrap(&b["FOR VALUES IN ".len()..]));
+    }
+    if let Some(rest) = upper.strip_prefix("FOR VALUES WITH ") {
+        // `(MODULUS 4, REMAINDER 0)`
+        let nums: Vec<&str> = rest
+            .trim_matches(|c| c == '(' || c == ')')
+            .split(',')
+            .filter_map(|kv| kv.split_whitespace().nth(1))
+            .collect();
+        if let [modulus, remainder] = nums.as_slice() {
+            return format!("hash {remainder} of {modulus}");
+        }
+    }
+    if upper.starts_with("VALUES LESS THAN ") {
+        return format!("< {}", unwrap(&b["VALUES LESS THAN ".len()..]));
+    }
+    if upper.starts_with("VALUES IN ") {
+        return format!("in {}", unwrap(&b["VALUES IN ".len()..]));
+    }
+    b.to_string()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -211,6 +279,29 @@ mod tests {
     }
 
     #[test]
+    fn dump_views_are_created_one_per_statement() {
+        let views = [
+            View {
+                name: "v_paid".into(),
+                materialized: false,
+                definition: "SELECT * FROM orders WHERE status = 'paid';".into(),
+            },
+            View {
+                name: "v_sum".into(),
+                materialized: true,
+                definition: "SELECT count(*) FROM orders".into(),
+            },
+        ];
+        let sql = generate_dump_views(Dialect::Postgres, Some("public"), &views);
+        assert_eq!(
+            sql,
+            "CREATE VIEW \"public\".\"v_paid\" AS\nSELECT * FROM orders WHERE status = 'paid';\n\n\
+             CREATE MATERIALIZED VIEW \"public\".\"v_sum\" AS\nSELECT count(*) FROM orders;\n\n"
+        );
+        assert!(generate_dump_views(Dialect::Sqlite, None, &[]).is_empty());
+    }
+
+    #[test]
     fn partitioned_table_ddl_has_clause_children_and_summary() {
         let tbl = Table {
             name: "events".into(),
@@ -233,6 +324,7 @@ mod tests {
             rows: Some(10),
             size_bytes: Some(2048),
             partitioned_by: None,
+            children: Vec::new(),
         };
         let pg = Partitioning {
             source: PartitionSource::Postgres,
@@ -259,10 +351,37 @@ mod tests {
             "{ddl}"
         );
         assert!(
-            ddl.contains("-- Partitioned by RANGE (at): 2 partition(s)"),
+            ddl.contains("-- Partitioned by RANGE (at): 2 partitions"),
             "{ddl}"
         );
         assert!(ddl.contains("events_2024: ~10 rows, 2.0 KB"), "{ddl}");
+
+        // A partition partitioned again: its partitions follow it, and the
+        // summary nests them.
+        let mut nested = pg.clone();
+        nested.partitions[0].partitioned_by = Some("LIST (kind)".into());
+        nested.partitions[0].children = vec![
+            part("events_2024_click", "FOR VALUES IN ('click')"),
+            Partition {
+                rows: Some(1),
+                ..part("events_2024_other", "DEFAULT")
+            },
+        ];
+        let ddl =
+            generate_partitioned_table_ddl(Dialect::Postgres, Some("public"), &tbl, Some(&nested));
+        assert!(
+            ddl.contains(
+                "PARTITION OF \"public\".\"events\" FOR VALUES FROM ('2024-01-01') TO ('2025-01-01') PARTITION BY LIST (kind);\n\
+                 CREATE TABLE \"public\".\"events_2024_click\" PARTITION OF \"public\".\"events_2024\" FOR VALUES IN ('click');\n\
+                 CREATE TABLE \"public\".\"events_2024_other\" PARTITION OF \"public\".\"events_2024\" DEFAULT;"
+            ),
+            "{ddl}"
+        );
+        assert!(ddl.contains("2 partitions (+2 sub-partitions)"), "{ddl}");
+        assert!(
+            ddl.contains("\n--     events_2024_other: ~1 row, 2.0 KB"),
+            "{ddl}"
+        );
         // Bounds written for another server are not applied.
         let my = generate_partitioned_table_ddl(Dialect::MySql, Some("db"), &tbl, Some(&pg));
         assert!(!my.contains("PARTITION"), "{my}");
@@ -279,6 +398,27 @@ mod tests {
         };
         let my = generate_partitioned_table_ddl(Dialect::MySql, Some("db"), &tbl, Some(&mysql));
         assert!(my.contains(") PARTITION BY RANGE (year(`at`)) (\n    PARTITION `p0` VALUES LESS THAN (2024),\n    PARTITION `pmax` VALUES LESS THAN (MAXVALUE)\n);"), "{my}");
+
+        // Sub-partitioned: the SUBPARTITION BY clause and the partition list
+        // with the sub-partitions named (MySQL needs the list).
+        let mut sub = mysql.clone();
+        sub.subpartition = Some("HASH (`id`)".into());
+        for p in &mut sub.partitions {
+            let name = p.name.clone();
+            p.children = vec![
+                part(&format!("{name}sp0"), ""),
+                part(&format!("{name}sp1"), ""),
+            ];
+        }
+        let my = generate_partitioned_table_ddl(Dialect::MySql, Some("db"), &tbl, Some(&sub));
+        assert!(
+            my.contains(
+                ") PARTITION BY RANGE (year(`at`)) SUBPARTITION BY HASH (`id`) (\n    \
+                 PARTITION `p0` VALUES LESS THAN (2024) (SUBPARTITION `p0sp0`, SUBPARTITION `p0sp1`),\n    \
+                 PARTITION `pmax` VALUES LESS THAN (MAXVALUE) (SUBPARTITION `pmaxsp0`, SUBPARTITION `pmaxsp1`)\n);"
+            ),
+            "{my}"
+        );
     }
 
     #[test]
@@ -329,5 +469,28 @@ mod tests {
             dml.update,
             "UPDATE \"orders\" SET \"total\" = ? WHERE \"id\" = ?;"
         );
+    }
+
+    #[test]
+    fn partition_bounds_read_short() {
+        use super::short_bound;
+        assert_eq!(
+            short_bound("FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')"),
+            "2025-01-01 → 2026-01-01"
+        );
+        assert_eq!(
+            short_bound("FOR VALUES FROM (MINVALUE) TO (100)"),
+            "MINVALUE → 100"
+        );
+        assert_eq!(short_bound("FOR VALUES IN ('de', 'fr')"), "in de, fr");
+        assert_eq!(
+            short_bound("FOR VALUES WITH (modulus 4, remainder 1)"),
+            "hash 1 of 4"
+        );
+        assert_eq!(short_bound("DEFAULT"), "default");
+        assert_eq!(short_bound("VALUES LESS THAN (2024)"), "< 2024");
+        assert_eq!(short_bound("VALUES LESS THAN (MAXVALUE)"), "< MAXVALUE");
+        assert_eq!(short_bound("VALUES IN (1,2,3)"), "in 1, 2, 3");
+        assert_eq!(short_bound(""), "");
     }
 }

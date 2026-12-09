@@ -435,11 +435,20 @@ impl ConnectionConfig {
 
     /// Name to show in lists: the user-given name, or the target.
     pub fn display_name(&self) -> String {
-        if self.name.trim().is_empty() {
-            self.display_target()
-        } else {
-            self.name.clone()
+        if !self.name.trim().is_empty() {
+            return self.name.clone();
         }
+        // An unnamed SQLite file is known by its file name; the whole path
+        // (often under a temp or app folder) says little and gets truncated.
+        if self.kind == DriverKind::Sqlite
+            && let Some(file) = self
+                .database
+                .as_deref()
+                .and_then(|db| std::path::Path::new(db).file_name())
+        {
+            return file.to_string_lossy().into_owned();
+        }
+        self.display_target()
     }
 
     /// Stable key for "the same connection" across sessions: the saved id,
@@ -553,6 +562,16 @@ impl fmt::Debug for ConnectionConfig {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn unnamed_sqlite_shows_the_file_name() {
+        let mut c = ConnectionConfig::new(DriverKind::Sqlite);
+        c.database = Some("/tmp/some/dir/test.db".into());
+        assert_eq!(c.display_name(), "test.db");
+        assert_eq!(c.display_target(), "/tmp/some/dir/test.db");
+        c.name = "Shop".into();
+        assert_eq!(c.display_name(), "Shop");
+    }
 
     #[test]
     fn identity_is_the_id_or_the_target_without_password() {

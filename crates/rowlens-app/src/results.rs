@@ -374,6 +374,13 @@ impl TableDelegate for ResultDelegate {
                                 None if s.len() > 512 => crate::tools::truncate_chars(s, 512),
                                 None => s.clone(),
                             },
+                            // A whole REAL / DOUBLE keeps its `.0`, so it does
+                            // not read as an integer next to 1.5 in the column.
+                            Value::Float(f)
+                                if f.is_finite() && f.fract() == 0.0 && f.abs() < 1e15 =>
+                            {
+                                format!("{f:.1}")
+                            }
                             v => v.display().into_owned(),
                         };
                         (
@@ -437,7 +444,7 @@ impl TableDelegate for ResultDelegate {
         if self.editable {
             menu = edit_menu(menu, self.panel.clone(), self.set_ix, row_ix).separator();
         }
-        grid_menu(menu, self.panel.clone(), self.set_ix, Some(row_ix))
+        grid_menu(menu, self.panel.clone(), self.set_ix, Some(row_ix), None)
     }
 
     fn cell_label(&self, row_ix: usize, col_ix: usize, _: &App) -> Option<SharedString> {
@@ -460,33 +467,70 @@ fn range_block(
     (columns, block)
 }
 
-/// Copy / export entries shared by the context menu and the toolbar.
+/// One "copy" menu entry: the selection (or `target`) as `format`, or as
+/// plain text when `format` is `None`.
+fn copy_item(
+    panel: &WeakEntity<ResultsPanel>,
+    set_ix: usize,
+    label: String,
+    target: Target,
+    format: Option<Format>,
+) -> PopupMenuItem {
+    let panel = panel.clone();
+    PopupMenuItem::new(label).on_click(move |_, window, cx| {
+        panel
+            .update(cx, |p, cx| match format {
+                Some(f) => p.copy_as(set_ix, target, f, window, cx),
+                None => p.copy_selection(set_ix, window, cx),
+            })
+            .ok();
+    })
+}
+
+/// Copy entries shared by the context menu and the toolbar. With a menu
+/// context the formats go in two submenus ("as CSV, JSON…"), which keeps
+/// the menu short; without one they are listed flat.
 fn grid_menu(
     menu: PopupMenu,
     panel: WeakEntity<ResultsPanel>,
     set_ix: usize,
     row: Option<usize>,
+    sub: Option<(&mut Window, &mut Context<PopupMenu>)>,
 ) -> PopupMenu {
-    let item = |label: String, target: Target, format: Option<Format>| {
-        let panel = panel.clone();
-        PopupMenuItem::new(label).on_click(move |_, window, cx| {
-            panel
-                .update(cx, |p, cx| match format {
-                    Some(f) => p.copy_as(set_ix, target, f, window, cx),
-                    None => p.copy_selection(set_ix, window, cx),
-                })
-                .ok();
-        })
-    };
     let one = row.map_or(Target::Selection, Target::Row);
-    let mut menu = menu.item(item("Copy".into(), one, None).icon(IconName::Copy));
-    menu = menu.separator();
-    for f in Format::ALL {
-        menu = menu.item(item(format!("Copy row as {f}"), one, Some(f)));
-    }
-    menu = menu.separator();
-    for f in Format::ALL {
-        menu = menu.item(item(format!("Copy all rows as {f}"), Target::All, Some(f)));
+    let one_label = if row.is_some() {
+        "Copy row as"
+    } else {
+        "Copy selection as"
+    };
+    let mut menu =
+        menu.item(copy_item(&panel, set_ix, "Copy".into(), one, None).icon(IconName::Copy));
+    match sub {
+        Some((window, cx)) => {
+            for (label, target) in [(one_label, one), ("Copy all rows as", Target::All)] {
+                let panel = panel.clone();
+                menu = menu.submenu(label, window, cx, move |mut sub, _, _| {
+                    for f in Format::ALL {
+                        sub = sub.item(copy_item(&panel, set_ix, f.to_string(), target, Some(f)));
+                    }
+                    sub
+                });
+            }
+        }
+        None => {
+            for (label, target) in [(one_label, one), ("Copy all rows as", Target::All)] {
+                menu = menu.separator();
+                for f in Format::ALL {
+                    menu = menu.item(copy_item(
+                        &panel,
+                        set_ix,
+                        format!("{label} {f}"),
+                        target,
+                        Some(f),
+                    ));
+                }
+            }
+        }
     }
     menu
 }
@@ -568,6 +612,39 @@ enum Editability {
     Resolving(String),
     ReadOnly(SharedString),
     Editable(EditTarget),
+}
+
+/// Column widths (by name) and the horizontal scroll of a grid.
+struct CarriedView {
+    names: Vec<String>,
+    widths: Vec<Pixels>,
+    scroll_x: Pixels,
+}
+
+impl CarriedView {
+    fn of(table: &TableState<ResultDelegate>) -> Self {
+        let d = table.delegate();
+        let names: Vec<String> = d.data.columns.iter().map(|c| c.name.clone()).collect();
+        let widths = (0..names.len())
+            .map(|i| {
+                table
+                    .col_width(i)
+                    .or_else(|| d.widths.get(i).copied())
+                    .unwrap_or(px(120.))
+            })
+            .collect();
+        Self {
+            names,
+            widths,
+            scroll_x: table.horizontal_scroll_handle.offset().x,
+        }
+    }
+
+    /// Whether `columns` are the ones this view was taken from.
+    fn fits(&self, columns: &[Column]) -> bool {
+        columns.len() == self.names.len()
+            && columns.iter().zip(&self.names).all(|(c, n)| &c.name == n)
+    }
 }
 
 struct ResultSet {
@@ -668,6 +745,8 @@ pub struct ResultsPanel {
     current_rows: u64,
     current_sql: String,
     statement_count: usize,
+    /// Statements of the last script that did not run after an error.
+    skipped: usize,
     dialect: Dialect,
     show_value: bool,
     viewer: Entity<EditorState>,
@@ -689,6 +768,9 @@ pub struct ResultsPanel {
     preview: Entity<EditorState>,
     /// Paging state for the next result set (a server-mode re-query).
     next_server: Option<ServerPaging>,
+    /// How the grid looked before a server re-query (sort, filter, page):
+    /// the new grid keeps the column widths and the sideways scroll.
+    carried_view: Option<CarriedView>,
     /// The COUNT query of a server-mode re-query, and whether it is running.
     count_sql: Option<String>,
     counting: bool,
@@ -810,6 +892,7 @@ impl ResultsPanel {
             current_rows: 0,
             current_sql: String::new(),
             statement_count: 0,
+            skipped: 0,
             dialect: Dialect::Generic,
             show_value: false,
             viewer,
@@ -824,6 +907,7 @@ impl ResultsPanel {
             saving: false,
             preview,
             next_server: None,
+            carried_view: None,
             count_sql: None,
             counting: false,
             expect_plan: None,
@@ -881,6 +965,7 @@ impl ResultsPanel {
         self.active = 0;
         self.current_set = None;
         self.statement_count = 0;
+        self.skipped = 0;
         cx.notify();
     }
 
@@ -933,6 +1018,8 @@ impl ResultsPanel {
             QueryEvent::Columns(_) => {}
             QueryEvent::Rows(rows) => {
                 self.current_rows += rows.len() as u64;
+                // Only the first result set after a re-query takes it.
+                let carried = self.carried_view.take();
                 if let Some(ix) = self.current_set {
                     self.sets[ix].table.update(cx, |t, cx| {
                         let d = t.delegate_mut();
@@ -942,7 +1029,18 @@ impl ResultsPanel {
                             d.widths = (0..d.data.columns.len())
                                 .map(|i| px(d.data.estimate_width(i)))
                                 .collect();
+                            // The same columns as before a re-query: keep
+                            // their widths and where the user had scrolled.
+                            let carried = carried.filter(|c| c.fits(&d.data.columns));
+                            if let Some(c) = &carried {
+                                d.widths = c.widths.clone();
+                            }
                             t.refresh(cx);
+                            if let Some(c) = carried {
+                                let mut offset = t.horizontal_scroll_handle.offset();
+                                offset.x = c.scroll_x;
+                                t.horizontal_scroll_handle.set_offset(offset);
+                            }
                         }
                         cx.notify();
                     });
@@ -952,10 +1050,17 @@ impl ResultsPanel {
                 rows_affected,
                 elapsed,
             } => {
+                // No rows came (an empty filter result): nothing to carry on.
+                self.carried_view = None;
                 let status = if let Some(ix) = self.current_set {
                     let count = self.current_rows;
                     self.sets[ix].summary = Some(
-                        format!("{count} rows in {}", format_ms(elapsed.as_millis() as u64)).into(),
+                        format!(
+                            "{} in {}",
+                            plural(count as usize, "row"),
+                            format_ms(elapsed.as_millis() as u64)
+                        )
+                        .into(),
                     );
                     // Apply any sort/filter the user set while rows were arriving.
                     self.sets[ix].table.update(cx, |t, cx| {
@@ -1032,8 +1137,7 @@ impl ResultsPanel {
             && rowlens_sql::analyze(&base_sql, self.dialect).kind
                 == rowlens_sql::StatementKind::Query
             && rowlens_sql::extract_params(&base_sql, self.dialect).is_empty();
-        let filter =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Filter rows…  (or column: text)"));
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter rows…"));
         let page_choices = vec![
             Choice::new(100usize, "100 / page"),
             Choice::new(500usize, "500 / page"),
@@ -1185,7 +1289,7 @@ impl ResultsPanel {
         for set in &mut self.sets {
             if set.summary.is_none() {
                 let rows = set.table.read(cx).delegate().data.len();
-                set.summary = Some(format!("Stopped · {rows} rows").into());
+                set.summary = Some(format!("Stopped · {}", plural(rows, "row")).into());
             }
         }
         cx.notify();
@@ -1295,7 +1399,7 @@ impl ResultsPanel {
             let count = block.len();
             cx.write_to_clipboard(ClipboardItem::new_string(text));
             window.push_notification(
-                Notification::info(format!("Copied {count} row(s) as {format}")),
+                Notification::info(format!("Copied {} as {format}", plural(count, "row"))),
                 cx,
             );
             return;
@@ -1323,7 +1427,7 @@ impl ResultsPanel {
         };
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         window.push_notification(
-            Notification::info(format!("Copied {count} row(s) as {format}")),
+            Notification::info(format!("Copied {} as {format}", plural(count, "row"))),
             cx,
         );
     }
@@ -1586,7 +1690,7 @@ impl ResultsPanel {
         let panel = cx.entity().downgrade();
         let editable = self.can_edit(set_ix);
         let navigation = self.reference_queries(set_ix, row, col, cx);
-        let menu = PopupMenu::build(window, cx, move |menu, _, _| {
+        let menu = PopupMenu::build(window, cx, move |menu, window, cx| {
             let mut menu = filter_menu(menu, panel.clone(), set_ix, row, col).separator();
             if !navigation.is_empty() {
                 for (label, title, sql) in navigation.clone() {
@@ -1603,7 +1707,7 @@ impl ResultsPanel {
             if editable {
                 menu = edit_menu(menu, panel.clone(), set_ix, row).separator();
             }
-            grid_menu(menu, panel.clone(), set_ix, Some(row))
+            grid_menu(menu, panel.clone(), set_ix, Some(row), Some((window, cx)))
         });
         menu.focus_handle(cx).focus(window, cx);
         let subscription = cx.subscribe_in(&menu, window, |this, _, _: &DismissEvent, _, cx| {
@@ -2128,7 +2232,8 @@ impl ResultsPanel {
         };
         window.push_notification(
             Notification::info(format!(
-                "{count} row(s) staged{header}. Preview the SQL, then Submit to save."
+                "{} staged{header}. Preview the SQL, then Submit to save.",
+                plural(count, "row")
             )),
             cx,
         );
@@ -2222,7 +2327,7 @@ impl ResultsPanel {
         window.open_dialog(cx, move |dialog, _, _| {
             let panel = panel.clone();
             dialog
-                .title(format!("{count} pending change(s) to {table}"))
+                .title(format!("{} to {table}", plural(count, "pending change")))
                 .w(px(760.))
                 .child(
                     div()
@@ -2322,11 +2427,24 @@ impl ResultsPanel {
         });
         // The footer described the fetch; say what the grid holds now.
         let rows = self.sets[set_ix].table.read(cx).delegate().data.len();
-        self.sets[set_ix].summary = Some(format!("{rows} rows · changes saved").into());
+        self.sets[set_ix].summary = Some(format!("{} · changes saved", plural(rows, "row")).into());
         cx.notify();
     }
 
     /// Saving failed; the staged changes stay for another try.
+    /// A script stopped at an error: `count` statements after it never ran.
+    pub fn skipped_after_error(&mut self, count: usize, cx: &mut Context<Self>) {
+        self.skipped = count;
+        self.info(
+            format!(
+                "Stopped at the error: {} after it {} not run.",
+                plural(count, "statement"),
+                if count == 1 { "was" } else { "were" }
+            ),
+            cx,
+        );
+    }
+
     pub fn save_failed(&mut self, cx: &mut Context<Self>) {
         self.saving = false;
         cx.notify();
@@ -2798,10 +2916,14 @@ impl ResultsPanel {
     fn render_grid_toolbar(&self, set_ix: usize, cx: &mut Context<Self>) -> impl IntoElement {
         let set = &self.sets[set_ix];
         let data = &set.table.read(cx).delegate().data;
-        let count: SharedString = if data.is_filtered() {
-            format!("{} of {} rows", data.visible_len(), data.len()).into()
+        // Server paging already says how many rows there are; repeat the
+        // page's own count only when a filter hides some of them.
+        let count: Option<SharedString> = if data.is_filtered() {
+            Some(format!("{} of {}", data.visible_len(), plural(data.len(), "row")).into())
+        } else if set.server.is_some() {
+            None
         } else {
-            format!("{} rows", data.len()).into()
+            Some(plural(data.len(), "row").into())
         };
         let panel = cx.entity().downgrade();
         let export_panel = panel.clone();
@@ -2816,17 +2938,27 @@ impl ResultsPanel {
             .border_b_1()
             .border_color(cx.theme().border)
             .child(
+                // Short placeholder so it never truncates when the toolbar
+                // fills up (pending edits add buttons); the syntax is in the tooltip.
                 div()
-                    .w(px(280.))
-                    .flex_shrink_0()
+                    .id(("grid-filter", set_ix))
+                    .flex_1()
+                    .min_w(px(150.))
+                    .max_w(px(260.))
+                    .tooltip(|window, cx| {
+                        Tooltip::new("Filter rows: any text, or column: text").build(window, cx)
+                    })
                     .child(Input::new(&set.filter).small().cleanable(true)),
             )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(count),
-            )
+            .when_some(count, |el, count| {
+                el.child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .whitespace_nowrap()
+                        .child(count),
+                )
+            })
             .when_some(set.server.as_ref(), |el, state| {
                 let page = state.page;
                 let pages = state.pages();
@@ -2836,7 +2968,11 @@ impl ResultsPanel {
                 };
                 let label = match (pages, state.total_rows) {
                     (Some(pages), Some(total)) => {
-                        format!("Page {} of {pages} · {total} rows", page + 1)
+                        format!(
+                            "Page {} of {pages} · {}",
+                            page + 1,
+                            plural(total as usize, "row")
+                        )
                     }
                     _ => format!("Page {}", page + 1),
                 };
@@ -2900,11 +3036,15 @@ impl ResultsPanel {
             .child(self.render_edit_controls(set_ix, cx))
             .child(
                 crate::pick::action_menu("copy-menu", IconName::Copy, "Copy")
-                    .dropdown_menu(move |menu, _, _| grid_menu(menu, panel.clone(), set_ix, None)),
+                    .tooltip("Copy the selected cells, a row or all rows")
+                    .dropdown_menu(move |menu, window, cx| {
+                        grid_menu(menu, panel.clone(), set_ix, None, Some((window, cx)))
+                    }),
             )
             .child(
                 crate::pick::action_menu("export-menu", crate::icons::EXPORT, "Export")
-                    .dropdown_menu(move |mut menu, _, _| {
+                    .tooltip("Save the rows to a file or a report")
+                    .dropdown_menu(move |mut menu, window, cx| {
                         let panel = export_panel.clone();
                         menu = menu
                             .item(
@@ -2915,37 +3055,45 @@ impl ResultsPanel {
                                     }),
                             )
                             .separator();
-                        for pdf in [true, false] {
-                            let panel = export_panel.clone();
-                            let label = if pdf {
-                                "Report (PDF)…"
-                            } else {
-                                "Report (HTML, printable)…"
-                            };
-                            menu = menu.item(PopupMenuItem::new(label).on_click(
-                                move |_, window, cx| {
-                                    panel
-                                        .update(cx, |p, cx| {
-                                            p.export_report(set_ix, pdf, window, cx)
-                                        })
-                                        .ok();
-                                },
-                            ));
-                        }
-                        menu = menu.separator();
-                        for f in export_formats.clone() {
-                            let panel = export_panel.clone();
-                            menu = menu.item(
-                                PopupMenuItem::new(format!("{f} (.{})…", f.extension())).on_click(
+                        let panel = export_panel.clone();
+                        let formats = export_formats.clone();
+                        menu = menu.submenu(
+                            "Save loaded rows as",
+                            window,
+                            cx,
+                            move |mut sub, _, _| {
+                                for f in formats.clone() {
+                                    let panel = panel.clone();
+                                    sub = sub.item(
+                                        PopupMenuItem::new(format!("{f} (.{})…", f.extension()))
+                                            .on_click(move |_, window, cx| {
+                                                panel
+                                                    .update(cx, |p, cx| {
+                                                        p.export(set_ix, f, window, cx)
+                                                    })
+                                                    .ok();
+                                            }),
+                                    );
+                                }
+                                sub
+                            },
+                        );
+                        let panel = export_panel.clone();
+                        menu.submenu("Report", window, cx, move |mut sub, _, _| {
+                            for (pdf, label) in [(true, "PDF…"), (false, "HTML, printable…")] {
+                                let panel = panel.clone();
+                                sub = sub.item(PopupMenuItem::new(label).on_click(
                                     move |_, window, cx| {
                                         panel
-                                            .update(cx, |p, cx| p.export(set_ix, f, window, cx))
+                                            .update(cx, |p, cx| {
+                                                p.export_report(set_ix, pdf, window, cx)
+                                            })
                                             .ok();
                                     },
-                                ),
-                            );
-                        }
-                        menu
+                                ));
+                            }
+                            sub
+                        })
                     }),
             )
             .child(
@@ -2955,6 +3103,7 @@ impl ResultsPanel {
                     .ghost()
                     .icon(IconName::PanelRight)
                     .label("Value")
+                    .tooltip("Value viewer: the selected cell in full")
                     .selected(self.show_value)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.show_value = !this.show_value;
@@ -3001,6 +3150,14 @@ impl ResultsPanel {
         table: Option<(&str, &str)>,
         cx: &mut Context<Self>,
     ) {
+        // Refresh / a new WHERE re-reads the same table: keep how its grid
+        // looked (ignored by a grid with other columns).
+        // Tab 0 is Output; result set `i` is tab `i + 1`.
+        self.carried_view = self
+            .active
+            .checked_sub(1)
+            .and_then(|ix| self.sets.get(ix))
+            .map(|set| CarriedView::of(set.table.read(cx)));
         // A query that orders its own rows keeps that order (keyset paging
         // would replace it with the key order).
         let own_order = base_sql.to_ascii_uppercase().contains("ORDER BY");
@@ -3204,6 +3361,7 @@ impl ResultsPanel {
             .then(|| rowlens_sql::build_count_query(self.dialect, &state.base_sql, &filters));
         self.count_sql = count_sql.clone();
         self.next_server = Some(state);
+        self.carried_view = Some(CarriedView::of(self.sets[set_ix].table.read(cx)));
         cx.emit(ResultsEvent::ReloadServer { sql, count_sql });
         cx.notify();
     }
@@ -3264,15 +3422,27 @@ impl ResultsPanel {
                     .gap_1()
                     .child(
                         div()
-                            .text_xs()
-                            .text_color(muted)
+                            .id("editable")
+                            .child(
+                                gpui_kit::component::Icon::new(IconName::Pencil)
+                                    .xsmall()
+                                    .text_color(muted),
+                            )
                             .mr_1()
-                            .child(format!("editing {}", target.table)),
+                            .tooltip({
+                                let table = target.table.clone();
+                                move |window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(format!(
+                                        "Rows are editable: changes go to {table}"
+                                    ))
+                                    .build(window, cx)
+                                }
+                            }),
                     )
                     .child(
                         Button::new("add-row")
                             .cursor_pointer()
-                            .xsmall()
+                            .small()
                             .ghost()
                             .icon(IconName::Plus)
                             .tooltip("Add row")
@@ -3285,7 +3455,7 @@ impl ResultsPanel {
                     .child(
                         Button::new("delete-row")
                             .cursor_pointer()
-                            .xsmall()
+                            .small()
                             .ghost()
                             .icon(IconName::Trash)
                             .tooltip("Delete / restore the selected row")
@@ -3312,7 +3482,7 @@ impl ResultsPanel {
                         this.child(
                             Button::new("revert-edits")
                                 .cursor_pointer()
-                                .xsmall()
+                                .small()
                                 .ghost()
                                 .icon(IconName::Undo2)
                                 .tooltip("Revert all staged changes")
@@ -3325,7 +3495,7 @@ impl ResultsPanel {
                         .child(
                             Button::new("preview-edits")
                                 .cursor_pointer()
-                                .xsmall()
+                                .small()
                                 .ghost()
                                 .icon(IconName::Eye)
                                 .tooltip("Preview the SQL")
@@ -3454,12 +3624,17 @@ impl ResultsPanel {
                 let (status, color): (String, Hsla) = match &entry.status {
                     LogStatus::Running => ("running…".into(), theme.muted_foreground),
                     LogStatus::Rows { count, elapsed } => (
-                        format!("{count} rows in {}", format_ms(elapsed.as_millis() as u64)),
+                        format!(
+                            "{} in {}",
+                            plural(*count as usize, "row"),
+                            format_ms(elapsed.as_millis() as u64)
+                        ),
                         theme.success,
                     ),
                     LogStatus::Affected { count, elapsed } => (
                         format!(
-                            "{count} rows affected in {}",
+                            "{} affected in {}",
+                            plural(*count as usize, "row"),
                             format_ms(elapsed.as_millis() as u64)
                         ),
                         theme.success,
@@ -3765,18 +3940,42 @@ impl Render for ResultsPanel {
                     .iter()
                     .filter(|e| matches!(e.status, LogStatus::Failed(_)))
                     .count();
+                let ran = plural(self.statement_count, "statement");
                 if self.statement_count == 0 {
                     "Ready".into()
+                } else if failed > 0 && self.skipped > 0 {
+                    // e.g. "2 of 4 statements run, 1 failed, 2 skipped".
+                    format!(
+                        "{} of {} run, {failed} failed, {} skipped",
+                        self.statement_count,
+                        plural(self.statement_count + self.skipped, "statement"),
+                        self.skipped
+                    )
+                    .into()
                 } else if failed > 0 {
-                    format!("{} statements, {failed} failed", self.statement_count).into()
+                    format!("{ran}, {failed} failed").into()
                 } else {
-                    format!("{} statements", self.statement_count).into()
+                    ran.into()
                 }
             }
-            n => self.sets[n - 1]
-                .summary
-                .clone()
-                .unwrap_or_else(|| "Running…".into()),
+            n => {
+                let set = &self.sets[n - 1];
+                let pending = set.table.read(cx).delegate().pending.count();
+                match &set.summary {
+                    // Staged edits outrank an older "changes saved".
+                    Some(_) if pending > 0 => {
+                        let rows = set.table.read(cx).delegate().data.len();
+                        format!(
+                            "{} · {} not saved",
+                            plural(rows, "row"),
+                            plural(pending, "change")
+                        )
+                        .into()
+                    }
+                    Some(summary) => summary.clone(),
+                    None => "Running…".into(),
+                }
+            }
         };
 
         v_flex()
@@ -3871,6 +4070,18 @@ pub fn clean_display_sql(sql: &str, dialect: Dialect) -> String {
         trimmed.to_string()
     };
     rowlens_sql::format_sql(&unwrapped, dialect, &rowlens_sql::FormatOptions::default())
+}
+
+/// `1 row`, `2 rows`.
+pub fn plural<N>(n: N, noun: &str) -> String
+where
+    N: Copy + std::fmt::Display + PartialEq + From<u8>,
+{
+    if n == N::from(1) {
+        format!("1 {noun}")
+    } else {
+        format!("{n} {noun}s")
+    }
 }
 
 #[cfg(test)]

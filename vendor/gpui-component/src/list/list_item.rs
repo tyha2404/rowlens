@@ -265,15 +265,18 @@ impl RenderOnce for ListItem {
                         .text_color(cx.theme().accent_foreground)
                 }
             })
+            // The row a context menu is open for: tinted and outlined, so it
+            // is clear which item the menu acts on.
             .when(is_selectable && self.secondary_selected, |this| {
-                this.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .border_1()
-                        .border_color(cx.theme().selection)
-                        .refine_style(&outline_style),
-                )
+                this.when(!self.selected, |this| this.bg(cx.theme().list_hover))
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .border_1()
+                            .border_color(cx.theme().ring)
+                            .refine_style(&outline_style),
+                    )
             })
     }
 }

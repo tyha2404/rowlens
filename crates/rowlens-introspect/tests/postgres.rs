@@ -393,16 +393,28 @@ async fn reports_partitions() {
                 Dialect::Postgres,
                 "CREATE TABLE ev (at date NOT NULL, n int) PARTITION BY RANGE (at);
                  CREATE TABLE ev_2024 PARTITION OF ev FOR VALUES FROM ('2024-01-01') TO ('2025-01-01');
-                 CREATE TABLE ev_rest PARTITION OF ev DEFAULT;",
+                 CREATE TABLE ev_rest PARTITION OF ev DEFAULT;
+                 CREATE TABLE ev_2025 PARTITION OF ev FOR VALUES FROM ('2025-01-01') TO ('2026-01-01') PARTITION BY LIST (n);
+                 CREATE TABLE ev_2025_one PARTITION OF ev_2025 FOR VALUES IN (1);
+                 CREATE TABLE ev_2025_rest PARTITION OF ev_2025 DEFAULT;
+                 INSERT INTO ev VALUES ('2025-03-01', 1), ('2025-03-02', 2);",
             )
             .await;
             let model = introspect_schema(conn, &schema).await.unwrap();
             let p = model.partitions.get("ev").expect("ev is partitioned");
             assert_eq!((p.method.as_str(), p.key.as_str()), ("RANGE", "at"));
             let names: Vec<_> = p.partitions.iter().map(|x| x.name.as_str()).collect();
-            assert_eq!(names, ["ev_2024", "ev_rest"]);
+            assert_eq!(names, ["ev_2024", "ev_2025", "ev_rest"]);
             assert!(p.partitions[0].bound.starts_with("FOR VALUES FROM"));
-            assert_eq!(p.partitions[1].bound, "DEFAULT");
+            assert_eq!(p.partitions[2].bound, "DEFAULT");
+            // A partition partitioned again lists its own partitions, and its
+            // size is theirs (it holds no data itself).
+            let sub = &p.partitions[1];
+            assert_eq!(sub.partitioned_by.as_deref(), Some("LIST (n)"));
+            let sub_names: Vec<_> = sub.children.iter().map(|x| x.name.as_str()).collect();
+            assert_eq!(sub_names, ["ev_2025_one", "ev_2025_rest"]);
+            let child_size: i64 = sub.children.iter().filter_map(|c| c.size_bytes).sum();
+            assert!(sub.size_bytes.unwrap_or(0) >= child_size && child_size > 0);
             assert!(p.partitions.iter().all(|x| x.size_bytes.is_some()));
             // Partitions are not listed as tables.
             assert_eq!(model.tables.len(), 1);
@@ -414,6 +426,7 @@ async fn reports_partitions() {
             );
             assert!(ddl.contains("PARTITION BY RANGE (at)"), "{ddl}");
             assert!(ddl.contains("PARTITION OF"), "{ddl}");
+            assert!(ddl.contains("ev_2025_one\" PARTITION OF"), "{ddl}");
         },
         async {
             let _ = try_exec(conn, "RESET search_path").await;

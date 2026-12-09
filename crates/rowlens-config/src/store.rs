@@ -308,7 +308,7 @@ mod tests {
         store.upsert(local);
         // No group sorts first, then the "Prod" group by name.
         let names: Vec<_> = store.list().iter().map(|c| c.display_name()).collect();
-        assert_eq!(names, ["/tmp/a.db", "Sales EU", "Sales EU (copy)"]);
+        assert_eq!(names, ["a.db", "Sales EU", "Sales EU (copy)"]);
 
         assert!(store.remove(&id).is_some());
         assert!(store.get(&id).is_none());

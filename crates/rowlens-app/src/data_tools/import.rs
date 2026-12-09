@@ -154,6 +154,9 @@ pub struct ImportPanel {
     outcome: Option<Outcome>,
     _task: Option<Task<()>>,
     _poll: Option<Task<()>>,
+    /// Reads the target table's columns shortly after it is picked or typed.
+    _auto_load: Option<Task<()>>,
+    _table_watch: Subscription,
 }
 
 impl EventEmitter<ToolEvent> for ImportPanel {}
@@ -216,6 +219,12 @@ impl ImportPanel {
                 .soft_wrap(false)
                 .language("sql")
         });
+        let table_watch = crate::live_input::on_text_change(
+            &table,
+            window,
+            cx,
+            |this: &mut Self, _, window, cx| this.table_changed(window, cx),
+        );
         Self {
             ctx,
             path,
@@ -245,6 +254,8 @@ impl ImportPanel {
             outcome: None,
             _task: None,
             _poll: None,
+            _auto_load: None,
+            _table_watch: table_watch,
         }
     }
 
@@ -260,6 +271,31 @@ impl ImportPanel {
         cx: &mut Context<Self>,
     ) {
         input.update(cx, |i, cx| i.set_value(value, window, cx));
+    }
+
+    /// Another target table: its old mapping no longer applies; read the new
+    /// table's columns once the name stops changing.
+    fn table_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.table_columns.clear();
+        self.mapping.clear();
+        // A preset being loaded maps its own columns once they are known.
+        if self.create
+            || self.pending_mapping.is_some()
+            || self.file_columns.is_empty()
+            || self.text(&self.table, cx).is_empty()
+        {
+            self._auto_load = None;
+            cx.notify();
+            return;
+        }
+        self._auto_load = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(400))
+                .await;
+            this.update_in(cx, |this, window, cx| this.load_columns(window, cx))
+                .ok();
+        }));
+        cx.notify();
     }
 
     fn fail(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
@@ -338,9 +374,9 @@ impl ImportPanel {
                     this.types = infer_types(&rows, this.file_columns.len());
                     this.preview = rows;
                     this.status = Status::Info(format!(
-                        "{} column(s); showing the first {} row(s).",
-                        this.file_columns.len(),
-                        this.preview.len()
+                        "{}; showing the first {}.",
+                        crate::results::plural(this.file_columns.len(), "column"),
+                        crate::results::plural(this.preview.len(), "row")
                     ));
                     if this.create {
                         this.generate_ddl(window, cx);
@@ -350,7 +386,10 @@ impl ImportPanel {
                         }
                     } else if !this.table_columns.is_empty() {
                         this.rebuild_mapping(window, cx);
-                    } else if this.pending_mapping.is_some() {
+                    } else if this.pending_mapping.is_some()
+                        || !this.text(&this.table, cx).is_empty()
+                    {
+                        // A target table is already picked: map right away.
                         this.load_columns(window, cx);
                     }
                     cx.notify();
@@ -408,8 +447,8 @@ impl ImportPanel {
                         .collect();
                     this.rebuild_mapping(window, cx);
                     this.status = Status::Info(format!(
-                        "Table has {} column(s); check the mapping and conversions.",
-                        this.table_columns.len()
+                        "The table has {}; check the mapping and conversions.",
+                        crate::results::plural(this.table_columns.len(), "column")
                     ));
                     if this.run_when_ready && !this.file_columns.is_empty() {
                         this.run_when_ready = false;
@@ -497,6 +536,28 @@ impl ImportPanel {
     }
 
     fn run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Missing steps are done first, then the import runs by itself.
+        if self.text(&self.path, cx).is_empty() {
+            return self.fail("Pick the file to import (or Browse…).", cx);
+        }
+        if self.text(&self.table, cx).is_empty() {
+            return self.fail(
+                if self.create {
+                    "Enter the name of the new table."
+                } else {
+                    "Pick the target table, or tick Create new table."
+                },
+                cx,
+            );
+        }
+        if self.file_columns.is_empty() {
+            self.run_when_ready = true;
+            return self.preview(window, cx);
+        }
+        if !self.create && self.mapping.len() != self.file_columns.len() {
+            self.run_when_ready = true;
+            return self.load_columns(window, cx);
+        }
         let production = self.ctx.source.environment == rowlens_core::Environment::Production;
         let what = match self.mode {
             Mode::Append => "appends rows to",
@@ -670,8 +731,8 @@ impl ImportPanel {
                     Ok(outcome) => {
                         let s = outcome.stats;
                         this.status = Status::Info(format!(
-                            "Imported {} row(s) (read {}, verified {}, skipped {}).",
-                            s.rows_written,
+                            "Imported {} (read {}, verified {}, skipped {}).",
+                            crate::results::plural(s.rows_written, "row"),
                             s.rows_read,
                             s.rows_verified
                                 .map_or("n/a (upsert)".to_string(), |n| n.to_string()),
@@ -864,7 +925,7 @@ impl Render for ImportPanel {
             ),
             Status::Busy(s) => (
                 match &self.progress {
-                    Some(p) => format!("{s} {} row(s) read", p.rows()),
+                    Some(p) => format!("{s} {} read", crate::results::plural(p.rows(), "row")),
                     None => s.clone(),
                 },
                 theme.muted_foreground,
@@ -951,11 +1012,29 @@ impl Render for ImportPanel {
                                 .child(crate::pick::select(conv)),
                         )
                 });
+            let empty = self
+                .mapping
+                .is_empty()
+                .then_some(if self.file_columns.is_empty() {
+                    "Each file column and the table column it goes to show here: Preview the file \
+                     and pick the target table."
+                } else {
+                    "Pick the target table to map the file's columns to it."
+                });
             right = right.child(
                 div()
                     .id("imp-mapping")
                     .flex_1()
                     .overflow_y_scroll()
+                    .when_some(empty, |this, text| {
+                        this.child(
+                            div()
+                                .pt_2()
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(text),
+                        )
+                    })
                     .child(v_flex().gap_1().children(rows)),
             );
         }
@@ -1179,16 +1258,16 @@ impl Render for ImportPanel {
                         )
                     })
                     .child(div().text_sm().text_color(color).child(status))
-                    .when_some(self.outcome.as_ref().map(|o| o.stats), |this, s| {
-                        this.child(div().text_xs().text_color(theme.muted_foreground).child(format!(
-                            "TransferStats: read {} · written {} · skipped {} · verified in table {} · complete: {}",
-                            s.rows_read,
-                            s.rows_written,
-                            s.rows_failed,
-                            s.rows_verified.map_or("n/a".into(), |n| n.to_string()),
-                            s.is_complete()
-                        )))
-                    }),
+                    // The status line already gives the counts; only an
+                    // incomplete run needs saying.
+                    .when(
+                        self.outcome.as_ref().is_some_and(|o| !o.stats.is_complete()),
+                        |this| {
+                            this.child(div().text_xs().text_color(theme.warning).child(
+                                "Not every row reached the table: see the skipped rows below.",
+                            ))
+                        },
+                    ),
             )
             .child(
                 h_flex()
@@ -1205,7 +1284,8 @@ impl Render for ImportPanel {
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
                                     .child(if self.types.is_empty() {
-                                        "Preview".to_string()
+                                        "Preview: the file's first rows show here after Preview."
+                                            .to_string()
                                     } else {
                                         format!(
                                             "Preview — inferred: {}",

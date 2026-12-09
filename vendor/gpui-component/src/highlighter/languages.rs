@@ -506,12 +506,7 @@ impl Language {
                 tree_sitter_scala::LOCALS_QUERY,
             ),
             #[cfg(feature = "tree-sitter-sql")]
-            Self::Sql => (
-                tree_sitter_sequel::LANGUAGE,
-                tree_sitter_sequel::HIGHLIGHTS_QUERY,
-                "",
-                "",
-            ),
+            Self::Sql => (tree_sitter_sequel::LANGUAGE, sql_highlights_query(), "", ""),
             #[cfg(feature = "tree-sitter-csharp")]
             Self::CSharp => (tree_sitter_c_sharp::LANGUAGE, "", "", ""),
             #[cfg(feature = "tree-sitter-graphql")]
@@ -705,5 +700,65 @@ mod tests {
             })
             .collect();
         assert!(failures.is_empty(), "{failures:#?}");
+    }
+}
+
+/// The SQL grammar's highlights query, adapted to the theme's names.
+///
+/// The grammar puts many keywords in groups no theme styles (`CASE`/`WHEN`
+/// are `@conditional`, `DESC`/`NULLS`/`DEFAULT` `@attribute`, `UNIQUE`/
+/// `CASCADE` `@type.qualifier`, `TEMPORARY` `@storageclass`), so they showed
+/// as plain text or in an attribute color: all of them are keywords here.
+/// `NULL` is a keyword, not a type. Decimals (`@float`) are numbers, and the number patterns come before the
+/// catch-all `(literal) @string`, because the first capture of a node wins.
+#[cfg(feature = "tree-sitter-sql")]
+fn sql_highlights_query() -> &'static str {
+    static QUERY: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| sql_query_from(tree_sitter_sequel::HIGHLIGHTS_QUERY));
+    QUERY.as_str()
+}
+
+#[cfg(feature = "tree-sitter-sql")]
+fn sql_query_from(source: &str) -> String {
+    const STRING_LITERAL: &str = "(literal) @string\n";
+    // `NULL` is also in the grammar's `@type.builtin` group; first wins.
+    let mut query = String::from("(keyword_null) @keyword\n");
+    query += &source
+        .replace("@conditional", "@keyword")
+        .replace("@attribute", "@keyword")
+        .replace("@storageclass", "@keyword")
+        .replace("@type.qualifier", "@keyword")
+        .replace("@float", "@number")
+        .replace("@parameter", "@variable.special");
+    if let Some(at) = query.find(STRING_LITERAL) {
+        query.replace_range(at..at + STRING_LITERAL.len(), "");
+        // `TRUE` / `NULL` are literals around a keyword node of the same
+        // range; the outer node is matched first, so leave those to the
+        // boolean and keyword patterns.
+        query.push_str("\n((literal) @string (#not-match? @string \"^(?i)(true|false|null)$\"))\n");
+    }
+    query
+}
+
+#[cfg(all(test, feature = "tree-sitter-sql"))]
+mod sql_query_tests {
+    use super::*;
+
+    #[test]
+    fn sql_query_uses_theme_names_and_styles_numbers() {
+        let query = sql_highlights_query();
+        for unstyled in [
+            "@conditional",
+            "@attribute",
+            "@storageclass",
+            "@type.qualifier",
+            "@float",
+        ] {
+            assert!(!query.contains(unstyled), "{unstyled} left in the query");
+        }
+        let string = query.find("((literal) @string (#not-match?").unwrap();
+        assert!(query.find("(literal) @number").unwrap() < string);
+        let language: tree_sitter::Language = tree_sitter_sequel::LANGUAGE.into();
+        tree_sitter::Query::new(&language, query).expect("query compiles");
     }
 }

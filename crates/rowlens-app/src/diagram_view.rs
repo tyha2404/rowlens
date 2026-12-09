@@ -107,9 +107,7 @@ impl DiagramPanel {
         let db_select = cx.new(|cx| {
             SelectState::new(db_items, db_ix.map(IndexPath::new), window, cx).searchable(true)
         });
-        let filter = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("tables: all, or e.g. orders, s11_*")
-        });
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("all tables"));
         let subscriptions = vec![
             cx.subscribe_in(
                 &db_select,
@@ -302,9 +300,13 @@ impl DiagramPanel {
             }
         }
         self.status = format!(
-            "{} tables · {} relationships · {} ms{note}",
-            diagram.nodes.len(),
-            diagram.edges.len(),
+            "{} · {} · {} ms{note}",
+            crate::results::plural(diagram.nodes.len(), "table"),
+            if diagram.edges.len() == 1 {
+                "1 relationship".to_owned()
+            } else {
+                format!("{} relationships", diagram.edges.len())
+            },
             started.elapsed().as_millis()
         );
         if objects.tables.is_empty() {
@@ -1075,7 +1077,7 @@ impl Render for DiagramPanel {
                         )
                     })
                     .child(div().w(px(crate::pick::TOOLBAR_SELECT_WIDTH)).child(crate::pick::select(&self.schema_select)))
-                    .child(div().w(px(260.)).child(match self.schema(cx) {
+                    .child(div().flex_1().min_w(px(160.)).max_w(px(260.)).child(match self.schema(cx) {
                         // Tick tables to draw just those; patterns like s11_* still work.
                         Some(schema) => crate::pick::input_multi(
                             "er-tables-pick",
@@ -1123,7 +1125,7 @@ impl Render for DiagramPanel {
                             .small()
                             .ghost()
                             .icon(crate::icons::FIT)
-                            .label("Fit")
+                            .tooltip("Fit the diagram to the view")
                             .disabled(!has).pointer_if(has)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.fit();
@@ -1135,7 +1137,7 @@ impl Render for DiagramPanel {
                             .small()
                             .ghost()
                             .icon(crate::icons::AUTO_LAYOUT)
-                            .label("Auto layout")
+                            .tooltip("Auto layout: arrange the tables again")
                             .disabled(!has).pointer_if(has)
                             .on_click(cx.listener(|this, _, _, cx| this.relayout(cx))),
                     )

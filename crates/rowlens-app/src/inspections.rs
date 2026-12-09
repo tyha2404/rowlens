@@ -43,6 +43,8 @@ pub fn refresh_diagnostics(
         // Only check against a catalog that has loaded something.
         let catalog = (!catalog.schemas.is_empty()).then_some(&*catalog);
         let found = rowlens_sql::inspect(&sql, dialect, catalog, default_schema.as_deref());
+        // An open popover shows a diagnostic of the previous pass.
+        e.clear_diagnostic_popover(cx);
         let Some(set) = e.diagnostics_mut() else {
             return;
         };

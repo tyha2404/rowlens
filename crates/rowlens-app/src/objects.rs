@@ -696,7 +696,15 @@ fn run_drop(
                     refresh_schema(&ctx, r.database.as_deref(), &r.schema, cx);
                     Notification::success(format!("Dropped {} {}", r.kind.label(), r.name))
                 }
-                Err(e) => Notification::error(format!("{sql}\n{e}")),
+                Err(e) => {
+                    tracing::warn!("{sql} failed: {e}");
+                    Notification::error(format!(
+                        "Could not drop {} {}. {}",
+                        r.kind.label(),
+                        r.name,
+                        e.user_message()
+                    ))
+                }
             };
             window.push_notification(note, cx);
         })

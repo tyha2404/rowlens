@@ -219,9 +219,14 @@ impl Render for BookmarksPanel {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(div().flex_1().child(Input::new(&self.search).small().cleanable(true)))
                     .child(
-                        Button::new("bm-reload").cursor_pointer()
+                        div()
+                            .flex_1()
+                            .child(Input::new(&self.search).small().cleanable(true)),
+                    )
+                    .child(
+                        Button::new("bm-reload")
+                            .cursor_pointer()
                             .small()
                             .ghost()
                             .icon(crate::icons::REFRESH)
@@ -242,9 +247,16 @@ impl Render for BookmarksPanel {
                     .gap_1()
                     .children(items)
                     .when(empty && self.error.is_none(), |el| {
-                        el.child(div().text_sm().text_color(theme.muted_foreground).child(
-                            "No bookmarks yet. In a console, press Ctrl+D to bookmark the current statement.",
-                        ))
+                        el.child(
+                            div()
+                                .text_sm()
+                                .text_color(theme.muted_foreground)
+                                .child(concat!(
+                                    "No bookmarks yet. In a console, press ",
+                                    crate::primary_label!("D"),
+                                    " to bookmark the current statement."
+                                )),
+                        )
                     }),
             )
     }

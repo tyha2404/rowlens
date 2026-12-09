@@ -17,14 +17,15 @@ Rowlens is a desktop SQL client written 100% in Rust. It has no Electron and no 
 - Several connections open at once, each with its environment badge (Development, Staging, **Production**)
 
 **Database explorer**
-- One tree for every saved connection: databases, schemas, tables, views, routines, sequences, triggers, keys and columns
+- One tree for every saved connection (with live state dots): databases, schemas, tables, partitions (and sub-partitions), views, routines, sequences, triggers, keys and columns
 - Focus one database (its name stays on the connection row), show all databases, or hide the ones you don't use
 - Type to search across connections; the explorer follows the active console
+- Partitioned tables (PostgreSQL, MySQL) list their partitions with short bounds, sub-partitions included; double-click one to see only its rows. View DDL writes the whole partition tree with row estimates and sizes
 - Right-click for New Console, View DDL, Edit / New table, ER Diagram, Query Builder, Import, Dump / Restore, Dashboard and more
 
 **Write SQL comfortably**
 - Smart autocomplete for tables, columns, aliases, keywords and clauses
-- Errors and risky statements are underlined as you type (unknown or ambiguous columns, missing `WHERE`, `= NULL`…), with quick fixes on `Alt+Enter`
+- Errors and risky statements are underlined as you type (unknown or ambiguous columns, missing `WHERE`, `= NULL`…), with quick fixes on `Alt+Enter`; server errors highlight the offending spot in your SQL
 - SQL formatter (the **Format** button in the console toolbar or `Ctrl+Alt+L`; formats the selection, or the whole editor; keyword case, indent and comma style are set in Settings → Editor), rename refactoring, query parameters, `EXPLAIN` / `EXPLAIN ANALYZE` plans as a tree
 - Every tab has its own session; tabs are restored when you reopen the app
 - Consoles opened on a database, a table or an object stay on that database; `Ctrl+T` opens a console with a database picker. SQL from tools and history always opens on its own connection and database
@@ -33,11 +34,11 @@ Rowlens is a desktop SQL client written 100% in Rust. It has no Electron and no 
 **Browse and edit data**
 - Fast results grid that streams large results without freezing, with paging always on
 - Filter and sort on the server: a filter popup on every column (conditions or a checklist of distinct values), follow foreign keys with one click
-- Edit cells, add or delete rows, preview the SQL, then save in one transaction
+- Copy selected cells (plain text, CSV, JSON, SQL, Markdown…), edit cells, add or delete rows, preview the SQL, then save in one transaction
 - JSON and array values shown as a tree, paste rows straight from Excel
 
 **Work safely**
-- Production writes ask for confirmation. SQL from the editor runs in a manual transaction (Commit / Rollback), with a badge that shows how long it has been open; grid edits commit once confirmed, unless a transaction is already open
+- Production writes ask for confirmation. SQL from the editor runs in a manual transaction (Commit / Rollback), with a badge that shows how long it has been open (and a configurable warning threshold); grid edits commit once confirmed, unless a transaction is already open. Closing tabs or quitting with open transactions or unsaved edits asks first
 - Warnings for `UPDATE` / `DELETE` without `WHERE`, `DROP`, `TRUNCATE`
 - Read-only connections and a log of every committed data change, with the old values and undo SQL
 
@@ -104,20 +105,23 @@ update themselves.
 4. Double-click a table in the explorer to see its data, or type SQL in the console and press `Ctrl+Enter`.
 
 To connect without saving anything, start Rowlens with
-`ROWLENS_DATABASE_URL=postgres://user:pass@host/db`.
+`ROWLENS_DATABASE_URL=postgres://user:pass@host/db`. If a saved connection
+already points to the same place, Rowlens opens that one instead. To keep an
+unsaved connection, open **Connections** and press **Save** next to it under
+*Open but not saved*.
 
 ---
 
 ## Keyboard shortcuts
 
-On macOS use `Cmd` instead of `Ctrl` (except `Ctrl+Space`).
+On macOS use `Cmd` instead of `Ctrl` (except `Ctrl+Space` / `Alt+Space`).
 
 | Shortcut | Action |
 | --- | --- |
 | `Ctrl+Enter` | Run the statement at the cursor |
 | `Ctrl+Shift+Enter` | Run the whole script |
 | `Ctrl+.` | Cancel the running query |
-| `Ctrl+Space` | Autocomplete |
+| `Ctrl+Space` / `Alt+Space` | Autocomplete (`Alt+Space` on macOS, where `Ctrl+Space` switches the input source) |
 | `Alt+Enter` | Quick fixes and refactorings |
 | `Shift+F6` | Rename symbol |
 | `Ctrl+Alt+L` | Format SQL (selection or whole editor) |

@@ -90,7 +90,7 @@
         <div class="max-w-3xl">
           <div class="inline-flex items-center gap-2 rounded-full border border-line bg-surface px-3 py-1 text-[13px] font-medium text-ink-soft mb-6">
             <span class="size-2 rounded-full bg-bolt" aria-hidden="true"></span>
-            <span>v0.3.6 · 100% Rust &amp; GPUI · Apache-2.0 Open Source</span>
+            <span>v1.0.0 · 100% Rust &amp; GPUI · Apache-2.0 Open Source</span>
           </div>
 
           <h1 class="font-bold tracking-[-0.04em] leading-[1.02] text-[clamp(2.5rem,6.2vw,4.5rem)] text-ink">
@@ -180,17 +180,17 @@
           <div>
             <h3 class="font-semibold text-[17px] text-ink">Write SQL with context</h3>
             <p class="mt-2 text-[14.5px] leading-relaxed text-ink-soft">
-              Clause- and metadata-aware autocomplete for tables, columns, and aliases. Risky SQL is underlined with quick fixes, plus rename refactoring, <code class="font-mono text-[12.5px] text-ink bg-surface-subtle px-1.5 py-0.5 rounded border border-line">EXPLAIN</code> trees, and per-database history.
+              Clause- and metadata-aware autocomplete for tables, columns, and aliases. Risky SQL and server errors are highlighted in place with quick fixes, plus DataGrip-style SQL formatting, rename refactoring, <code class="font-mono text-[12.5px] text-ink bg-surface-subtle px-1.5 py-0.5 rounded border border-line">EXPLAIN</code> trees, and per-database history.
             </p>
           </div>
-          <p class="font-mono text-[12px] text-ink-mute">Database-locked consoles · Bookmarks</p>
+          <p class="font-mono text-[12px] text-ink-mute">Database-locked consoles · Format SQL · Bookmarks</p>
         </article>
 
         <article class="p-7 border-r border-b border-line flex flex-col justify-between gap-4">
           <div>
             <h3 class="font-semibold text-[17px] text-ink">Browse &amp; edit safely</h3>
             <p class="mt-2 text-[14.5px] leading-relaxed text-ink-soft">
-              Always-on server paging, column filter popups (conditions or distinct values), and one-click foreign keys. Edit cells inline, preview the generated SQL, and commit in one transaction.
+              Always-on server paging, column filter popups (conditions or distinct values), and one-click foreign keys. Copy selected cells in multiple formats, edit inline, preview the generated SQL, and commit in one transaction.
             </p>
           </div>
           <p class="font-mono text-[12px] text-ink-mute">Server paging · Transaction preview · Undo log</p>
@@ -200,7 +200,7 @@
           <div>
             <h3 class="font-semibold text-[17px] text-ink">Design &amp; compare</h3>
             <p class="mt-2 text-[14.5px] leading-relaxed text-ink-soft">
-              Tree explorer with database focus/hide, table designer, DDL viewer, ER diagrams, and visual query builder. Compare schemas or table data across servers and generate sync scripts.
+              Tree explorer with database focus/hide and partition trees, table designer, DDL viewer, ER diagrams, and visual query builder. Compare schemas or table data across servers and generate sync scripts.
             </p>
           </div>
           <p class="font-mono text-[12px] text-ink-mute">Schema diff · Data diff · ER diagrams</p>
@@ -249,7 +249,7 @@
             </li>
             <li class="flex items-start gap-2.5">
               <span class="mt-1.5 size-1.5 rounded-full bg-ink shrink-0" aria-hidden="true"></span>
-              <span>Every data edit is recorded in a local change log with the exact SQL to undo it.</span>
+              <span>Warns before closing tabs or quitting with open transactions or unsaved edits, and records every data edit in a local change log with undo SQL.</span>
             </li>
           </ul>
         </div>
@@ -364,7 +364,7 @@
                 </div>
                 <div class="flex items-center justify-between px-4 py-3 text-[13.5px]">
                   <dt class="text-ink-soft">Autocomplete</dt>
-                  <dd><kbd class="font-mono text-[12px] bg-surface-subtle border border-line rounded px-2 py-0.5 text-ink">Ctrl+Space</kbd></dd>
+                  <dd><kbd class="kbd-mod font-mono text-[12px] bg-surface-subtle border border-line rounded px-2 py-0.5 text-ink" data-mac="Opt+Space / Ctrl+Space" data-win="Ctrl+Space / Alt+Space">Opt+Space / Ctrl+Space</kbd></dd>
                 </div>
                 <div class="flex items-center justify-between px-4 py-3 text-[13.5px]">
                   <dt class="text-ink-soft">New / close tab</dt>

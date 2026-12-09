@@ -1420,7 +1420,14 @@ impl SyntaxHighlighter {
         let start_offset = range.start;
 
         self.parse_deferred_injections(range);
-        let highlights = self.match_styles(range.clone());
+        let mut highlights = self.match_styles(range.clone());
+        if self.language.as_ref() == "sql" {
+            let mut extra = sql_keyword_fallback(&self.text, range, &highlights);
+            if let Some(tree) = &self.tree {
+                extra.extend(sql_error_fallback(tree, &self.text, range, &highlights));
+            }
+            highlights.extend(extra);
+        }
 
         // let mut iter_count = 0;
         for item in highlights {
@@ -1485,6 +1492,423 @@ impl Drop for SyntaxHighlighter {
             drop_in_background(trees);
         }
     }
+}
+
+/// Keywords the SQL grammar misses where it does not know the syntax
+/// (PostgreSQL `PARTITION OF … FOR VALUES …`, MySQL `PARTITION (p0)`,
+/// `VALUES LESS THAN MAXVALUE`, …): there they come out unstyled, or as an
+/// alias. Kept to words that are not usual column names.
+const SQL_FALLBACK_KEYWORDS: &[&str] = &[
+    "ATTACH",
+    "BY",
+    "DEFAULT",
+    "DETACH",
+    "FOR",
+    "FROM",
+    "IN",
+    "LESS",
+    "MAXVALUE",
+    "MINVALUE",
+    "MODULUS",
+    "OF",
+    "PARTITION",
+    "PARTITIONS",
+    "REMAINDER",
+    "SUBPARTITION",
+    "SUBPARTITIONS",
+    "THAN",
+    "TO",
+    "VALUES",
+    "WITH",
+];
+
+/// `keyword` highlights for the words of [`SQL_FALLBACK_KEYWORDS`] in `range`
+/// that the grammar left unstyled or took for an alias (`variable`). Words
+/// next to a quote (strings, quoted identifiers) are left alone; strings and
+/// comments are already styled, so their words are skipped too.
+fn sql_keyword_fallback(
+    text: &Rope,
+    range: &Range<usize>,
+    highlights: &[HighlightItem],
+) -> Vec<HighlightItem> {
+    let start = text.clip_offset(range.start, Bias::Left);
+    let end = text.clip_offset(range.end.min(text.len()), Bias::Right);
+    if start >= end {
+        return Vec::new();
+    }
+    let source = text.slice(start..end).to_string();
+    let bytes = source.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if !(bytes[i].is_ascii_alphabetic() || bytes[i] == b'_') {
+            i += 1;
+            continue;
+        }
+        let word_start = i;
+        while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+            i += 1;
+        }
+        let word = &source[word_start..i];
+        let quoted = |b: Option<&u8>| matches!(b, Some(b'"' | b'`' | b'\'' | b'.' | b'$'));
+        if (word_start > 0 && quoted(bytes.get(word_start - 1))) || quoted(bytes.get(i)) {
+            continue;
+        }
+        if !SQL_FALLBACK_KEYWORDS
+            .iter()
+            .any(|k| k.eq_ignore_ascii_case(word))
+        {
+            continue;
+        }
+        let abs = start + word_start..start + i;
+        let styled = highlights.iter().any(|h| {
+            h.range.start < abs.end && abs.start < h.range.end && h.name.as_ref() != "variable"
+        });
+        if !styled {
+            out.push(HighlightItem {
+                range: abs,
+                name: "keyword".into(),
+            });
+        }
+    }
+    out
+}
+
+/// Common SQL keywords of PostgreSQL, MySQL and SQLite, upper case and
+/// sorted, for the parts of a script the grammar could not parse.
+const SQL_KEYWORDS: &[&str] = &[
+    "ADD",
+    "AFTER",
+    "ALL",
+    "ALTER",
+    "ALWAYS",
+    "ANALYZE",
+    "AND",
+    "ANY",
+    "AS",
+    "ASC",
+    "ATTACH",
+    "AUTO_INCREMENT",
+    "BEFORE",
+    "BEGIN",
+    "BETWEEN",
+    "BY",
+    "CASCADE",
+    "CASE",
+    "CAST",
+    "CHECK",
+    "COLLATE",
+    "COLUMN",
+    "COMMENT",
+    "COMMIT",
+    "CONCURRENTLY",
+    "CONFLICT",
+    "CONSTRAINT",
+    "CREATE",
+    "CROSS",
+    "CURRENT_DATE",
+    "CURRENT_TIMESTAMP",
+    "DATABASE",
+    "DECLARE",
+    "DEFAULT",
+    "DEFERRABLE",
+    "DELETE",
+    "DELIMITER",
+    "DESC",
+    "DETACH",
+    "DISTINCT",
+    "DO",
+    "DROP",
+    "EACH",
+    "ELSE",
+    "END",
+    "ENGINE",
+    "ESCAPE",
+    "EXCEPT",
+    "EXCLUDE",
+    "EXECUTE",
+    "EXISTS",
+    "EXPLAIN",
+    "EXTENSION",
+    "FETCH",
+    "FILTER",
+    "FIRST",
+    "FOLLOWING",
+    "FOR",
+    "FOREIGN",
+    "FROM",
+    "FULL",
+    "FUNCTION",
+    "GENERATED",
+    "GRANT",
+    "GROUP",
+    "HASH",
+    "HAVING",
+    "IF",
+    "IGNORE",
+    "ILIKE",
+    "IN",
+    "INCLUDE",
+    "INDEX",
+    "INHERITS",
+    "INNER",
+    "INSERT",
+    "INTERSECT",
+    "INTERVAL",
+    "INTO",
+    "IS",
+    "JOIN",
+    "KEY",
+    "LANGUAGE",
+    "LAST",
+    "LATERAL",
+    "LEFT",
+    "LESS",
+    "LIKE",
+    "LIMIT",
+    "LIST",
+    "LOCK",
+    "MATERIALIZED",
+    "MAXVALUE",
+    "MERGE",
+    "MINVALUE",
+    "MODULUS",
+    "NATURAL",
+    "NO",
+    "NOT",
+    "NOTHING",
+    "NULL",
+    "NULLS",
+    "OF",
+    "OFFSET",
+    "ON",
+    "ONLY",
+    "OR",
+    "ORDER",
+    "OUTER",
+    "OVER",
+    "OWNER",
+    "PARTITION",
+    "PARTITIONS",
+    "PRECEDING",
+    "PRIMARY",
+    "PROCEDURE",
+    "RANGE",
+    "RECURSIVE",
+    "REFERENCES",
+    "REMAINDER",
+    "RENAME",
+    "REPLACE",
+    "RESTRICT",
+    "RETURN",
+    "RETURNING",
+    "RETURNS",
+    "REVOKE",
+    "RIGHT",
+    "ROLLBACK",
+    "ROW",
+    "ROWS",
+    "SAVEPOINT",
+    "SCHEMA",
+    "SELECT",
+    "SEQUENCE",
+    "SET",
+    "SHOW",
+    "SUBPARTITION",
+    "SUBPARTITIONS",
+    "TABLE",
+    "TABLESPACE",
+    "TEMP",
+    "TEMPORARY",
+    "THAN",
+    "THEN",
+    "TO",
+    "TRANSACTION",
+    "TRIGGER",
+    "TRUNCATE",
+    "TYPE",
+    "UNION",
+    "UNIQUE",
+    "UNLOGGED",
+    "UPDATE",
+    "USE",
+    "USING",
+    "VACUUM",
+    "VALUES",
+    "VIEW",
+    "WHEN",
+    "WHERE",
+    "WINDOW",
+    "WITH",
+    "WITHOUT",
+];
+
+/// Where a parse error starts further back than this, the error fallback
+/// starts reading at the line of the visible range instead.
+const SQL_ERROR_LOOKBACK: usize = 64 * 1024;
+
+/// The outermost `ERROR` nodes of `tree` that intersect `range`.
+fn sql_error_ranges(tree: &Tree, range: &Range<usize>) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    let mut cursor = tree.walk();
+    let mut descend = true;
+    loop {
+        let node = cursor.node();
+        let intersects = node.start_byte() < range.end && range.start < node.end_byte();
+        if descend && intersects && node.is_error() {
+            out.push(node.byte_range());
+            descend = false;
+        }
+        if descend && intersects && cursor.goto_first_child() {
+            continue;
+        }
+        descend = true;
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return out;
+            }
+        }
+    }
+}
+
+/// Styles for the parts of `range` the grammar could not parse (`ERROR`
+/// nodes), where it leaves strings, numbers, comments and most keywords
+/// unstyled: they are read with a small SQL lexer instead. Tokens that
+/// already have a style (other than `variable`) keep it.
+fn sql_error_fallback(
+    tree: &Tree,
+    text: &Rope,
+    range: &Range<usize>,
+    highlights: &[HighlightItem],
+) -> Vec<HighlightItem> {
+    let mut out = Vec::new();
+    for error in sql_error_ranges(tree, range) {
+        let mut start = error.start;
+        if range.start.saturating_sub(start) > SQL_ERROR_LOOKBACK {
+            start = text.line_start_offset(text.offset_to_point(range.start).row);
+        }
+        let end = error.end.min(range.end).min(text.len());
+        let start = text.clip_offset(start, Bias::Left);
+        let end = text.clip_offset(end, Bias::Right);
+        if start >= end {
+            continue;
+        }
+        let source = text.slice(start..end).to_string();
+        for (token, name) in sql_lex(&source) {
+            let abs = start + token.start..start + token.end;
+            if abs.end <= range.start {
+                continue;
+            }
+            let styled = highlights.iter().any(|h| {
+                h.range.start < abs.end && abs.start < h.range.end && h.name.as_ref() != "variable"
+            });
+            if !styled {
+                out.push(HighlightItem {
+                    range: abs,
+                    name: name.into(),
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Comments, strings, numbers, booleans and keywords of `source`, with
+/// their highlight names. Quoted identifiers are skipped.
+fn sql_lex(source: &str) -> Vec<(Range<usize>, &'static str)> {
+    let bytes = source.as_bytes();
+    let word_byte = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b >= 0x80;
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let start = i;
+        let rest = &source[i..];
+        if rest.starts_with("--") || bytes[i] == b'#' {
+            i += rest.find('\n').unwrap_or(rest.len());
+            out.push((start..i, "comment"));
+        } else if rest.starts_with("/*") {
+            i += rest[2..].find("*/").map_or(rest.len(), |j| j + 4);
+            out.push((start..i, "comment"));
+        } else if matches!(bytes[i], b'\'' | b'"' | b'`') {
+            let quote = bytes[i];
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' && quote == b'\'' {
+                    i += 2;
+                } else if bytes[i] == quote {
+                    i += 1;
+                    if bytes.get(i) != Some(&quote) {
+                        break;
+                    }
+                    i += 1;
+                } else {
+                    i += 1;
+                }
+            }
+            i = i.min(bytes.len());
+            if quote == b'\'' {
+                out.push((start..i, "string"));
+            }
+        } else if bytes[i].is_ascii_digit() {
+            while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
+                i += 1;
+            }
+            if i < bytes.len() && matches!(bytes[i], b'e' | b'E') {
+                let sign = usize::from(matches!(bytes.get(i + 1), Some(b'+' | b'-')));
+                if bytes.get(i + 1 + sign).is_some_and(u8::is_ascii_digit) {
+                    i += 1 + sign;
+                    while i < bytes.len() && bytes[i].is_ascii_digit() {
+                        i += 1;
+                    }
+                }
+            }
+            if i < bytes.len() && word_byte(bytes[i]) {
+                // An identifier such as `2fa`.
+                while i < bytes.len() && (word_byte(bytes[i]) || bytes[i] == b'$') {
+                    i += 1;
+                }
+            } else {
+                out.push((start..i, "number"));
+            }
+        } else if word_byte(bytes[i]) {
+            while i < bytes.len() && (word_byte(bytes[i]) || bytes[i] == b'$') {
+                i += 1;
+            }
+            let word = &source[start..i];
+            let after_dot = start > 0 && bytes[start - 1] == b'.';
+            let before_dot = bytes.get(i) == Some(&b'.');
+            if after_dot || before_dot {
+                continue;
+            }
+            if word.eq_ignore_ascii_case("true") || word.eq_ignore_ascii_case("false") {
+                out.push((start..i, "boolean"));
+            } else if SQL_KEYWORDS
+                .binary_search(&word.to_ascii_uppercase().as_str())
+                .is_ok()
+            {
+                out.push((start..i, "keyword"));
+            }
+        } else if bytes[i] == b'$' {
+            // A dollar-quoted body: `$$ … $$` or `$tag$ … $tag$`.
+            let tag_len = rest[1..]
+                .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .unwrap_or(rest.len() - 1);
+            if rest[1 + tag_len..].starts_with('$') {
+                let delimiter = &rest[..tag_len + 2];
+                let body = &rest[delimiter.len()..];
+                i += delimiter.len()
+                    + body
+                        .find(delimiter)
+                        .map_or(body.len(), |j| j + delimiter.len());
+                out.push((start..i, "string"));
+            } else {
+                i += 1;
+            }
+        } else {
+            i += source[i..].chars().next().map_or(1, char::len_utf8);
+        }
+    }
+    out
 }
 
 /// Drop `value` on a shared background thread, or right here if that thread cannot be started.

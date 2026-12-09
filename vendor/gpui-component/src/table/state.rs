@@ -1261,7 +1261,10 @@ where
             return;
         }
 
-        self.select_col(col_ix, true, cx)
+        // Rowlens patch: the clicked header is already on screen. Scrolling
+        // a wide last column "fully into view" shoved the first columns out
+        // of sight on every header click.
+        self.select_col(col_ix, false, cx)
     }
 
     fn on_cell_click(
@@ -3030,7 +3033,9 @@ where
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let is_stripe_row = self.options.stripe && row_ix % 2 != 0;
+        // Rowlens patch: filler rows past the last real row stay plain, so the
+        // empty area below the data does not look like more (blank) rows.
+        let is_stripe_row = self.options.stripe && row_ix % 2 != 0 && row_ix < rows_count;
         // `selected_row()` is `None` outside row mode, so a selected cell or
         // column never highlights its row.
         let is_selected = self.selected_row() == Some(row_ix);
@@ -3155,9 +3160,6 @@ where
                 .h_flex()
                 .w_full()
                 .h(row_height)
-                .border_b_1()
-                .border_color(cx.theme().table_row_border)
-                .when(is_stripe_row, |this| this.bg(cx.theme().tokens.table_even))
                 .when(self.cell_selectable && self.row_header, |this| {
                     // Render empty row header cell for fake rows
                     this.child(

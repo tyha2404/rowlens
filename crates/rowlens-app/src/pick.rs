@@ -419,7 +419,8 @@ impl RenderOnce for PickTrigger {
                     .with_size(Size::Small)
                     .text_color(muted),
             )
-            .when_some(self.tooltip, |this, tip| {
+            // No tooltip while the list is open: it would cover the search box.
+            .when_some(self.tooltip.filter(|_| !self.open), |this, tip| {
                 this.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             })
             .test_support()

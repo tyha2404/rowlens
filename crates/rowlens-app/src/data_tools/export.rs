@@ -5,6 +5,7 @@
 
 use crate::pick;
 use crate::pointer::PointerExt as _;
+use gpui_kit::prelude::FluentBuilder as _;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -327,8 +328,8 @@ impl ExportPanel {
                 this.elapsed = this.started.map(|s| s.elapsed());
                 this.status = match result {
                     Ok(stats) => Status::Done(format!(
-                        "Exported {} row(s) to {} in {}.",
-                        stats.rows_written,
+                        "Exported {} to {} in {}.",
+                        crate::results::plural(stats.rows_written, "row"),
                         path.display(),
                         crate::results::format_ms(this.elapsed.map_or(0, |d| d.as_millis() as u64))
                     )),
@@ -393,7 +394,7 @@ impl Render for ExportPanel {
                 let secs = self.started.map_or(0.0, |s| s.elapsed().as_secs_f64());
                 let rate = if secs > 0.0 { rows as f64 / secs } else { 0.0 };
                 (
-                    format!("Exporting… {rows} row(s) written · {secs:.0} s · {rate:.0} rows/s"),
+                    format!("Exporting… {} written · {secs:.0} s · {rate:.0} rows/s", crate::results::plural(rows, "row")),
                     theme.muted_foreground,
                 )
             }
@@ -462,12 +463,12 @@ impl Render for ExportPanel {
                                         this.update_extension(f, window, cx);
                                     })),
                             )
-                            .child(label("SQL table"))
-                            .child(
-                                div()
-                                    .w(px(150.))
-                                    .child(Input::new(&self.table).small().disabled(!sql_format)),
-                            ),
+                            // Only SQL output names a table: hide it otherwise.
+                            .when(sql_format, |this| {
+                                this.child(label("SQL table")).child(
+                                    div().w(px(150.)).child(Input::new(&self.table).small()),
+                                )
+                            }),
                     )
                     .child(
                         h_flex()
