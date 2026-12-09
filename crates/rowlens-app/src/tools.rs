@@ -30,6 +30,9 @@ pub enum ToolEvent {
     },
     /// The tool's title changed.
     TitleChanged(SharedString),
+    /// The tool started or stopped holding unsaved edits (closing it then
+    /// asks for confirmation).
+    DirtyChanged(bool),
 }
 
 /// One open tool tab.
@@ -42,6 +45,8 @@ pub struct ToolTab {
     /// Short connection badge shown on the tab (`(label, environment)`).
     pub conn_badge: Option<(SharedString, rowlens_core::Environment)>,
     pub view: AnyView,
+    /// Holds unsaved edits: closing the tab asks first.
+    pub dirty: bool,
     pub _subscription: Subscription,
 }
 

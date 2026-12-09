@@ -96,6 +96,12 @@ fn index_of<T: PartialEq>(values: &[T], value: &T) -> Option<IndexPath> {
 pub enum ManagerEvent {
     /// Connect with this configuration (password already resolved).
     Connect(ConnectionConfig),
+    /// An open, unsaved connection (its workspace slot id) was saved as
+    /// `config`: the open session now belongs to the saved connection.
+    Adopted {
+        adhoc: String,
+        config: ConnectionConfig,
+    },
 }
 
 enum Status {
@@ -140,6 +146,11 @@ pub struct ConnectionManager {
     options: std::collections::BTreeMap<String, String>,
     confirm_delete: bool,
     status: Status,
+    /// Open connections that are not saved (opened from a URL): offered
+    /// for saving under the list.
+    unsaved: Vec<ConnectionConfig>,
+    /// The unsaved connection (index into `unsaved`) the form was filled from.
+    adopting: Option<usize>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -244,11 +255,13 @@ impl ConnectionManager {
             ssh_secret: cx.new(|cx| InputState::new(window, cx).masked(true)),
             ssh_key_path: input("~/.ssh/id_ed25519", window, cx),
             statement_timeout: input("none", window, cx),
-            lock_timeout: input("Production: 10", window, cx),
-            idle_tx_timeout: input("Production: 900", window, cx),
+            lock_timeout: input("default", window, cx),
+            idle_tx_timeout: input("default", window, cx),
             options: Default::default(),
             confirm_delete: false,
             status: Status::None,
+            unsaved: Vec::new(),
+            adopting: None,
             _subscriptions: subscriptions,
         };
         this.load_form(&ConnectionConfig::new(DriverKind::Postgres), window, cx);
@@ -270,6 +283,28 @@ impl ConnectionManager {
         }
     }
 
+    /// The open connections that are not saved yet.
+    pub fn set_unsaved(&mut self, unsaved: Vec<ConnectionConfig>, cx: &mut Context<Self>) {
+        self.unsaved = unsaved;
+        self.adopting = None;
+        cx.notify();
+    }
+
+    /// Fill the form with an open, unsaved connection so it can be saved.
+    fn save_unsaved(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(mut config) = self.unsaved.get(ix).cloned() else {
+            return;
+        };
+        if config.name.trim().is_empty() {
+            config.name = config.display_name();
+        }
+        self.editing = None;
+        self.adopting = Some(ix);
+        self.load_form(&config, window, cx);
+        self.status = Status::Ok("Check the details, then press Save.".into());
+        cx.notify();
+    }
+
     pub fn set_status_error(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.status = Status::Error(message.into());
         cx.notify();
@@ -280,6 +315,7 @@ impl ConnectionManager {
             return;
         };
         self.editing = Some(config.id.clone());
+        self.adopting = None;
         self.load_form(&config, window, cx);
         self.status = Status::None;
         cx.notify();
@@ -287,6 +323,7 @@ impl ConnectionManager {
 
     fn new_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.editing = None;
+        self.adopting = None;
         self.load_form(&ConnectionConfig::new(DriverKind::Postgres), window, cx);
         self.status = Status::None;
         cx.notify();
@@ -597,8 +634,18 @@ impl ConnectionManager {
             Ok(id) => {
                 self.editing = Some(id.clone());
                 self.status = Status::Ok(format!("Saved “{}”", config.display_name()).into());
+                let saved = ConnectionConfig { id, ..config };
+                if let Some(ix) = self.adopting.take()
+                    && ix < self.unsaved.len()
+                {
+                    let adhoc = crate::slots::slot_id(&self.unsaved.remove(ix));
+                    cx.emit(ManagerEvent::Adopted {
+                        adhoc,
+                        config: saved.clone(),
+                    });
+                }
                 cx.notify();
-                Some(ConnectionConfig { id, ..config })
+                Some(saved)
             }
             Err(e) => {
                 self.status = Status::Error(e.into());
@@ -825,10 +872,58 @@ impl ConnectionManager {
                                 .p_2()
                                 .text_sm()
                                 .text_color(cx.theme().muted_foreground)
-                                .child("No saved connections yet."),
+                                .child(
+                                    "No saved connections yet. Fill in the form and press Save.",
+                                ),
                         )
                     })
-                    .children(rows),
+                    .children(rows)
+                    .when(!self.unsaved.is_empty(), |this| {
+                        let muted = cx.theme().muted_foreground;
+                        this.child(
+                            div()
+                                .px_2()
+                                .pt_3()
+                                .text_xs()
+                                .text_color(muted)
+                                .child("OPEN BUT NOT SAVED"),
+                        )
+                        .children(self.unsaved.iter().enumerate().map(|(ix, c)| {
+                            h_flex()
+                                .gap_1()
+                                .px_2()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .id(("unsaved-name", ix))
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_sm()
+                                        .child(c.display_name())
+                                        .tooltip({
+                                            let target = c.display_target();
+                                            move |window, cx| {
+                                                gpui_kit::component::tooltip::Tooltip::new(
+                                                    target.clone(),
+                                                )
+                                                .build(window, cx)
+                                            }
+                                        }),
+                                )
+                                .child(
+                                    Button::new(("save-unsaved", ix))
+                                        .cursor_pointer()
+                                        .xsmall()
+                                        .ghost()
+                                        .icon(IconName::Plus)
+                                        .label("Save")
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.save_unsaved(ix, window, cx)
+                                        })),
+                                )
+                        }))
+                    }),
             )
     }
 
@@ -841,10 +936,12 @@ impl ConnectionManager {
                 .gap_3()
                 .child(
                     div()
-                        .w(px(110.))
+                        .w(px(130.))
                         .flex_shrink_0()
                         .text_sm()
                         .text_color(muted)
+                        .whitespace_nowrap()
+                        .truncate()
                         .child(label),
                 )
                 .child(div().flex_1().min_w_0().child(control))
@@ -1029,35 +1126,31 @@ impl ConnectionManager {
             ))
             .when(kind.is_networked(), |this| {
                 let seconds = |input: &Entity<InputState>| {
-                    div()
-                        .w(px(140.))
-                        .child(Input::new(input).small())
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(div().w(px(140.)).child(Input::new(input).small()))
+                        .child(div().text_xs().text_color(muted).child("seconds"))
                         .into_any_element()
                 };
-                this.child(field(
-                    "Statement timeout (s)",
-                    seconds(&self.statement_timeout),
-                ))
-                .child(field("Lock timeout (s)", seconds(&self.lock_timeout)))
-                .when(kind == DriverKind::Postgres, |this| {
-                    this.child(field(
-                        "Idle in transaction (s)",
-                        seconds(&self.idle_tx_timeout),
-                    ))
-                })
-                .child(field(
-                    "",
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(
-                            "Server-side limits for every session. Blank uses the default \
+                this.child(field("Query timeout", seconds(&self.statement_timeout)))
+                    .child(field("Lock timeout", seconds(&self.lock_timeout)))
+                    .when(kind == DriverKind::Postgres, |this| {
+                        this.child(field("Idle tx timeout", seconds(&self.idle_tx_timeout)))
+                    })
+                    .child(field(
+                        "",
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(
+                                "Server-side limits for every session. Blank uses the default \
                                  (Production: lock 10 s, idle transaction 15 min); 0 turns a \
                                  limit off. The lock timeout stops an ALTER from queuing behind \
                                  a lock and stalling the application.",
-                        )
-                        .into_any_element(),
-                ))
+                            )
+                            .into_any_element(),
+                    ))
             })
     }
 

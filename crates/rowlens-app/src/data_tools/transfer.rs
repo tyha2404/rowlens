@@ -113,6 +113,11 @@ impl TransferPanel {
                 .line_number(true)
                 .soft_wrap(false)
                 .language("sql")
+                .placeholder("Preview plan shows the target DDL here.")
+        });
+        // List the source tables right away instead of waiting for a click.
+        cx.defer_in(window, |this: &mut Self, window, cx| {
+            this.load_tables(window, cx)
         });
         Self {
             ctx,
@@ -186,8 +191,8 @@ impl TransferPanel {
                         })
                         .collect();
                     this.status = Status::Info(format!(
-                        "{} table(s); choose the tables to copy.",
-                        this.tables.len()
+                        "{} found; choose the ones to copy.",
+                        crate::results::plural(this.tables.len(), "table")
                     ));
                     if this.run_when_ready {
                         this.run_when_ready = false;
@@ -209,7 +214,18 @@ impl TransferPanel {
             .map(|(n, _)| n.clone())
             .collect();
         if tables.is_empty() {
-            return Err("Load the tables and select at least one.".into());
+            return Err("Select at least one table to transfer.".into());
+        }
+        if self.target.is_current_place(
+            &self.text(&self.database, cx),
+            &self.text(&self.schema, cx),
+            cx,
+        ) {
+            return Err(
+                "The target is the source schema itself: pick another connection, database \
+                 or schema as the target."
+                    .into(),
+            );
         }
         let batch_size: usize = match self.text(&self.batch, cx).parse() {
             Ok(n) if n > 0 => n,
@@ -360,11 +376,13 @@ impl TransferPanel {
                         let rows: u64 = tables.iter().filter_map(|t| t.verified).sum();
                         if ok == tables.len() {
                             Status::Info(format!(
-                                "Transferred {ok} table(s), {rows} row(s), counts verified ({secs:.1} s)."
+                                "Transferred {}, {}, counts verified ({secs:.1} s).",
+                                crate::results::plural(ok, "table"),
+                                crate::results::plural(rows as usize, "row")
                             ))
                         } else {
                             Status::Error(format!(
-                                "{ok} of {} table(s) transferred and verified; see the table list and log ({secs:.1} s).",
+                                "{ok} of {} tables transferred and verified; see the table list and log ({secs:.1} s).",
                                 tables.len()
                             ))
                         }
@@ -482,7 +500,7 @@ impl Render for TransferPanel {
         let busy = self.busy();
         let (status, color) = match &self.status {
             Status::Idle => (
-                "Load the tables of the source schema, choose them, pick the target, Preview plan / Run."
+                "Choose the tables, pick the target, then Preview plan or Run transfer."
                     .to_string(),
                 theme.muted_foreground,
             ),
@@ -604,11 +622,25 @@ impl Render for TransferPanel {
                             .gap_2()
                             .child(div().w(px(56.)).text_sm().font_semibold().child("Source"))
                             .child(
+                                // Same width and frame as the target's connection
+                                // dropdown, so the two rows line up.
                                 div()
-                                    .w(px(220.))
+                                    .w(px(pick::SELECT_WIDE_WIDTH))
+                                    .h(px(24.))
+                                    .px_2()
+                                    .flex()
+                                    .items_center()
+                                    .rounded(theme.radius)
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .bg(theme.muted)
                                     .text_sm()
-                                    .truncate()
-                                    .child(format!("Current: {}", self.ctx.source.display_name())),
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .child(format!("Current: {}", self.ctx.source.display_name())),
+                                    ),
                             )
                             .child(pick::dropdown(
                                 "tr-db-pick",
@@ -697,8 +729,11 @@ impl Render for TransferPanel {
                                     .primary()
                                     .icon(crate::icons::TRANSFER)
                                     .label("Run transfer")
-                                    .disabled(busy)
-                                    .pointer_if(!busy)
+                                    .when(selected == 0, |b| {
+                                        b.tooltip("Select at least one table first")
+                                    })
+                                    .disabled(busy || selected == 0)
+                                    .pointer_if(!busy && selected > 0)
                                     .on_click(
                                         cx.listener(|this, _, window, cx| this.start(window, cx)),
                                     ),

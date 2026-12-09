@@ -504,6 +504,8 @@ impl Row {
 
 pub struct TableDesigner {
     ctx: ToolContext,
+    /// The plan holds statements nobody applied yet.
+    dirty: bool,
     database: Option<String>,
     schema: String,
     /// The table as introspected (editing), `None` for a new table.
@@ -562,6 +564,7 @@ impl TableDesigner {
             preview,
             planned: Ok(Vec::new()),
             applying: false,
+            dirty: false,
             message: None,
             _subscriptions: subscriptions,
         };
@@ -833,6 +836,11 @@ impl TableDesigner {
         };
         self.preview
             .update(cx, |e, cx| e.set_value(text, window, cx));
+        let dirty = matches!(&self.planned, Ok(stmts) if !stmts.is_empty());
+        if dirty != self.dirty {
+            self.dirty = dirty;
+            cx.emit(ToolEvent::DirtyChanged(dirty));
+        }
         cx.notify();
     }
 
@@ -929,6 +937,7 @@ impl TableDesigner {
         } else {
             28.
         };
+        let no_comments = section == Section::Columns && self.ctx.kind() == DriverKind::Sqlite;
         let header = h_flex()
             .gap_2()
             .px_2()
@@ -940,13 +949,25 @@ impl TableDesigner {
             .border_b_1()
             .border_color(border)
             .child(div().w(px(20.)).child("#"))
-            .children(section.inputs().iter().map(|(label, width)| {
-                let label = label.split(" (").next().unwrap_or(label).to_owned();
-                match width {
-                    Some(w) => div().w(px(*w)).child(label),
-                    None => div().flex_1().child(label),
-                }
-            }))
+            .children(
+                section
+                    .inputs()
+                    .iter()
+                    .enumerate()
+                    .map(|(i_ix, (label, width))| {
+                        let label = label.split(" (").next().unwrap_or(label).to_owned();
+                        // SQLite stores no comments: no column for them.
+                        let label = if no_comments && i_ix == 3 {
+                            String::new()
+                        } else {
+                            label
+                        };
+                        match width {
+                            Some(w) => div().w(px(*w)).child(label),
+                            None => div().flex_1().child(label),
+                        }
+                    }),
+            )
             .children(section.flags().iter().map(|f| {
                 div()
                     .w(px(64.))
@@ -991,7 +1012,9 @@ impl TableDesigner {
                         };
                         // Column type: a real dropdown (nothing to type); the
                         // default and the rest are plain text boxes.
-                        if section == Section::Columns && i_ix == 1 {
+                        if no_comments && i_ix == 3 {
+                            div().flex_1()
+                        } else if section == Section::Columns && i_ix == 1 {
                             pick::dropdown(
                                 ("designer-pick", id * 10 + i_ix),
                                 input,
@@ -1175,18 +1198,24 @@ impl Render for TableDesigner {
                             .child("Name"),
                     )
                     .child(div().w(px(220.)).child(Input::new(&self.name).small()))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child("Comment"),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Input::new(&self.comment).small()),
-                    )
+                    .map(|this| {
+                        if self.ctx.kind() == DriverKind::Sqlite {
+                            // SQLite keeps no table comments.
+                            return this.child(div().flex_1());
+                        }
+                        this.child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child("Comment"),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(Input::new(&self.comment).small()),
+                        )
+                    })
                     .when(editing, |this| {
                         this.child(
                             Button::new("designer-reload")
@@ -1248,13 +1277,16 @@ impl Render for TableDesigner {
                 div()
                     .id("designer-form")
                     .flex_1()
-                    .min_h_0()
+                    // In a small window the columns keep room; the preview shrinks.
+                    .min_h(px(150.))
                     .overflow_y_scroll()
                     .child(v_flex().gap_3().p_3().child(tabs).child(section_view)),
             )
             .child(
                 v_flex()
                     .h(px(220.))
+                    .flex_shrink(1.)
+                    .min_h(px(96.))
                     .border_t_1()
                     .border_color(theme.border)
                     .child(

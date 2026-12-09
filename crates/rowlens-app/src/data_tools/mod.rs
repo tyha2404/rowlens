@@ -35,7 +35,9 @@ pub(crate) fn confirm_production(
     on_ok: impl Fn(&mut Window, &mut App) + 'static,
 ) {
     if !production {
-        return on_ok(window, cx);
+        // Deferred: callers are inside their own panel's update, and `on_ok`
+        // updates that panel again (calling it now would panic).
+        return window.defer(cx, move |window, cx| on_ok(window, cx));
     }
     let on_ok = std::rc::Rc::new(on_ok);
     window.open_alert_dialog(cx, move |alert, _, _| {

@@ -389,8 +389,7 @@ pub fn generate_partitioned_table_ddl(
         out.push(';');
         if dialect == Dialect::Postgres {
             for part in &p.partitions {
-                out.push('\n');
-                out.push_str(&pg_partition_stmt(schema, &target, part));
+                pg_partition_stmts(schema, &target, part, &mut out);
             }
         }
     }
@@ -420,69 +419,116 @@ pub fn generate_partitioned_table_ddl(
     out
 }
 
-/// ` PARTITION BY …` (and, on MySQL, the partition list) of a `CREATE TABLE`.
+/// ` PARTITION BY …` (and, on MySQL, the sub-partitioning and the
+/// partition list, sub-partitions named) of a `CREATE TABLE`.
 fn partition_by_clause(dialect: Dialect, p: &Partitioning) -> String {
     let mut out = format!(" PARTITION BY {} ({})", p.method, p.key.trim());
     if dialect == Dialect::MySql {
+        if let Some(sub) = &p.subpartition {
+            out.push_str(&format!(" SUBPARTITION BY {sub}"));
+        }
         let defs: Vec<String> = p
             .partitions
             .iter()
             .map(|part| {
                 let bound = if part.bound.is_empty() { "" } else { " " };
+                let subs = if p.subpartition.is_some() && !part.children.is_empty() {
+                    let names: Vec<String> = part
+                        .children
+                        .iter()
+                        .map(|c| format!("SUBPARTITION {}", quote_ident(dialect, &c.name)))
+                        .collect();
+                    format!(" ({})", names.join(", "))
+                } else {
+                    String::new()
+                };
                 format!(
-                    "    PARTITION {}{bound}{}",
+                    "    PARTITION {}{bound}{}{subs}",
                     quote_ident(dialect, &part.name),
                     part.bound
                 )
             })
             .collect();
-        if !defs.is_empty() && p.subpartition.is_none() {
+        if !defs.is_empty() {
             out.push_str(&format!(" (\n{}\n)", defs.join(",\n")));
         }
     }
     out
 }
 
-fn pg_partition_stmt(schema: Option<&str>, parent: &str, part: &Partition) -> String {
+/// `CREATE TABLE … PARTITION OF parent …` for `part`, then for its own
+/// partitions (a partition partitioned again), each on a new line.
+fn pg_partition_stmts(schema: Option<&str>, parent: &str, part: &Partition, out: &mut String) {
     let name = match part.name.split_once('.') {
         Some((s, n)) => qual_name(Dialect::Postgres, Some(s), n),
         None => qual_name(Dialect::Postgres, schema, &part.name),
     };
-    let mut out = format!("CREATE TABLE {name} PARTITION OF {parent} {}", part.bound);
+    out.push('\n');
+    out.push_str(&format!(
+        "CREATE TABLE {name} PARTITION OF {parent} {}",
+        part.bound
+    ));
     if let Some(by) = &part.partitioned_by {
         out.push_str(&format!(" PARTITION BY {by}"));
     }
     out.push(';');
-    out
+    for child in &part.children {
+        pg_partition_stmts(schema, &name, child, out);
+    }
 }
 
-/// A comment block with the row estimate and size of every partition.
+/// A comment block with the row estimate and size of every partition,
+/// sub-partitions indented under their parent.
 fn partition_summary(p: &Partitioning) -> String {
+    let count = p.partitions.len();
+    let nested = count_nested(&p.partitions) - count;
     let mut out = format!(
-        "\n\n-- Partitioned by {} ({}){}: {} partition(s)",
+        "\n\n-- Partitioned by {} ({}){}: {count} partition{}{}",
         p.method,
         p.key.trim(),
         p.subpartition
             .as_ref()
             .map(|s| format!(", subpartitioned by {s}"))
             .unwrap_or_default(),
-        p.partitions.len()
+        if count == 1 { "" } else { "s" },
+        match nested {
+            0 => String::new(),
+            1 => " (+1 sub-partition)".into(),
+            n => format!(" (+{n} sub-partitions)"),
+        }
     );
-    for part in &p.partitions {
-        let rows = part
-            .rows
-            .map(|r| format!("~{r} rows"))
-            .unwrap_or_else(|| "rows unknown".into());
+    summary_lines(&p.partitions, 1, &mut out);
+    out
+}
+
+fn count_nested(parts: &[Partition]) -> usize {
+    parts.iter().map(|p| 1 + count_nested(&p.children)).sum()
+}
+
+fn summary_lines(parts: &[Partition], depth: usize, out: &mut String) {
+    for part in parts {
+        let rows = match part.rows {
+            Some(1) => "~1 row".to_string(),
+            Some(r) => format!("~{r} rows"),
+            None => "rows unknown".into(),
+        };
         let size = part
             .size_bytes
             .map(|b| format!(", {}", human_bytes(b)))
             .unwrap_or_default();
+        let by = part
+            .partitioned_by
+            .as_ref()
+            .map(|b| format!(", partitioned by {b}"))
+            .unwrap_or_default();
         out.push_str(&format!(
-            "\n--   {}: {rows}{size}",
-            line_comment_text(&part.name)
+            "\n--{} {}: {rows}{size}{}",
+            "  ".repeat(depth),
+            line_comment_text(&part.name),
+            line_comment_text(&by)
         ));
+        summary_lines(&part.children, depth + 1, out);
     }
-    out
 }
 
 fn human_bytes(b: i64) -> String {
@@ -581,6 +627,15 @@ pub fn generate_dump_ddl(
         }
     }
     (header, footer)
+}
+
+/// The views of a dump, run after the tables are filled: one `CREATE VIEW`
+/// per view, in the given order, each followed by a blank line.
+pub fn generate_dump_views(dialect: Dialect, schema: Option<&str>, views: &[View]) -> String {
+    views
+        .iter()
+        .map(|v| format!("{}\n\n", generate_view_ddl(dialect, schema, v)))
+        .collect()
 }
 
 /// `DROP TABLE` with dialect-correct quoting.

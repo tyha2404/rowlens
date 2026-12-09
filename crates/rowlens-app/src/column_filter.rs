@@ -297,8 +297,8 @@ impl Render for ColumnFilterEditor {
                     )
                     .child(div().flex_1())
                     .child(div().text_color(muted).child(format!(
-                        "{} value(s){}",
-                        self.values.len(),
+                        "{}{}",
+                        crate::results::plural(self.values.len(), "value"),
                         if self.truncated { ", first shown" } else { "" }
                     ))),
             )

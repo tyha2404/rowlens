@@ -86,14 +86,15 @@ impl DataComparePanel {
                     .default_value(value.to_owned())
             })
         };
-        let keys = field("key columns (default: primary key)", "", window, cx);
+        let keys = field("key: primary key", "", window, cx);
         let cap = field("detail cap", "100000", window, cx);
-        let file = field("File (optional: else a save dialog)", "", window, cx);
+        let file = field("file path (or pick on Save)", "", window, cx);
         let script = cx.new(|cx| {
             EditorState::new(window, cx)
                 .line_number(true)
                 .soft_wrap(false)
                 .language("sql")
+                .placeholder("The sync script appears here after Compare.")
         });
         Self {
             source,
@@ -124,6 +125,13 @@ impl DataComparePanel {
     }
 
     fn compare(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.source.same_place(&self.target, cx) {
+            self.status = Status::Error(
+                "Source and target are the same table: pick another target to compare with.".into(),
+            );
+            cx.notify();
+            return;
+        }
         let resolved = (self.source.resolve(cx), self.target.resolve(cx));
         let (src, tgt) = match resolved {
             (
@@ -262,12 +270,12 @@ impl DataComparePanel {
                 Ok((outcome, script)) => {
                     let c = &outcome.counts;
                     this.status = Status::Info(format!(
-                        "{} equal · {} only in source · {} only in target · {} different · {} duplicate key(s) — {:.1} s{}",
+                        "{} equal · {} only in source · {} only in target · {} different · {} — {:.1} s{}",
                         c.equal,
                         c.only_in_source,
                         c.only_in_target,
                         c.different,
-                        c.duplicates,
+                        crate::results::plural(c.duplicates, "duplicate key"),
                         outcome.elapsed.as_secs_f64(),
                         if outcome.truncated { " — detail cap reached: the grids and script are partial" } else { "" }
                     ));
@@ -376,10 +384,10 @@ impl Render for DataComparePanel {
                     (Some(p), Some(t)) => {
                         use std::sync::atomic::Ordering::Relaxed;
                         format!(
-                            "{s} {} source / {} target row(s) read · {} difference(s) · {:.0} s",
+                            "{s} {} source / {} target rows read · {} · {:.0} s",
                             p.source_rows.load(Relaxed),
                             p.target_rows.load(Relaxed),
-                            p.different.load(Relaxed),
+                            crate::results::plural(p.different.load(Relaxed), "difference"),
                             t.elapsed().as_secs_f64()
                         )
                     }
@@ -413,7 +421,10 @@ impl Render for DataComparePanel {
                 o.counts.target_rows,
                 o.key_names.join(", "),
                 if o.truncated {
-                    format!(" · kept {kept} differing row(s) (detail cap)")
+                    format!(
+                        " · kept {} (detail cap)",
+                        crate::results::plural(kept, "differing row")
+                    )
                 } else {
                     String::new()
                 }

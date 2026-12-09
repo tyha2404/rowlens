@@ -402,7 +402,10 @@ pub async fn run(
             }
         }
         if added > 0 {
-            state.say(format!("added {added} foreign key(s)"));
+            state.say(format!(
+                "added {}",
+                crate::results::plural(added, "foreign key")
+            ));
         }
     }
     Ok(())

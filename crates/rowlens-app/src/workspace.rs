@@ -68,7 +68,7 @@ use crate::slots::{ConnectionSlot, ExplorerSlot, ExplorerSlotState, SourceState,
 use crate::tools::{ToolContext, ToolEvent, ToolTab};
 use crate::{
     AddBookmark, AskAi, CancelQuery, CloseConsole, ExplainAnalyze, ExplainQuery, FormatSql,
-    NewConsole, OpenSettings, RenameSymbol, RunScript, RunStatement, ShowHistory,
+    NewConsole, OpenSettings, Quit, RenameSymbol, RunScript, RunStatement, ShowHistory,
 };
 
 /// The window size is saved this long after the last resize.
@@ -78,27 +78,33 @@ const AUTOSAVE_DELAY: Duration = Duration::from_millis(800);
 
 const WELCOME_SQL: &str = concat!(
     "-- Welcome to Rowlens.\n",
-    "-- Pick a connection in the toolbar (or create one with Connections).\n",
-    "--   ",
+    "-- Pick a connection in the Database Explorer on the left,\n",
+    "-- or add one with Connections.\n",
+    "--\n",
+    "-- ",
     crate::primary_label!("Enter"),
-    "        run the statement at the cursor (or the selection)\n",
-    "--   ",
+    ": run the statement at the cursor (or the selection)\n",
+    "-- ",
     crate::primary_label!("Shift+Enter"),
-    "  run the whole script\n",
-    "--   ",
+    ": run the whole script\n",
+    "-- ",
     crate::primary_label!("."),
-    "            cancel        ",
+    ": cancel the running statement\n",
+    "-- ",
     crate::primary_label!("T"),
     " / ",
     crate::primary_label!("W"),
-    "  new / close console\n",
-    "--   Ctrl+Space        completion    ",
+    ": new / close console\n",
+    "-- Ctrl+Space or Alt+Space: completion\n",
+    "-- ",
     crate::primary_label!("Alt+E"),
-    "       query history\n\n",
+    ": query history\n\n",
     "SELECT 1 AS hello;\n",
 );
 
 pub struct Workspace {
+    /// The user already agreed to quit with unsaved work.
+    quit_confirmed: bool,
     connections: Entity<Connections>,
     manager: Entity<ConnectionManager>,
     explorer: Entity<Explorer>,
@@ -241,10 +247,14 @@ impl Workspace {
             cx.subscribe_in(
                 &manager,
                 window,
-                |this, _, event: &ManagerEvent, window, cx| {
-                    let ManagerEvent::Connect(config) = event;
-                    window.close_dialog(cx);
-                    this.connect_with(config.clone(), window, cx);
+                |this, _, event: &ManagerEvent, window, cx| match event {
+                    ManagerEvent::Connect(config) => {
+                        window.close_dialog(cx);
+                        this.connect_with(config.clone(), window, cx);
+                    }
+                    ManagerEvent::Adopted { adhoc, config } => {
+                        this.adopt_slot(adhoc, config.clone(), cx);
+                    }
                 },
             ),
             cx.subscribe_in(
@@ -287,6 +297,7 @@ impl Workspace {
         ];
 
         let mut this = Self {
+            quit_confirmed: false,
             connections,
             manager,
             explorer,
@@ -311,6 +322,11 @@ impl Workspace {
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         };
+        let weak = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            weak.update(cx, |ws, cx| ws.confirm_quit(window, cx))
+                .unwrap_or(true)
+        });
         this._subscriptions.push(cx.on_app_quit(|this, cx| {
             // A pending autosave would be lost on quit: write now.
             this.autosave = None;
@@ -357,7 +373,8 @@ impl Workspace {
                     .read(cx)
                     .list()
                     .into_iter()
-                    .find(|c| c.identity() == ident)
+                    // Also the saved twin of a URL it was opened from.
+                    .find(|c| c.identity() == ident || adhoc_identity(c) == ident)
                     .map(|c| c.id.clone())
             });
             let binding = if console.pinned {
@@ -386,10 +403,10 @@ impl Workspace {
             .and_then(|c| c.read(cx).slot_id.clone());
         this.sync_explorer_slots(cx);
         this.sync_focus(cx);
-        if this.consoles.is_empty() {
-            // Keep Workspace keybindings (Cmd/Ctrl+T) live with no editor focused.
-            this.focus.focus(window, cx);
-        }
+        // Start with the workspace focused: its keybindings (Cmd/Ctrl+T) are
+        // live, and a dialog closed later hands focus back here instead of
+        // to the first toolbar button.
+        this.focus.focus(window, cx);
 
         if let Some(e) = cx.try_global::<settings::SettingsLoadError>() {
             let message = format!("Settings could not be read, defaults are in use: {}", e.0);
@@ -403,7 +420,25 @@ impl Workspace {
             cx.defer_in(
                 window,
                 move |this, window, cx| match ConnectionConfig::from_url(&url) {
-                    Ok(config) => this.connect_with(config, window, cx),
+                    Ok(config) => {
+                        // The same place is already saved: open that one, so
+                        // the tree does not list it twice.
+                        let saved = this
+                            .connections
+                            .read(cx)
+                            .list()
+                            .into_iter()
+                            .find(|c| {
+                                c.kind == config.kind
+                                    && c.display_target() == config.display_target()
+                                    && (!c.kind.is_networked() || c.remember_password)
+                            })
+                            .map(|c| c.id.clone());
+                        match saved {
+                            Some(id) => this.connect_by_id(&id, window, cx),
+                            None => this.connect_with(config, window, cx),
+                        }
+                    }
                     Err(e) => {
                         window.push_notification(
                             Notification::error(format!("ROWLENS_DATABASE_URL: {e}")),
@@ -664,6 +699,19 @@ impl Workspace {
             .collect()
     }
 
+    fn activate_tool(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if ix >= self.tools.len() {
+            return;
+        }
+        self.active_tool = Some(ix);
+        if let Some(cid) = self.tools.get(ix).and_then(|t| t.conn_id.clone()) {
+            self.active_conn = Some(cid.clone());
+            self.explorer
+                .update(cx, |e, cx| e.follow_console(Some(cid), None, None, cx));
+        }
+        cx.notify();
+    }
+
     fn activate(&mut self, ix: usize, cx: &mut Context<Self>) {
         self.active_tool = None;
         if self.consoles.is_empty() {
@@ -706,35 +754,121 @@ impl Workspace {
         self.ai.update(cx, |a, cx| a.set_target(ctx, database, cx));
     }
 
-    /// Close a console, confirming first if it holds an open transaction.
+    /// What would be lost by quitting now, as a sentence (`None`: nothing).
+    fn unsaved_work(&self, cx: &App) -> Option<String> {
+        let mut parts = Vec::new();
+        let edits: usize = self
+            .consoles
+            .iter()
+            .map(|c| c.read(cx).pending_edits(cx))
+            .sum();
+        if edits > 0 {
+            parts.push(format!(
+                "{} in result grids",
+                crate::results::plural(edits, "unsaved change")
+            ));
+        }
+        let txs = self
+            .consoles
+            .iter()
+            .filter(|c| c.read(cx).in_transaction())
+            .count();
+        if txs > 0 {
+            parts.push(crate::results::plural(txs, "open transaction"));
+        }
+        let tools = self.tools.iter().filter(|t| t.dirty).count();
+        if tools > 0 {
+            parts.push(format!(
+                "{} with unapplied changes",
+                crate::results::plural(tools, "tab")
+            ));
+        }
+        (!parts.is_empty()).then(|| parts.join(", "))
+    }
+
+    /// Whether the app may quit now; otherwise ask first and quit when the
+    /// user agrees.
+    fn confirm_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.quit_confirmed {
+            return true;
+        }
+        let Some(lost) = self.unsaved_work(cx) else {
+            return true;
+        };
+        let this = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let this = this.clone();
+            alert
+                .ok_variant(ButtonVariant::Danger)
+                .title("Quit with unsaved work?")
+                .description(format!(
+                    "There are {lost}. Quitting discards the changes and rolls open \
+                     transactions back."
+                ))
+                .show_cancel(true)
+                .ok_text("Discard and quit")
+                .on_ok(move |_, _, cx| {
+                    this.update(cx, |ws, _| ws.quit_confirmed = true).ok();
+                    cx.quit();
+                    true
+                })
+        });
+        false
+    }
+
+    /// Close a console, confirming first if it holds an open transaction
+    /// or unsaved grid edits.
     fn close_console(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(console) = self.consoles.get(ix).cloned() else {
             return;
         };
-        if console.read(cx).in_transaction() {
-            let this = cx.entity().downgrade();
-            let title = console.read(cx).title.clone();
-            window.open_alert_dialog(cx, move |alert, _, _| {
-                let this = this.clone();
-                let console = console.clone();
-                alert
-                    .ok_variant(ButtonVariant::Danger)
-                    .title("Uncommitted transaction")
-                    .description(format!(
-                        "“{title}” has an open transaction. Closing it rolls the changes back."
-                    ))
-                    .show_cancel(true)
-                    .ok_text("Roll back and close")
-                    .on_ok(move |_, window, cx| {
-                        let console = console.clone();
-                        this.update(cx, |ws, cx| ws.remove_console(&console, window, cx))
-                            .ok();
-                        true
-                    })
-            });
-        } else {
-            self.remove_console(&console, window, cx);
-        }
+        let (in_tx, pending, title) = {
+            let c = console.read(cx);
+            (c.in_transaction(), c.pending_edits(cx), c.title.clone())
+        };
+        let (heading, description, ok_text) = match (in_tx, pending) {
+            (false, 0) => return self.remove_console(&console, window, cx),
+            (true, 0) => (
+                "Uncommitted transaction",
+                format!("“{title}” has an open transaction. Closing it rolls the changes back."),
+                "Roll back and close",
+            ),
+            (false, n) => (
+                "Discard unsaved changes?",
+                format!(
+                    "“{title}” has {} (not submitted). Closing it discards {}.",
+                    crate::results::plural(n, "unsaved change"),
+                    if n == 1 { "it" } else { "them" }
+                ),
+                "Discard and close",
+            ),
+            (true, n) => (
+                "Discard unsaved work?",
+                format!(
+                    "“{title}” has an open transaction and {}. \
+                     Closing it rolls the transaction back and discards the changes.",
+                    crate::results::plural(n, "unsaved change")
+                ),
+                "Discard and close",
+            ),
+        };
+        let this = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let this = this.clone();
+            let console = console.clone();
+            alert
+                .ok_variant(ButtonVariant::Danger)
+                .title(heading)
+                .description(description.clone())
+                .show_cancel(true)
+                .ok_text(ok_text)
+                .on_ok(move |_, window, cx| {
+                    let console = console.clone();
+                    this.update(cx, |ws, cx| ws.remove_console(&console, window, cx))
+                        .ok();
+                    true
+                })
+        });
     }
 
     fn remove_console(
@@ -895,6 +1029,12 @@ impl Workspace {
                         cx.notify();
                     }
                 }
+                ToolEvent::DirtyChanged(dirty) => {
+                    if let Some(tab) = this.tools.iter_mut().find(|t| t.key == tool_key) {
+                        tab.dirty = *dirty;
+                        cx.notify();
+                    }
+                }
             },
         );
         self.tools.push(ToolTab {
@@ -903,13 +1043,49 @@ impl Workspace {
             conn_id,
             conn_badge,
             view: view.into(),
+            dirty: false,
             _subscription: subscription,
         });
         self.active_tool = Some(self.tools.len() - 1);
         cx.notify();
     }
 
-    fn close_tool(&mut self, ix: usize, cx: &mut Context<Self>) {
+    /// Close a tool tab, confirming first if it holds unsaved edits.
+    fn close_tool(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tools.get(ix) else {
+            return;
+        };
+        if !tab.dirty {
+            return self.remove_tool(ix, cx);
+        }
+        let key = tab.key.clone();
+        let title = tab.title.clone();
+        let this = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let this = this.clone();
+            let key = key.clone();
+            alert
+                .ok_variant(ButtonVariant::Danger)
+                .title("Discard unsaved changes?")
+                .description(format!(
+                    "“{title}” has changes that were not applied. Closing it discards them."
+                ))
+                .show_cancel(true)
+                .ok_text("Discard and close")
+                .on_ok(move |_, _, cx| {
+                    let key = key.clone();
+                    this.update(cx, |ws, cx| {
+                        if let Some(ix) = ws.tools.iter().position(|t| t.key == key) {
+                            ws.remove_tool(ix, cx);
+                        }
+                    })
+                    .ok();
+                    true
+                })
+        });
+    }
+
+    fn remove_tool(&mut self, ix: usize, cx: &mut Context<Self>) {
         if ix >= self.tools.len() {
             return;
         }
@@ -1251,7 +1427,14 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let unsaved: Vec<ConnectionConfig> = self
+            .adhoc_order
+            .iter()
+            .filter_map(|id| self.slots.get(id))
+            .map(|slot| slot.config().clone())
+            .collect();
         self.manager.update(cx, |m, cx| {
+            m.set_unsaved(unsaved, cx);
             m.show(id, window, cx);
             if let Some(e) = error {
                 m.set_status_error(e, cx);
@@ -1585,6 +1768,41 @@ impl Workspace {
         self.explorer.update(cx, |e, cx| e.reset_connection(id, cx));
     }
 
+    /// An open ad-hoc connection was saved: move its live session, consoles
+    /// and focus to the saved connection, so the tree shows it once.
+    fn adopt_slot(&mut self, adhoc: &str, config: ConnectionConfig, cx: &mut Context<Self>) {
+        let Some(mut slot) = self.slots.remove(adhoc) else {
+            return;
+        };
+        self.adhoc_order.retain(|id| id != adhoc);
+        let new_id = slot_id(&config);
+        // The saved list may already have made an empty slot for it.
+        if let Some(empty) = self.slots.remove(&new_id) {
+            empty.databases.update(cx, |d, cx| d.set_source(None, cx));
+        }
+        slot.id = new_id.clone();
+        let identity = config.identity();
+        slot.config = config;
+        self.slots.insert(new_id.clone(), slot);
+        for console in &self.consoles {
+            console.update(cx, |c, _| {
+                if c.slot_id.as_deref() == Some(adhoc) {
+                    c.slot_id = Some(new_id.clone());
+                    // Restored next time by the saved connection's identity.
+                    c.connection = Some(identity.clone());
+                }
+            });
+        }
+        if self.active_conn.as_deref() == Some(adhoc) {
+            self.active_conn = Some(new_id.clone());
+        }
+        self.explorer
+            .update(cx, |e, cx| e.rename_connection(adhoc, &new_id, cx));
+        self.sync_explorer_slots(cx);
+        self.sync_focus(cx);
+        cx.notify();
+    }
+
     fn ensure_slot(
         &mut self,
         config: ConnectionConfig,
@@ -1727,15 +1945,19 @@ impl Workspace {
 
     fn open_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let connection_id = self.active_config().map(|c| c.id.clone());
-        self.history_panel
-            .update(cx, |p, cx| p.show(connection_id, window, cx));
         let panel = self.history_panel.clone();
-        window.open_dialog(cx, move |dialog, _, _| {
-            dialog
-                .title("Query History")
-                .w(px(960.))
-                .child(panel.clone())
+        // Open first: the dialog remembers what had focus, to give it back on
+        // close. `show` focuses the search box, which must not be that.
+        window.open_dialog(cx, {
+            let panel = panel.clone();
+            move |dialog, _, _| {
+                dialog
+                    .title("Query History")
+                    .w(px(960.))
+                    .child(panel.clone())
+            }
         });
+        panel.update(cx, |p, cx| p.show(connection_id, window, cx));
     }
 
     /// Show the rows of one partition of `table`. On PostgreSQL a partition
@@ -1933,6 +2155,10 @@ impl Workspace {
                 crate::pick::action_menu("tools-menu", crate::icons::TOOLS, "Tools").dropdown_menu(
                     move |mut menu, _, _| {
                         for (label, icon, open) in TOOL_ENTRIES {
+                            if *label == "ER Diagram" {
+                                // The tools of the active database follow.
+                                menu = menu.separator();
+                            }
                             let ws = ws.clone();
                             menu = menu.item(PopupMenuItem::new(*label).icon(*icon).on_click(
                                 move |_, window, cx| {
@@ -2069,6 +2295,9 @@ impl Workspace {
                 .when(!active, |this| this.text_color(theme.muted_foreground))
                 .children(badge.and_then(|(_, env)| environment_tag(*env, cx)))
                 .child(tool.title.clone())
+                .when(tool.dirty, |t| {
+                    t.child(div().size_1p5().rounded_full().bg(theme.warning))
+                })
                 .when_some(badge, |this, (name, _)| {
                     this.child(
                         div()
@@ -2083,23 +2312,15 @@ impl Workspace {
                         .xsmall()
                         .ghost()
                         .icon(IconName::Close)
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
-                            this.close_tool(ix, cx);
+                            this.close_tool(ix, window, cx);
                         })),
                 )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.active_tool = Some(ix);
-                    if let Some(cid) = this.tools.get(ix).and_then(|t| t.conn_id.clone()) {
-                        this.active_conn = Some(cid.clone());
-                        this.explorer
-                            .update(cx, |e, cx| e.follow_console(Some(cid), None, None, cx));
-                    }
-                    cx.notify();
-                }))
+                .on_click(cx.listener(move |this, _, _, cx| this.activate_tool(ix, cx)))
                 .on_mouse_up(
                     MouseButton::Middle,
-                    cx.listener(move |this, _, _, cx| this.close_tool(ix, cx)),
+                    cx.listener(move |this, _, window, cx| this.close_tool(ix, window, cx)),
                 )
         });
 
@@ -2132,7 +2353,64 @@ impl Workspace {
                     .children(tabs.map(|t| t.flex_shrink_0()))
                     .children(tool_tabs.map(|t| t.flex_shrink_0())),
             )
+            .child(self.render_tab_list(cx))
             .into_any_element()
+    }
+
+    /// Every open tab in one menu, so tabs scrolled past the edge of a
+    /// narrow window stay one click away.
+    fn render_tab_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let consoles: Vec<(usize, SharedString, bool)> = self
+            .consoles
+            .iter()
+            .enumerate()
+            .map(|(ix, c)| {
+                let active = self.active_tool.is_none() && self.active == ix;
+                (ix, c.read(cx).title.clone(), active)
+            })
+            .collect();
+        let tools: Vec<(usize, SharedString, bool)> = self
+            .tools
+            .iter()
+            .enumerate()
+            .map(|(ix, t)| (ix, t.title.clone(), self.active_tool == Some(ix)))
+            .collect();
+        let this = cx.entity().downgrade();
+        div()
+            .flex_shrink_0()
+            .px_1()
+            .border_l_1()
+            .border_color(cx.theme().border)
+            .child(
+                Button::new("all-tabs")
+                    .cursor_pointer()
+                    .xsmall()
+                    .ghost()
+                    .icon(IconName::ChevronDown)
+                    .tooltip("All open tabs")
+                    .dropdown_menu(move |mut menu, _, _| {
+                        for (ix, title, active) in consoles.clone() {
+                            let this = this.clone();
+                            menu = menu.item(PopupMenuItem::new(title).checked(active).on_click(
+                                move |_, _, cx| {
+                                    this.update(cx, |ws, cx| ws.activate(ix, cx)).ok();
+                                },
+                            ));
+                        }
+                        if !consoles.is_empty() && !tools.is_empty() {
+                            menu = menu.separator();
+                        }
+                        for (ix, title, active) in tools.clone() {
+                            let this = this.clone();
+                            menu = menu.item(PopupMenuItem::new(title).checked(active).on_click(
+                                move |_, _, cx| {
+                                    this.update(cx, |ws, cx| ws.activate_tool(ix, cx)).ok();
+                                },
+                            ));
+                        }
+                        menu
+                    }),
+            )
     }
 
     fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2173,14 +2451,35 @@ impl Workspace {
                     );
                     (text, theme.warning)
                 } else {
-                    crumbs.push((config.display_name(), conn_id));
-                    if let Some(db) = db {
-                        crumbs.push((short_database_name(&db), None));
+                    let name = config.display_name();
+                    if let Some(db) = db.map(|db| short_database_name(&db))
+                        && db != name
+                    {
+                        crumbs.push((name, conn_id));
+                        crumbs.push((db, None));
+                    } else {
+                        crumbs.push((name, conn_id));
                     }
-                    if let Some(table) = active_console.and_then(|c| c.table.clone()) {
+                    // The tab's table, unless its rows came from another
+                    // connection (a tab restored from an earlier session).
+                    // (A tab opened from a URL also belongs to its saved twin.)
+                    let foreign = active_console.is_some_and(|c| {
+                        c.table.is_some()
+                            && c.connection.as_deref().is_some_and(|ident| {
+                                ident != config.identity() && ident != adhoc_identity(config)
+                            })
+                    });
+                    if let Some(table) = active_console
+                        .filter(|_| !foreign)
+                        .and_then(|c| c.table.clone())
+                    {
                         crumbs.push((table, None));
                     }
-                    suffix = Some(format!("— {version}"));
+                    suffix = Some(if foreign {
+                        format!("— {version} · this tab is from another connection")
+                    } else {
+                        format!("— {version}")
+                    });
                     (String::new(), theme.success)
                 }
             }
@@ -2519,8 +2818,9 @@ impl Workspace {
 
 type OpenTool = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
 
-/// Entries of the toolbar's Tools menu (server-wide, global, and cross-DB tools).
-/// DB/Schema/Table-scoped tools live in the Explorer right-click menu.
+/// Entries of the toolbar's Tools menu. Database-scoped tools work on the
+/// active console's database; the Explorer's right-click menu offers them
+/// for any database, schema or table.
 const TOOL_ENTRIES: &[(&str, IconName, OpenTool)] = &[
     (
         "Dashboard",
@@ -2548,7 +2848,61 @@ const TOOL_ENTRIES: &[(&str, IconName, OpenTool)] = &[
         crate::icons::TRANSFER,
         Workspace::open_data_transfer,
     ),
+    (
+        "ER Diagram",
+        crate::icons::ER_DIAGRAM,
+        Workspace::tools_er_diagram,
+    ),
+    (
+        "Query Builder",
+        crate::icons::QUERY_BUILDER,
+        Workspace::tools_query_builder,
+    ),
+    (
+        "Import Data…",
+        crate::icons::IMPORT,
+        Workspace::tools_import,
+    ),
+    ("Dump / Backup…", crate::icons::DUMP, Workspace::tools_dump),
+    ("Restore…", crate::icons::RESTORE, Workspace::tools_restore),
 ];
+
+/// Tools menu entries that act on the active console's database (the
+/// explorer's right-click menu offers the same for any database).
+impl Workspace {
+    fn tools_database(&self, cx: &App) -> Option<String> {
+        self.active_console()
+            .and_then(|c| c.read(cx).effective_database(cx))
+    }
+
+    fn tools_er_diagram(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let database = self.tools_database(cx);
+        self.open_diagram_for(database, window, cx);
+    }
+
+    fn tools_query_builder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        crate::query_builder_view::open_query_builder(self, window, cx);
+    }
+
+    fn tools_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_import(window, cx);
+    }
+
+    fn tools_dump(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let database = self.tools_database(cx);
+        let request = crate::dump_view::DumpRequest {
+            database,
+            schema: None,
+            tables: Vec::new(),
+        };
+        self.open_dump(request, window, cx);
+    }
+
+    fn tools_restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let database = self.tools_database(cx);
+        self.open_restore(crate::restore_view::RestoreRequest { database }, window, cx);
+    }
+}
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2587,9 +2941,14 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings(window, cx)),
             )
+            .on_action(cx.listener(|this, _: &Quit, window, cx| {
+                if this.confirm_quit(window, cx) {
+                    cx.quit();
+                }
+            }))
             .on_action(cx.listener(
                 |this, _: &CloseConsole, window, cx| match this.active_tool {
-                    Some(ix) => this.close_tool(ix, cx),
+                    Some(ix) => this.close_tool(ix, window, cx),
                     None => this.close_console(this.active, window, cx),
                 },
             ))
@@ -2691,6 +3050,15 @@ fn short_database_name(db: &str) -> String {
         return name.to_string_lossy().into_owned();
     }
     db.to_owned()
+}
+
+/// The identity `config` would have if it were opened from a URL, unsaved.
+fn adhoc_identity(config: &ConnectionConfig) -> String {
+    ConnectionConfig {
+        id: String::new(),
+        ..config.clone()
+    }
+    .identity()
 }
 
 #[cfg(test)]

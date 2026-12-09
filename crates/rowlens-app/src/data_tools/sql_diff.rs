@@ -425,7 +425,10 @@ impl SqlDiffPanel {
                     div()
                         .p_1()
                         .text_color(theme.muted_foreground)
-                        .child(format!("… {more} more row(s) not shown")),
+                        .child(format!(
+                            "… {} not shown",
+                            crate::results::plural(more, "more row")
+                        )),
                 )
             }))
             .into_any_element()
@@ -440,7 +443,10 @@ impl Render for SqlDiffPanel {
             if a + r + c == 0 {
                 "No differences.".to_string()
             } else {
-                format!("{a} added · {r} removed · {c} changed line(s)")
+                format!(
+                    "{a} added · {r} removed · {}",
+                    crate::results::plural(c, "changed line")
+                )
             }
         });
         let ignore = self.ignore_whitespace;

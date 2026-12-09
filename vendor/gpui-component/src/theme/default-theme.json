@@ -134,10 +134,12 @@
             "color": "#C5060B"
           },
           "comment": {
-            "color": "#007fff"
+            "color": "#8C8C8C",
+            "font_style": "italic"
           },
           "comment.doc": {
-            "color": "#007fff"
+            "color": "#8C8C8C",
+            "font_style": "italic"
           },
           "constant": {
             "color": "#C5060B"
@@ -169,7 +171,7 @@
             "font_style": "italic"
           },
           "number": {
-            "color": "#0433ff"
+            "color": "#B35C00"
           },
           "string": {
             "color": "#036A07"
@@ -348,10 +350,12 @@
             "color": "#CC9E00"
           },
           "comment": {
-            "color": "#9D9D9D"
+            "color": "#9D9D9D",
+            "font_style": "italic"
           },
           "comment.doc": {
-            "color": "#9D9D9D"
+            "color": "#9D9D9D",
+            "font_style": "italic"
           },
           "constant": {
             "color": "#CC9E00"
@@ -383,7 +387,7 @@
             "font_style": "italic"
           },
           "number": {
-            "color": "#CC9E00"
+            "color": "#F78C6C"
           },
           "string": {
             "color": "#A3E09F"

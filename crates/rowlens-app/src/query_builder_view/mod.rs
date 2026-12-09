@@ -178,6 +178,7 @@ impl QueryBuilderPanel {
                 .line_number(false)
                 .soft_wrap(true)
                 .language("sql")
+                .placeholder("Click a table on the left, or type a SELECT and press Parse.")
         });
         let subscriptions = vec![
             cx.subscribe_in(
@@ -190,6 +191,12 @@ impl QueryBuilderPanel {
                 },
             ),
             crate::live_input::on_text_change(&table_filter, window, cx, |_, _, _, cx| cx.notify()),
+            // "Send to console" follows whether there is SQL to send.
+            cx.subscribe_in(&sql, window, |_, _, event: &InputEvent, _, cx| {
+                if let InputEvent::Change = event {
+                    cx.notify();
+                }
+            }),
             cx.subscribe_in(&limit, window, |this, _, event: &InputEvent, window, cx| {
                 if let InputEvent::Change = event {
                     this.refresh_sql(window, cx);
@@ -453,8 +460,8 @@ impl QueryBuilderPanel {
             // Keep what the user wrote; the builder shows what it understood.
             self.sql.update(cx, |e, cx| e.set_value(text, window, cx));
             self.parse_note = Some(format!(
-                "Parsed with {} warning(s); the SQL below is what you wrote, the builder shows what it could represent.",
-                warnings.len()
+                "Parsed with {}; the SQL below is what you wrote, the builder shows what it could represent.",
+                crate::results::plural(warnings.len(), "warning")
             ));
         } else {
             self.parse_note = Some("Parsed: the builder now matches the SQL.".into());
@@ -851,7 +858,8 @@ impl QueryBuilderPanel {
                 h_flex()
                     .gap_2()
                     .text_xs()
-                    .child({
+                    // A fixed width: the menu trigger fills its parent.
+                    .child(div().w(px(150.)).flex_none().child({
                         const KINDS: [JoinKind; 4] = [
                             JoinKind::Inner,
                             JoinKind::Left,
@@ -881,9 +889,11 @@ impl QueryBuilderPanel {
                                 .ok();
                             },
                         )
-                    })
+                    }))
                     .child(
                         div()
+                            .min_w_0()
+                            .truncate()
                             .font_family(cx.theme().mono_font_family.clone())
                             .child(format!(
                                 "{}.{} = {}.{}",
@@ -1319,7 +1329,10 @@ impl QueryBuilderPanel {
                             .py_1()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(format!("{} rows · {elapsed_ms} ms", rows.len())),
+                            .child(format!(
+                                "{} · {elapsed_ms} ms",
+                                crate::results::plural(rows.len(), "row")
+                            )),
                     )
                     .child(
                         div()
@@ -1382,6 +1395,7 @@ impl Render for QueryBuilderPanel {
         let having_el =
             self.render_group(Which::Having, &self.having, Vec::new(), &having_choices, cx);
         let has_tables = !self.tables.is_empty();
+        let has_sql = !self.sql.read(cx).value().trim().is_empty();
 
         v_flex()
             .size_full()
@@ -1472,6 +1486,8 @@ impl Render for QueryBuilderPanel {
                             .small()
                             .icon(crate::icons::TO_CONSOLE)
                             .label("Send to console")
+                            .disabled(!has_sql)
+                            .pointer_if(has_sql)
                             .on_click(cx.listener(|this, _, _, cx| this.send_to_console(cx))),
                     ),
             )
@@ -1513,8 +1529,10 @@ impl Render for QueryBuilderPanel {
                     .border_t_1()
                     .border_color(theme.border)
                     .child(
+                        // Two equal halves whatever the preview's width.
                         v_flex()
-                            .w(relative(0.5))
+                            .flex_1()
+                            .min_w_0()
                             .h_full()
                             .p_2()
                             .gap_1()
@@ -1561,7 +1579,9 @@ impl Render for QueryBuilderPanel {
                     .child(
                         v_flex()
                             .flex_1()
+                            .min_w_0()
                             .h_full()
+                            .overflow_hidden()
                             .child(div().px_2().pt_2().child(self.section_title("PREVIEW", cx)))
                             .child(div().flex_1().min_h(px(0.)).child(self.render_preview(cx))),
                     ),

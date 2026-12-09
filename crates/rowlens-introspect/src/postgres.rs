@@ -61,10 +61,13 @@ pub(crate) async fn schema(conn: &dyn Connection, schema: &str) -> Result<Schema
     })
 }
 
-/// Partitioned tables of `schema` with their direct partitions (a partition
-/// that is partitioned itself carries its own key in `partitioned_by`).
+/// Partitioned tables of `schema` with their partitions. A partition that
+/// is partitioned itself carries its key in `partitioned_by` and its own
+/// partitions in `children`, to any depth.
 /// Row counts are the planner's estimate (`reltuples`, `None` before the
-/// first ANALYZE / VACUUM); sizes include indexes and TOAST.
+/// first ANALYZE / VACUUM); sizes include indexes and TOAST. A partitioned
+/// partition holds no data itself, so its size (and a missing row estimate)
+/// is the sum of its partitions.
 pub(crate) async fn partitions(
     conn: &dyn Connection,
     schema: &str,
@@ -73,26 +76,40 @@ pub(crate) async fn partitions(
     let rows = query(
         conn,
         &format!(
-            "SELECT p.relname, pg_catalog.pg_get_partkeydef(p.oid),
+            "WITH RECURSIVE tree AS (
+                 SELECT p.oid AS root, i.inhparent AS parent, i.inhrelid AS child, 1 AS depth
+                 FROM pg_catalog.pg_class p
+                 JOIN pg_catalog.pg_namespace n ON n.oid = p.relnamespace
+                 LEFT JOIN pg_catalog.pg_inherits i ON i.inhparent = p.oid
+                 WHERE n.nspname = {s} AND p.relkind = 'p' AND NOT p.relispartition
+                 UNION ALL
+                 SELECT t.root, i.inhparent, i.inhrelid, t.depth + 1
+                 FROM tree t
+                 JOIN pg_catalog.pg_inherits i ON i.inhparent = t.child
+             )
+             SELECT r.relname, pg_catalog.pg_get_partkeydef(r.oid),
                     cn.nspname, ch.relname,
                     pg_catalog.pg_get_expr(ch.relpartbound, ch.oid),
                     ch.reltuples::bigint, pg_catalog.pg_total_relation_size(ch.oid),
-                    CASE WHEN ch.relkind = 'p' THEN pg_catalog.pg_get_partkeydef(ch.oid) END
-             FROM pg_catalog.pg_class p
-             JOIN pg_catalog.pg_namespace n ON n.oid = p.relnamespace
-             LEFT JOIN pg_catalog.pg_inherits i ON i.inhparent = p.oid
-             LEFT JOIN pg_catalog.pg_class ch ON ch.oid = i.inhrelid
+                    CASE WHEN ch.relkind = 'p' THEN pg_catalog.pg_get_partkeydef(ch.oid) END,
+                    t.parent::text, t.child::text, (t.parent = t.root)::int
+             FROM tree t
+             JOIN pg_catalog.pg_class r ON r.oid = t.root
+             LEFT JOIN pg_catalog.pg_class ch ON ch.oid = t.child
              LEFT JOIN pg_catalog.pg_namespace cn ON cn.oid = ch.relnamespace
-             WHERE n.nspname = {s} AND p.relkind = 'p' AND NOT p.relispartition
-             ORDER BY p.relname, cn.nspname, ch.relname"
+             ORDER BY r.relname, t.depth, cn.nspname, ch.relname"
         ),
     )
     .await?;
+    // Per root table: (parent oid, own oid, partition), parents first.
+    let mut flat: std::collections::BTreeMap<String, Vec<(String, String, Partition)>> =
+        std::collections::BTreeMap::new();
     let mut out = std::collections::BTreeMap::new();
     for r in &rows {
+        let root = text(r, 0);
         let def = text(r, 1);
         let (method, key) = split_partkey(&def);
-        let entry = out.entry(text(r, 0)).or_insert_with(|| Partitioning {
+        out.entry(root.clone()).or_insert_with(|| Partitioning {
             source: PartitionSource::Postgres,
             method,
             key,
@@ -108,16 +125,52 @@ pub(crate) async fn partitions(
         } else {
             format!("{child_schema}.{child}")
         };
-        let rows_estimate = Some(int(r, 5)).filter(|n| *n >= 0);
-        entry.partitions.push(Partition {
-            name,
-            bound: text(r, 4),
-            rows: rows_estimate,
-            size_bytes: Some(int(r, 6)),
-            partitioned_by: opt_text(r, 7),
-        });
+        let parent = if int(r, 10) == 1 {
+            String::new() // a direct partition of the root table
+        } else {
+            text(r, 8)
+        };
+        flat.entry(root).or_default().push((
+            parent,
+            text(r, 9),
+            Partition {
+                name,
+                bound: text(r, 4),
+                rows: Some(int(r, 5)).filter(|n| *n >= 0),
+                size_bytes: Some(int(r, 6)),
+                partitioned_by: opt_text(r, 7),
+                children: Vec::new(),
+            },
+        ));
+    }
+    for (root, parts) in flat {
+        if let Some(p) = out.get_mut(&root) {
+            p.partitions = nest_partitions(&parts, "");
+        }
     }
     Ok(out)
+}
+
+/// The partitions whose parent is `parent` ("" for the root table), each
+/// with its own partitions nested and their sizes added up.
+fn nest_partitions(flat: &[(String, String, Partition)], parent: &str) -> Vec<Partition> {
+    flat.iter()
+        .filter(|(p, _, _)| p == parent)
+        .map(|(_, oid, part)| {
+            let mut part = part.clone();
+            part.children = nest_partitions(flat, oid);
+            if !part.children.is_empty() {
+                let sum = |f: fn(&Partition) -> Option<i64>| {
+                    part.children.iter().filter_map(f).sum::<i64>()
+                };
+                part.size_bytes = Some(part.size_bytes.unwrap_or(0) + sum(|c| c.size_bytes));
+                if part.rows.is_none() {
+                    part.rows = Some(sum(|c| c.rows));
+                }
+            }
+            part
+        })
+        .collect()
 }
 
 /// `RANGE (created_at)` → (`RANGE`, `created_at`).

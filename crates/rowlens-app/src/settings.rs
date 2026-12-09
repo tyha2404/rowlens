@@ -4,6 +4,7 @@
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::select::{SearchableVec, SelectEvent, SelectState};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, StyledExt as _, Theme, ThemeMode,
@@ -72,6 +73,10 @@ pub fn apply_appearance(window: &mut Window, cx: &mut App) {
         };
         // One font for the whole app: the UI uses the editor's monospace font.
         theme.font_family = theme.mono_font_family.clone();
+        // Toasts at the bottom right, above the status bar: at the top they
+        // covered the toolbars (Cancel, Commit, AI Assistant).
+        theme.notification.placement = gpui_kit::Anchor::BottomRight;
+        theme.notification.margins.bottom = px(40.);
     });
     window.refresh();
 }
@@ -108,6 +113,8 @@ pub struct SettingsPanel {
     ai_key: Entity<InputState>,
     /// Whether an AI key is saved (`None` while checking).
     ai_key_saved: Option<bool>,
+    /// The key comes from this environment variable, not from the store.
+    ai_key_env: Option<&'static str>,
     draft: Settings,
     status: Status,
     scroll: ScrollHandle,
@@ -170,6 +177,7 @@ impl SettingsPanel {
             ai_base_url: input("default provider URL", window, cx),
             ai_key,
             ai_key_saved: None,
+            ai_key_env: None,
             theme,
             ui_font_size: input("14", window, cx),
             editor_font_size: input("13", window, cx),
@@ -227,11 +235,17 @@ impl SettingsPanel {
     fn check_ai_key(&mut self, cx: &mut Context<Self>) {
         let provider = self.selected_ai_provider(cx);
         cx.spawn(async move |this, cx| {
-            let saved = crate::runtime::blocking(move || crate::ai::stored_key(provider).is_some())
-                .await
-                .unwrap_or(false);
+            let (saved, env) = crate::runtime::blocking(move || {
+                (
+                    crate::ai::stored_key(provider).is_some(),
+                    crate::ai::key_from_env(provider),
+                )
+            })
+            .await
+            .unwrap_or((false, None));
             this.update(cx, |this, cx| {
                 this.ai_key_saved = Some(saved);
+                this.ai_key_env = env;
                 cx.notify();
             })
             .ok();
@@ -253,6 +267,7 @@ impl SettingsPanel {
                 match result {
                     Ok(()) => {
                         this.ai_key_saved = Some(saved);
+                        this.ai_key_env = None;
                         this.status = Status::Ok(
                             if saved {
                                 "API key saved"
@@ -593,10 +608,12 @@ impl Render for SettingsPanel {
                 .gap_3()
                 .child(
                     div()
-                        .w(px(150.))
+                        .w(px(176.))
                         .flex_shrink_0()
                         .text_sm()
                         .text_color(muted)
+                        .whitespace_nowrap()
+                        .truncate()
                         .child(label),
                 )
                 .child(div().flex_1().min_w_0().child(control))
@@ -611,6 +628,8 @@ impl Render for SettingsPanel {
             .w_full()
             .gap_2()
             .child(
+                // The form scrolls; a visible scrollbar shows there is more below.
+                div().relative().w_full().h(height).child(
                 v_flex()
                     .id("settings-form")
                     .h(height)
@@ -667,7 +686,7 @@ impl Render for SettingsPanel {
                                     ))
                                     .child(self.checkbox(
                                         "auto-complete",
-                                        "Show completions while typing (Ctrl+Space always works)",
+                                        "Show completions while typing (Ctrl+Space / Alt+Space always work)",
                                         d.editor.auto_complete,
                                         |s, v| s.editor.auto_complete = v,
                                         cx,
@@ -704,17 +723,28 @@ impl Render for SettingsPanel {
                                     .into_any_element(),
                             ))
                             .child(field(
-                                "Max rows in a result",
+                                "Max result rows",
                                 div()
                                     .w(px(100.))
                                     .child(Input::new(&self.max_result_rows).small())
                                     .into_any_element(),
                             ))
                             .child(field(
-                                "Warn about transactions open (min)",
-                                div()
-                                    .w(px(100.))
-                                    .child(Input::new(&self.transaction_warn_minutes).small())
+                                "Open tx warning",
+                                h_flex()
+                                    .gap_2()
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .w(px(100.))
+                                            .child(Input::new(&self.transaction_warn_minutes).small()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(muted)
+                                            .child("minutes a transaction may stay open"),
+                                    )
                                     .into_any_element(),
                             ))
                             .child(field(
@@ -858,12 +888,15 @@ impl Render for SettingsPanel {
                                         let requires_key =
                                             self.selected_ai_provider(cx).requires_api_key();
                                         match self.ai_key_saved {
-                                            None => "",
-                                            Some(true) => "a key is saved",
+                                            None => SharedString::default(),
+                                            Some(true) => match self.ai_key_env {
+                                                Some(var) => format!("using ${var}").into(),
+                                                None => "a key is saved".into(),
+                                            },
                                             Some(false) if !requires_key => {
-                                                "optional (not needed locally)"
+                                                "optional (not needed locally)".into()
                                             }
-                                            Some(false) => "no key saved",
+                                            Some(false) => "no key saved".into(),
                                         }
                                     }))
                                     .into_any_element(),
@@ -888,6 +921,8 @@ impl Render for SettingsPanel {
                         env!("CARGO_PKG_VERSION"),
                         rowlens_config::config_dir().display()
                     ))),
+                )
+                .vertical_scrollbar(&self.scroll),
             )
             .child(
                 h_flex()

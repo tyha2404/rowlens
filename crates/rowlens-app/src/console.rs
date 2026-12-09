@@ -100,6 +100,9 @@ struct Planned {
     cleanup: bool,
     /// Bind values for the placeholders of `sql` (in order).
     bind: Vec<Value>,
+    /// Recorded in Query History. Off for the paging / row-count queries a
+    /// table view runs on its own: the user did not write them.
+    history: bool,
 }
 
 struct Running {
@@ -118,6 +121,8 @@ const FORCE_STOP_AFTER: Duration = Duration::from_secs(3);
 
 pub struct ConsoleTab {
     pub title: SharedString,
+    /// Statements of the running script left out after an error.
+    skipped_after_error: usize,
     /// `schema.table` this console was opened for from the explorer.
     pub table: Option<String>,
     /// `ConnectionConfig::identity` of the connection the data view was
@@ -280,6 +285,7 @@ impl ConsoleTab {
                                 kind: rowlens_sql::analyze(&sql, dialect).kind,
                                 cleanup: false,
                                 bind: Vec::new(),
+                                history: false,
                                 sql,
                                 offset: None,
                             })
@@ -294,8 +300,11 @@ impl ConsoleTab {
                 // Ctrl+Enter / Ctrl+Shift+Enter are the workspace's
                 // RunStatement / RunScript key bindings; handling the
                 // editor's PressEnter too would run everything twice.
-                |this, _, event: &InputEvent, _, cx| {
+                |this, editor, event: &InputEvent, _, cx| {
                     if let InputEvent::Change = event {
+                        // A diagnostic popover describes the old text: drop
+                        // it now instead of after the next inspection.
+                        editor.update(cx, |e, cx| e.clear_diagnostic_popover(cx));
                         this.schedule_inspect(cx);
                         cx.emit(ConsoleEvent::TextChanged);
                     }
@@ -331,6 +340,7 @@ impl ConsoleTab {
             },
             in_transaction: false,
             reload_after_run: false,
+            skipped_after_error: 0,
             uncommitted_changes: Vec::new(),
             running: None,
             tx_since: None,
@@ -425,14 +435,8 @@ impl ConsoleTab {
                 state
             })
         };
-        let condition = input(
-            "WHERE  total > 100 AND status = 'paid'",
-            condition,
-            "WHERE",
-            window,
-            cx,
-        );
-        let order = input("ORDER BY  id DESC", order, "ORDER BY", window, cx);
+        let condition = input("all rows", condition, "WHERE", window, cx);
+        let order = input("key order", order, "ORDER BY", window, cx);
         let on_enter = |this: &mut Self,
                         _: &Entity<EditorState>,
                         e: &InputEvent,
@@ -592,6 +596,11 @@ impl ConsoleTab {
 
     pub fn in_transaction(&self) -> bool {
         self.in_transaction
+    }
+
+    /// Staged, unsaved grid edits in this console's results.
+    pub fn pending_edits(&self, cx: &App) -> usize {
+        self.results.read(cx).pending_count(cx)
     }
 
     pub fn is_running(&self) -> bool {
@@ -996,6 +1005,7 @@ impl ConsoleTab {
                 offset: None,
                 cleanup,
                 bind: Vec::new(),
+                history: true,
             };
             let plan: Vec<Planned> = script
                 .setup
@@ -1019,6 +1029,7 @@ impl ConsoleTab {
                 kind,
                 cleanup: false,
                 bind: Vec::new(),
+                history: true,
             }],
             window,
             cx,
@@ -1044,6 +1055,7 @@ impl ConsoleTab {
             kind,
             cleanup: false,
             bind: Vec::new(),
+            history: true,
         }];
         self.execute_now(plan, false, window, cx);
     }
@@ -1291,11 +1303,13 @@ impl ConsoleTab {
                 kind: analysis.kind,
                 cleanup: false,
                 bind: Vec::new(),
+                history: true,
             });
         }
         if production && writes > 0 {
             warnings.push(format!(
-                "• {writes} statement(s) will modify a PRODUCTION database."
+                "• {} will modify a PRODUCTION database.",
+                crate::results::plural(writes, "statement")
             ));
             if implicit_commits > 0 {
                 warnings
@@ -1459,8 +1473,9 @@ impl ConsoleTab {
                 .ok_variant(ButtonVariant::Danger)
                 .title("Discard unsaved changes?")
                 .description(format!(
-                    "The results have {pending} unsaved change(s). Running a new statement \
-                     replaces them."
+                    "The results have {}. Running a new statement \
+                     replaces them.",
+                    crate::results::plural(pending, "unsaved change")
                 ))
                 .show_cancel(true)
                 .ok_text("Discard and run")
@@ -1591,6 +1606,11 @@ impl ConsoleTab {
                     let reload = std::mem::take(&mut this.reload_after_run) && outcome.is_ok();
                     if let Err((error, offset_in_text)) = outcome {
                         this.report_error(&error, offset_in_text, &text_snapshot, window, cx);
+                        let skipped = std::mem::take(&mut this.skipped_after_error);
+                        if skipped > 0 {
+                            this.results
+                                .update(cx, |r, cx| r.skipped_after_error(skipped, cx));
+                        }
                         if matches!(error, Error::Connect(_)) {
                             this.session_lost(cx);
                         }
@@ -1716,17 +1736,30 @@ impl ConsoleTab {
                     Ok(saved) => {
                         this.results.update(cx, |r, cx| {
                             r.edits_saved(set_ix, saved, cx);
-                            r.info(format!("Saved {count} change(s) to {table}"), cx);
+                            r.info(
+                                format!(
+                                    "Saved {} to {table}",
+                                    crate::results::plural(count, "change")
+                                ),
+                                cx,
+                            );
                         });
                         window.push_notification(
-                            Notification::success(format!("Saved {count} change(s) to {table}")),
+                            Notification::success(format!(
+                                "Saved {} to {table}",
+                                crate::results::plural(count, "change")
+                            )),
                             cx,
                         );
                     }
                     Err(e) => {
-                        this.results.update(cx, |r, cx| r.save_failed(cx));
+                        tracing::warn!("saving grid edits to {table} failed: {e}");
+                        this.results.update(cx, |r, cx| {
+                            r.save_failed(cx);
+                            r.info(format!("Nothing was saved: {e}"), cx);
+                        });
                         window.push_notification(
-                            Notification::error(format!("Nothing was saved: {e}")),
+                            Notification::error(format!("Nothing was saved. {}", e.user_message())),
                             cx,
                         );
                     }
@@ -1777,8 +1810,13 @@ impl ConsoleTab {
         let unchanged = self.text(cx) == text_snapshot;
         let location = position.filter(|_| unchanged).map(|offset| {
             let (line, col) = rowlens_sql::line_col(text_snapshot, offset);
+            // Select the word the error points at, so it stands out.
+            let end = text_snapshot[offset..]
+                .char_indices()
+                .find(|(_, c)| !(c.is_alphanumeric() || *c == '_' || *c == '$'))
+                .map_or(text_snapshot.len(), |(i, _)| offset + i);
             self.editor.update(cx, |e, cx| {
-                e.set_selected_range(offset..offset, cx);
+                e.set_selected_range(offset..end, cx);
                 e.focus(window, cx);
             });
             format!("line {line}, column {col}")
@@ -1839,18 +1877,21 @@ impl ConsoleTab {
                             cx.listener(|this, _, window, cx| this.refresh_table(window, cx)),
                         ),
                 )
+                // Both boxes shrink before the toolbar has to wrap (a side
+                // panel open beside a table view, say).
                 .child(
-                    div()
+                    // Wide enough to type a condition: on a narrow pane the
+                    // toolbar wraps rather than squeeze the field (the
+                    // minimum includes the keyword label).
+                    clause_box("WHERE", &v.condition, cx)
                         .flex_1()
-                        .min_w(px(160.))
-                        .child(Editor::new(&v.condition).small().h(px(24.))),
+                        .min_w(px(200.)),
                 )
                 .child(
-                    div()
+                    clause_box("ORDER BY", &v.order, cx)
                         .flex_1()
-                        .min_w(px(120.))
-                        .max_w(px(220.))
-                        .child(Editor::new(&v.order).small().h(px(24.))),
+                        .min_w(px(170.))
+                        .max_w(px(220.)),
                 )
             })
             .when(view.is_none() && switchable && !self.pinned, |this| {
@@ -2177,11 +2218,35 @@ async fn count_rows(session: Arc<dyn Connection>, counts: Vec<(String, String)>)
             }
         };
         lines.push(match n {
-            Some(n) => format!("• Will change {n} row(s):  {label}"),
+            // `n` is the count as text: "1 row" only for exactly "1".
+            Some(n) if n == "1" => format!("• Will change 1 row:  {label}"),
+            Some(n) => format!("• Will change {n} rows:  {label}"),
             None => format!("• Rows to change: unknown (the count failed):  {label}"),
         });
     }
     lines
+}
+
+/// A clause box of the data view: the keyword stays visible in front of
+/// the one-line editor, whatever is typed.
+fn clause_box(keyword: &'static str, editor: &Entity<EditorState>, cx: &App) -> Div {
+    h_flex()
+        .items_center()
+        .gap_1()
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_xs()
+                .font_semibold()
+                .text_color(cx.theme().muted_foreground)
+                .child(keyword),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(Editor::new(editor).small().h(px(24.))),
+        )
 }
 
 async fn run_plan(
@@ -2199,8 +2264,9 @@ async fn run_plan(
         .map_err(fail_at(None))?;
 
     let (plan, cleanup): (Vec<_>, Vec<_>) = plan.into_iter().partition(|p| !p.cleanup);
+    let total = plan.len();
     let result: Result<(), (Error, Option<usize>)> = async {
-        for planned in plan {
+        for (index, planned) in plan.into_iter().enumerate() {
             if stop.load(Ordering::SeqCst) {
                 return Err((Error::Cancelled, None));
             }
@@ -2287,17 +2353,28 @@ async fn run_plan(
                 error: outcome.as_ref().err().map(|e| e.to_string()),
                 change: None,
             };
-            this.update(cx, |t, cx| {
-                if settings(cx).history.enabled {
-                    t.history.update(cx, |h, cx| h.record(entry, cx));
+            if planned.history {
+                this.update(cx, |t, cx| {
+                    if settings(cx).history.enabled {
+                        t.history.update(cx, |h, cx| h.record(entry, cx));
+                    }
+                })
+                .ok();
+            }
+            if outcome.is_err() {
+                // Say that the rest of the script did not run, instead of
+                // leaving the user to count statements.
+                let skipped = total - index - 1;
+                if skipped > 0 {
+                    this.update(cx, |t, _| t.skipped_after_error = skipped).ok();
                 }
-            })
-            .ok();
+            }
             outcome.map_err(|e| {
                 let position = match &e {
                     Error::Query(q) => q
                         .position
-                        .map(|p| rowlens_sql::char_pos_to_byte(&planned.sql, p as usize)),
+                        .map(|p| rowlens_sql::char_pos_to_byte(&planned.sql, p as usize))
+                        .or_else(|| rowlens_sql::error_position(&planned.sql, &q.message)),
                     _ => None,
                 };
                 (e, planned.offset.map(|o| o + position.unwrap_or(0)))
@@ -2970,6 +3047,7 @@ mod tests {
             kind: StatementKind::Query,
             cleanup: false,
             bind: Vec::new(),
+            history: true,
         }
     }
 

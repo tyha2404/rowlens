@@ -653,7 +653,8 @@ impl Builder<'_> {
 
     fn column_items(&mut self, table: &TableMeta, owner: &str) {
         for c in &table.columns {
-            let mut detail = format!("{owner} · {}", c.type_name);
+            // Lower case, as the result grid shows types.
+            let mut detail = format!("{owner} · {}", c.type_name.to_ascii_lowercase());
             if c.primary_key {
                 detail.push_str(" · PK");
             }

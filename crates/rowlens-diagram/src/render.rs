@@ -43,10 +43,11 @@ pub fn fit_width(node: &DiagramNode, show_types: bool) -> f32 {
         .iter()
         .map(|c| chars(&c.name))
         .fold(0.0, f32::max);
+    // A nullable column's type is drawn with a trailing `?`.
     let ty = if show_types {
         node.columns
             .iter()
-            .map(|c| chars(&c.type_name))
+            .map(|c| chars(&c.type_name) + f32::from(u8::from(c.nullable)))
             .fold(0.0, f32::max)
     } else {
         0.0
@@ -55,7 +56,8 @@ pub fn fit_width(node: &DiagramNode, show_types: bool) -> f32 {
         + PAD_X * 2.0
         + name * CHAR_WIDTH
         + if ty > 0.0 {
-            16.0 + ty * (CHAR_WIDTH - 0.5)
+            // A clear gap between the longest name and the longest type.
+            24.0 + ty * CHAR_WIDTH
         } else {
             0.0
         };

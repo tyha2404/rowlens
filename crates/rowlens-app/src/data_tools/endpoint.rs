@@ -14,7 +14,7 @@ use async_trait::async_trait;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::select::{SearchableVec, SelectState};
+use gpui_kit::component::select::{SearchableVec, SelectEvent, SelectState};
 use gpui_kit::component::{IndexPath, Sizable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -177,6 +177,7 @@ pub struct EndpointPicker {
     pub snapshot: Option<Entity<InputState>>,
     id: &'static str,
     names: NamesCache,
+    _watch: Subscription,
 }
 
 impl EndpointPicker {
@@ -211,6 +212,45 @@ impl EndpointPicker {
         let table = with_table.then(|| input("table", String::new(), window, cx));
         let snapshot =
             with_snapshot.then(|| input("snapshot .json path", String::new(), window, cx));
+        // Another connection: the database/schema/table typed for the old
+        // one do not apply (keeping them silently pointed a transfer back
+        // at the source file), so reset them to the new connection's own.
+        let _watch = {
+            let (ctx, database, schema, table) =
+                (ctx.clone(), database.clone(), schema.clone(), table.clone());
+            window.subscribe(
+                &select,
+                cx,
+                move |_, event: &SelectEvent<SearchableVec<Choice<EndpointId>>>, window, cx| {
+                    let SelectEvent::Confirm(Some(id)) = event else {
+                        return;
+                    };
+                    let (db, sc) = match id {
+                        EndpointId::Snapshot => return,
+                        EndpointId::Current => current_defaults(&ctx, cx),
+                        other => match config_endpoint(other, cx) {
+                            Ok(Endpoint::Config { config, .. }) => {
+                                let sc = match config.kind {
+                                    DriverKind::Postgres => "public".to_string(),
+                                    DriverKind::Sqlite => "main".to_string(),
+                                    DriverKind::MySql => {
+                                        config.database.clone().unwrap_or_default()
+                                    }
+                                };
+                                (config.database.clone(), sc)
+                            }
+                            _ => (None, String::new()),
+                        },
+                    };
+                    database.update(cx, |i, cx| i.set_value(db.unwrap_or_default(), window, cx));
+                    schema.update(cx, |i, cx| i.set_value(sc, window, cx));
+                    if let Some(t) = &table {
+                        t.update(cx, |i, cx| i.set_value("", window, cx));
+                    }
+                    window.refresh();
+                },
+            )
+        };
         Self {
             ctx,
             select,
@@ -220,7 +260,56 @@ impl EndpointPicker {
             snapshot,
             id,
             names: NamesCache::default(),
+            _watch,
         }
+    }
+
+    /// Whether both pickers name the same connection, database and schema
+    /// (and table, when both have one): comparing or copying a place onto
+    /// itself does nothing useful and, for a transfer, harms the data.
+    pub fn same_place(&self, other: &EndpointPicker, cx: &App) -> bool {
+        let text = |e: &Entity<InputState>| e.read(cx).value().trim().to_ascii_lowercase();
+        let tables_differ = match (&self.table, &other.table) {
+            (Some(x), Some(y)) => text(x) != text(y),
+            _ => false,
+        };
+        self.place(cx).is_some()
+            && self.place(cx) == other.place(cx)
+            && text(&self.schema) == text(&other.schema)
+            && !tables_differ
+    }
+
+    /// Whether this picker names `database`.`schema` on the current
+    /// connection (directly, or through a saved entry for the same server).
+    pub fn is_current_place(&self, database: &str, schema: &str, cx: &App) -> bool {
+        let here = config_place(&self.ctx.source, database);
+        self.place(cx) == Some(here)
+            && self
+                .schema
+                .read(cx)
+                .value()
+                .trim()
+                .eq_ignore_ascii_case(schema.trim())
+    }
+
+    /// The server (or SQLite file) and database this picker points at, so
+    /// "Saved: x" and the current connection to x count as one place.
+    fn place(&self, cx: &App) -> Option<(String, String)> {
+        let id = self
+            .select
+            .read(cx)
+            .selected_value()
+            .cloned()
+            .unwrap_or(EndpointId::Current);
+        let config: ConnectionConfig = match id {
+            EndpointId::Snapshot => return None,
+            EndpointId::Current => (*self.ctx.source).clone(),
+            other => match config_endpoint(&other, cx) {
+                Ok(Endpoint::Config { config, .. }) => *config,
+                _ => return None,
+            },
+        };
+        Some(config_place(&config, &self.database.read(cx).value()))
     }
 
     pub fn is_snapshot(&self, cx: &App) -> bool {
@@ -350,7 +439,7 @@ impl EndpointPicker {
                     cx,
                 ))
                 .when_some(self.table.as_ref(), |this, t| {
-                    this.child(pick::dropdown(
+                    this.child(pick::dropdown_empty(
                         SharedString::from(format!("{id}-table-pick")),
                         t,
                         150.,
@@ -363,6 +452,7 @@ impl EndpointPicker {
                             ),
                             NamesKey::Tables,
                         ),
+                        "Pick a table",
                         cx,
                     ))
                 })
@@ -384,6 +474,26 @@ impl EndpointPicker {
             })
             .into_any_element()
     }
+}
+
+/// (server, database) for `config` with `database` typed in a picker (empty:
+/// the configured one). For SQLite the server part is empty and the database
+/// is the file.
+fn config_place(config: &ConnectionConfig, database: &str) -> (String, String) {
+    let mut db = database.trim().to_ascii_lowercase();
+    if db.is_empty() {
+        db = config
+            .database
+            .clone()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+    }
+    let mut server = config.clone();
+    server.database = None;
+    (
+        format!("{}://{}", config.kind.url_scheme(), server.display_target()),
+        db,
+    )
 }
 
 /// The endpoint of a saved connection or a URL (not the current connection
@@ -791,8 +901,12 @@ pub fn grid(
             }))
     });
     let more = rows.len().saturating_sub(GRID_LIMIT);
+    // The content is as wide as its columns, so wide files scroll sideways
+    // instead of being cut at the pane's edge.
+    let width = col_w * columns.len() as f32 + if has_tags { px(44.) } else { px(0.) };
     div().id(id.into()).size_full().overflow_scroll().child(
         v_flex()
+            .min_w(width)
             .child(header)
             .children(body)
             .when(more > 0, |this| {
@@ -801,7 +915,10 @@ pub fn grid(
                         .p_1()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(format!("… {more} more row(s) not shown")),
+                        .child(format!(
+                            "… {} not shown",
+                            crate::results::plural(more, "more row")
+                        )),
                 )
             }),
     )

@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, Context, ElementId, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
+    App, Context, DismissEvent, ElementId, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
     RenderOnce, StyleRefinement, Styled, Window, div, prelude::FluentBuilder as _,
 };
 
@@ -82,9 +82,16 @@ impl Styled for Tree {
 }
 
 impl RenderOnce for Tree {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let state = self.state.clone();
         let render_item = self.render_item;
+        // The row whose context menu is open, highlighted until the menu
+        // closes (the tree's own right-click mark is never cleared).
+        let menu_row: Entity<Option<usize>> = window.use_keyed_state(
+            ElementId::Name(format!("tree-menu-row-{}", state.entity_id()).into()),
+            cx,
+            |_, _| None,
+        );
         let context_menu_builder = self.context_menu_builder;
         let scroll_handle = self.state.read(cx).scroll_handle().clone();
         // The selected row's menu, for Shift+F10 while the tree has focus:
@@ -113,10 +120,12 @@ impl RenderOnce for Tree {
                         let id = entry.item().id.clone();
                         let context_menu_builder = context_menu_builder.clone();
                         let context_menu_state = state.clone();
+                        let menu_open_here = *menu_row.read(cx) == Some(ix);
+                        let menu_row = menu_row.clone();
                         let item = render_item(ix, entry, entry_state.is_selected(), window, cx)
                             .disabled(entry.is_disabled())
                             .selected(entry_state.is_selected())
-                            .secondary_selected(entry_state.is_right_clicked());
+                            .secondary_selected(menu_open_here);
 
                         let row = div().child(item).context_menu(move |menu, window, cx| {
                             let Some(build) = context_menu_builder.as_ref() else {
@@ -131,6 +140,16 @@ impl RenderOnce for Tree {
                             else {
                                 return menu;
                             };
+                            menu_row.update(cx, |row, _| *row = Some(ix));
+                            cx.subscribe_self({
+                                let menu_row = menu_row.clone();
+                                move |_, _: &DismissEvent, cx| {
+                                    menu_row.update(cx, |row, _| *row = None);
+                                    cx.refresh_windows();
+                                }
+                            })
+                            .detach();
+                            window.refresh();
                             build(ix, &entry, menu, window, cx)
                         });
                         if entry_state.is_selected() {

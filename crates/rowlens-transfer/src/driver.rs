@@ -352,7 +352,10 @@ impl DriverSink {
             .collect::<Vec<_>>()
             .join(" · ");
         if self.policy == ErrorPolicy::Stop {
-            return Err(Error::Config(format!("row {row}: {reason}")));
+            // A rejected row, not bad settings: shown as the database said it.
+            return Err(Error::Query(rowlens_core::QueryError::new(format!(
+                "row {row}: {reason}"
+            ))));
         }
         self.failed += 1;
         if self.failures.len() < MAX_KEPT_ERRORS {

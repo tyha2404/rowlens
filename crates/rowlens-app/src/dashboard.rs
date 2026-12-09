@@ -567,6 +567,25 @@ async fn collect_metrics(
         snap.sessions_total = 1;
         snap.sessions_active = 1;
         snap.max_connections = 1;
+        let pragma = |name: &'static str| async move {
+            run_rows(conn, &format!("PRAGMA {name}"), 1)
+                .await
+                .ok()
+                .and_then(|(_, rows)| rows.into_iter().next())
+                .and_then(|row| row.into_iter().next())
+        };
+        let page_size = pragma("page_size").await.map(|v| val_u64(&v)).unwrap_or(0);
+        let pages = pragma("page_count").await.map(|v| val_u64(&v)).unwrap_or(0);
+        let free = pragma("freelist_count")
+            .await
+            .map(|v| val_u64(&v))
+            .unwrap_or(0);
+        snap.file_bytes = pages * page_size;
+        snap.free_bytes = free * page_size;
+        snap.journal_mode = pragma("journal_mode")
+            .await
+            .map(|v| val_str(&v))
+            .unwrap_or_default();
     }
 
     Ok(snap)
@@ -817,8 +836,8 @@ fn render_chart_card(
         .flat_map(|s| s.values.iter().copied())
         .fold(0.0_f64, f64::max)
         .max(1.0);
-    // Round max up slightly for clean grid headroom
-    let y_max = max_val * 1.15;
+    // Headroom, then a round number for the axis label (1, 2, 5, 10, ...).
+    let y_max = nice_ceil(max_val * 1.15);
     let grid_color = theme.border.opacity(0.6);
     let has_data = series.iter().any(|s| s.values.len() >= 2);
 
@@ -833,16 +852,16 @@ fn render_chart_card(
         .bg(theme.tab_bar)
         .p_2()
         .gap_1p5()
+        // Title and legend on their own lines, so every card of a row has
+        // the same height whatever the legend's length.
         .child(
-            h_flex()
-                .justify_between()
-                .items_center()
-                .gap_2()
-                .child(div().text_xs().font_semibold().child(title))
+            v_flex()
+                .gap_0p5()
+                .child(div().text_xs().font_semibold().truncate().child(title))
                 .child(
                     h_flex()
                         .gap_2()
-                        .flex_wrap()
+                        .overflow_hidden()
                         .children(series.iter().map(|s| {
                             h_flex()
                                 .items_center()
@@ -957,6 +976,19 @@ fn render_chart_card(
         )
 }
 
+/// Smallest 1, 2 or 5 times a power of ten that is at least `v` (`v` > 0).
+fn nice_ceil(v: f64) -> f64 {
+    if !v.is_finite() || v <= 0.0 {
+        return 1.0;
+    }
+    let magnitude = 10f64.powf(v.log10().floor());
+    [1.0, 2.0, 5.0, 10.0]
+        .into_iter()
+        .map(|m| m * magnitude)
+        .find(|&n| n >= v * (1.0 - 1e-9))
+        .unwrap_or(10.0 * magnitude)
+}
+
 fn kpi_card(
     label: &'static str,
     value: String,
@@ -975,6 +1007,7 @@ fn kpi_card(
         .child(
             div()
                 .text_xs()
+                .truncate()
                 .text_color(theme.muted_foreground)
                 .child(label),
         )
@@ -1012,12 +1045,13 @@ impl Render for DashboardPanel {
         };
         let conn_str = if snap.max_connections > 0 {
             format!(
-                "{} / {} (max {})",
+                "{} active / {} (max {})",
                 snap.sessions_active, snap.sessions_total, snap.max_connections
             )
         } else {
-            format!("{} / {}", snap.sessions_active, snap.sessions_total)
+            format!("{} active / {}", snap.sessions_active, snap.sessions_total)
         };
+        let sqlite = kind == DriverKind::Sqlite;
         let cache_str = cache_hit
             .map(|r| format!("{r:.1}%"))
             .unwrap_or_else(|| "—".to_owned());
@@ -1245,44 +1279,46 @@ impl Render for DashboardPanel {
                                 );
                             })),
                     )
-                    .child(
-                        Button::new("dash-auto")
-                            .cursor_pointer()
-                            .small()
-                            .ghost()
-                            .icon(crate::icons::LIVE)
-                            .label("Live (2s)")
-                            .selected(self.auto_refresh)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                let on = !this.auto_refresh;
-                                this.set_auto_refresh(on, window, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("dash-charts")
-                            .cursor_pointer()
-                            .small()
-                            .ghost()
-                            .icon(crate::icons::CHART)
-                            .label("Graphs")
-                            .selected(self.show_charts)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.show_charts = !this.show_charts;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("dash-clear")
-                            .cursor_pointer()
-                            .small()
-                            .ghost()
-                            .icon(crate::icons::CLEAR)
-                            .label("Clear Graphs")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.history.clear();
-                                cx.notify();
-                            })),
-                    )
+                    .when(!sqlite, |bar| {
+                        bar.child(
+                            Button::new("dash-auto")
+                                .cursor_pointer()
+                                .small()
+                                .ghost()
+                                .icon(crate::icons::LIVE)
+                                .label("Live (2s)")
+                                .selected(self.auto_refresh)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    let on = !this.auto_refresh;
+                                    this.set_auto_refresh(on, window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("dash-charts")
+                                .cursor_pointer()
+                                .small()
+                                .ghost()
+                                .icon(crate::icons::CHART)
+                                .label("Graphs")
+                                .selected(self.show_charts)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.show_charts = !this.show_charts;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("dash-clear")
+                                .cursor_pointer()
+                                .small()
+                                .ghost()
+                                .icon(crate::icons::CLEAR)
+                                .label("Clear Graphs")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.history.clear();
+                                    cx.notify();
+                                })),
+                        )
+                    })
                     .child(div().flex_1())
                     .child(
                         div()
@@ -1336,7 +1372,7 @@ impl Render for DashboardPanel {
                 },
             )
             // KPI summary strip + 2x2 graphs
-            .when(self.show_charts, |this| {
+            .when(self.show_charts && !sqlite, |this| {
                 this.child(
                     v_flex()
                         .px_3()
@@ -1347,19 +1383,50 @@ impl Render for DashboardPanel {
                         .child(
                             h_flex()
                                 .gap_2()
-                                .child(kpi_card("Server", version_str, None, &theme))
+                                .child(kpi_card("Server", version_str.clone(), None, &theme))
                                 .child(kpi_card("Uptime", uptime_str, None, &theme))
-                                .child(kpi_card(
-                                    "Connections (Active / Total)",
-                                    conn_str,
-                                    None,
-                                    &theme,
-                                ))
+                                .child(kpi_card("Connections", conn_str, None, &theme))
                                 .child(kpi_card("Cache Hit Ratio", cache_str, cache_color, &theme))
                                 .child(kpi_card("Transactions", tps_str, None, &theme)),
                         )
                         .child(h_flex().gap_2().child(sessions_chart).child(tps_chart))
                         .child(h_flex().gap_2().child(tuples_chart).child(block_io_chart)),
+                )
+            })
+            // SQLite has no server: the file's own figures instead of charts.
+            .when(sqlite, |this| {
+                let mb = |bytes: u64| {
+                    if bytes >= 1 << 20 {
+                        format!("{:.1} MB", bytes as f64 / (1u64 << 20) as f64)
+                    } else {
+                        format!("{:.1} KB", bytes as f64 / 1024.0)
+                    }
+                };
+                this.child(
+                    h_flex()
+                        .px_3()
+                        .py_2()
+                        .gap_2()
+                        .border_b_1()
+                        .border_color(theme.border)
+                        .child(kpi_card("Engine", version_str.clone(), None, &theme))
+                        .child(kpi_card("File size", mb(snap.file_bytes), None, &theme))
+                        .child(kpi_card(
+                            "Free (reusable)",
+                            mb(snap.free_bytes),
+                            None,
+                            &theme,
+                        ))
+                        .child(kpi_card(
+                            "Journal mode",
+                            if snap.journal_mode.is_empty() {
+                                "—".to_owned()
+                            } else {
+                                snap.journal_mode.clone()
+                            },
+                            None,
+                            &theme,
+                        )),
                 )
             })
             // Server Activity tab bar + filters
@@ -1383,28 +1450,30 @@ impl Render for DashboardPanel {
                                 this.set_tab(ActivityTab::Sessions, window, cx);
                             })),
                     )
-                    .child(
-                        Button::new("tab-locks")
-                            .cursor_pointer()
-                            .small()
-                            .ghost()
-                            .label(format!("Locks ({})", self.locks.len()))
-                            .selected(self.active_tab == ActivityTab::Locks)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.set_tab(ActivityTab::Locks, window, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("tab-prepared")
-                            .cursor_pointer()
-                            .small()
-                            .ghost()
-                            .label(format!("Prepared Xacts ({})", self.prepared_xacts.len()))
-                            .selected(self.active_tab == ActivityTab::PreparedXacts)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.set_tab(ActivityTab::PreparedXacts, window, cx);
-                            })),
-                    )
+                    .when(!sqlite, |bar| {
+                        bar.child(
+                            Button::new("tab-locks")
+                                .cursor_pointer()
+                                .small()
+                                .ghost()
+                                .label(format!("Locks ({})", self.locks.len()))
+                                .selected(self.active_tab == ActivityTab::Locks)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.set_tab(ActivityTab::Locks, window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("tab-prepared")
+                                .cursor_pointer()
+                                .small()
+                                .ghost()
+                                .label(format!("Prepared Xacts ({})", self.prepared_xacts.len()))
+                                .selected(self.active_tab == ActivityTab::PreparedXacts)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.set_tab(ActivityTab::PreparedXacts, window, cx);
+                                })),
+                        )
+                    })
                     .child(
                         Button::new("tab-config")
                             .cursor_pointer()
@@ -1919,5 +1988,20 @@ impl Render for DashboardPanel {
                         .into_any_element()
                 }
             })
+    }
+}
+
+#[cfg(test)]
+mod nice_ceil_tests {
+    use super::nice_ceil;
+
+    #[test]
+    fn rounds_up_to_one_two_five() {
+        assert_eq!(nice_ceil(1.15), 2.0);
+        assert_eq!(nice_ceil(0.0), 1.0);
+        assert_eq!(nice_ceil(3.0), 5.0);
+        assert_eq!(nice_ceil(5.0), 5.0);
+        assert_eq!(nice_ceil(57.0), 100.0);
+        assert!((nice_ceil(0.3) - 0.5).abs() < 1e-12);
     }
 }

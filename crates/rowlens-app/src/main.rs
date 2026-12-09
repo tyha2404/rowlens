@@ -18,6 +18,8 @@ mod dump_view;
 mod edit;
 mod explorer;
 mod grid;
+#[cfg(test)]
+mod highlight_tests;
 mod history;
 mod icons;
 mod inspections;
@@ -111,7 +113,8 @@ Usage: rowlens [--version] [--help]
 
 Environment:
   ROWLENS_CONFIG_DIR     where settings, connections and history live
-  ROWLENS_DATABASE_URL   connect to this URL at startup (not saved)
+  ROWLENS_DATABASE_URL   connect to this URL at startup (not saved; reuses a
+                         saved connection to the same place)
   ROWLENS_BACKEND        `x11` keeps X11 on a Wayland session (Linux)
   RUST_LOG              log filter, e.g. `info,rowlens=debug`
 ";
@@ -204,6 +207,14 @@ fn main() {
                 KeyBinding::new(primary!("."), CancelQuery, Some("Input && mode == editor")),
                 KeyBinding::new(
                     "ctrl-space",
+                    gpui_kit::component::input::ShowCompletions,
+                    Some("Input && mode == editor"),
+                ),
+                // macOS uses Ctrl+Space to switch input sources (e.g. to a
+                // Vietnamese or Japanese keyboard), so it never reaches the
+                // app there: offer Alt+Space too.
+                KeyBinding::new(
+                    "alt-space",
                     gpui_kit::component::input::ShowCompletions,
                     Some("Input && mode == editor"),
                 ),

@@ -79,9 +79,40 @@ pub const AUTO_LAYOUT: IconName = IconName::LayoutGrid;
 pub const DATABASE: IconName = IconName::Database;
 pub const SCHEMA: IconName = IconName::Boxes;
 pub const TABLE: IconName = IconName::Table;
-pub const VIEW: IconName = IconName::Eye;
+pub const VIEW: IconName = IconName::ScanEye;
 pub const MATERIALIZED_VIEW: IconName = IconName::Layers;
 pub const ROUTINE: IconName = IconName::SquareFunction;
-pub const SEQUENCE: IconName = IconName::ListOrdered;
+pub const SEQUENCE: IconName = IconName::Hash;
 pub const TRIGGER: IconName = IconName::Zap;
 pub const FOLDER: IconName = IconName::FolderClosed;
+pub const FOLDER_OPEN: IconName = IconName::FolderOpen;
+pub const COLUMN: IconName = IconName::Columns3;
+pub const KEY_COLUMN: IconName = IconName::KeyRound;
+
+/// The colour an object kind is drawn in, so a table, a view and a function
+/// are told apart at a glance. Containers (folders, schemas, columns) stay
+/// muted so the colour points at the objects themselves.
+#[derive(Clone, Copy)]
+pub enum Tint {
+    Database,
+    Table,
+    View,
+    Routine,
+    Sequence,
+    Trigger,
+    Key,
+}
+
+impl Tint {
+    pub fn color(self, cx: &gpui_kit::App) -> gpui_kit::Hsla {
+        use gpui_kit::component::ActiveTheme as _;
+        let theme = cx.theme();
+        match self {
+            Tint::Database | Tint::Table => theme.blue,
+            Tint::View => theme.green,
+            Tint::Routine => theme.magenta,
+            Tint::Sequence => theme.cyan,
+            Tint::Trigger | Tint::Key => theme.yellow,
+        }
+    }
+}

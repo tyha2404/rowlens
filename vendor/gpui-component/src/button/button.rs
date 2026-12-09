@@ -954,9 +954,13 @@ impl RenderOnce for Button {
                 this
             }
         })
-        .when(is_focused && self.focus_ring_enabled, |this| {
-            focus_style(this, focus_line, window, cx)
-        })
+        // Focus-visible: the ring marks keyboard navigation only. A click (or
+        // focus coming back to a clicked button when a dialog closes) leaves
+        // no ring, so the button does not look stuck "on".
+        .when(
+            is_focused && self.focus_ring_enabled && window.last_input_was_keyboard(),
+            |this| focus_style(this, focus_line, window, cx),
+        )
     }
 }
 

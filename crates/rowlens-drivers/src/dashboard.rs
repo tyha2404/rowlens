@@ -40,6 +40,11 @@ pub struct MetricsSnapshot {
     pub tup_inserted: u64,
     pub tup_updated: u64,
     pub tup_deleted: u64,
+
+    // SQLite: the database file
+    pub file_bytes: u64,
+    pub free_bytes: u64,
+    pub journal_mode: String,
 }
 
 /// One computed time-series sample for the 4 dashboard charts.
@@ -513,6 +518,9 @@ mod tests {
             blks_hit,
             tup_returned: 1000,
             tup_fetched: 500,
+            file_bytes: 0,
+            free_bytes: 0,
+            journal_mode: String::new(),
             tup_inserted: 100,
             tup_updated: 50,
             tup_deleted: 10,

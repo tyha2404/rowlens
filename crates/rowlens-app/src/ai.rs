@@ -74,6 +74,24 @@ pub fn stored_key(provider: AiProvider) -> Option<String> {
         .filter(|k| !k.trim().is_empty())
 }
 
+/// The environment variable `stored_key` would fall back to, when no key is
+/// saved for `provider` and one of its variables is set. Blocking.
+pub fn key_from_env(provider: AiProvider) -> Option<&'static str> {
+    let saved = shared_secret_store()
+        .get(provider.keychain_id())
+        .ok()
+        .flatten()
+        .is_some_and(|k| !k.trim().is_empty());
+    if saved {
+        return None;
+    }
+    provider
+        .env_vars()
+        .iter()
+        .copied()
+        .find(|var| std::env::var(var).is_ok_and(|v| !v.trim().is_empty()))
+}
+
 /// Save the key for `provider` (empty: delete it). Blocking.
 pub fn store_key(provider: AiProvider, key: &str) -> Result<(), String> {
     let store = shared_secret_store();
@@ -340,6 +358,13 @@ impl AiChat {
             .or_else(|| {
                 let ctx = self.ctx.as_ref()?;
                 ctx.databases.read(cx).default_name().map(str::to_owned)
+            })
+            // A SQLite database is a file path: its name is enough here.
+            .map(|name| {
+                std::path::Path::new(&name)
+                    .file_name()
+                    .map(|f| f.to_string_lossy().into_owned())
+                    .unwrap_or(name)
             })
             .unwrap_or_else(|| match self.ctx.as_ref().map(|c| c.kind()) {
                 Some(DriverKind::Sqlite) => "this SQLite file".to_owned(),

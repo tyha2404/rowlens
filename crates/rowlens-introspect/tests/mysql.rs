@@ -396,6 +396,59 @@ async fn reports_partitions() {
                 ddl.contains("PARTITION `p0` VALUES LESS THAN (2024)"),
                 "{ddl}"
             );
+
+            // Sub-partitions are listed under their partition, and the DDL
+            // recreates the table as it was.
+            exec(
+                conn,
+                "CREATE TABLE sub (id INT, yr INT)
+                 PARTITION BY RANGE (yr) SUBPARTITION BY HASH (id) SUBPARTITIONS 2 (
+                   PARTITION s0 VALUES LESS THAN (2024),
+                   PARTITION smax VALUES LESS THAN MAXVALUE)",
+            )
+            .await;
+            exec(
+                conn,
+                "INSERT INTO sub VALUES (1, 2020), (2, 2020), (3, 2030)",
+            )
+            .await;
+            let model = introspect_schema(conn, &db).await.unwrap();
+            let p = model.partitions.get("sub").expect("sub is partitioned");
+            assert!(
+                p.subpartition
+                    .as_deref()
+                    .is_some_and(|s| s.starts_with("HASH"))
+            );
+            let counts: Vec<_> = p.partitions.iter().map(|x| x.children.len()).collect();
+            assert_eq!(counts, [2, 2]);
+            let table = model.tables.iter().find(|t| t.name == "sub").unwrap();
+            let ddl = rowlens_meta::generate_partitioned_table_ddl(
+                Dialect::MySql,
+                Some(&db),
+                table,
+                Some(p),
+            );
+            let copy = ddl
+                .replace(&format!("`{db}`.`sub`"), &format!("`{db}`.`sub_copy`"))
+                .split("\n\n--")
+                .next()
+                .unwrap()
+                .to_owned();
+            exec(conn, &copy).await;
+            let model = introspect_schema(conn, &db).await.unwrap();
+            let again = model
+                .partitions
+                .get("sub_copy")
+                .expect("the copy is partitioned");
+            assert_eq!(again.subpartition, p.subpartition);
+            assert_eq!(
+                again
+                    .partitions
+                    .iter()
+                    .map(|x| x.children.len())
+                    .collect::<Vec<_>>(),
+                [2, 2]
+            );
         },
         async {
             let _ = try_exec(conn, &format!("DROP DATABASE IF EXISTS `{db}`")).await;
