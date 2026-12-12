@@ -195,12 +195,7 @@ impl Connection for MySqlConnection {
             .query_first("SELECT VERSION()")
             .await
             .map_err(map_error)?;
-        let version = version.unwrap_or_default();
-        Ok(if version.to_ascii_lowercase().contains("mariadb") {
-            format!("MariaDB {}", version.split('-').next().unwrap_or(&version))
-        } else {
-            format!("MySQL {version}")
-        })
+        Ok(version_label(&version.unwrap_or_default()))
     }
 
     async fn ping(&self) -> Result<()> {
@@ -699,6 +694,19 @@ fn map_error(e: mysql_async::Error) -> Error {
     }
 }
 
+/// What to show as the server version. TiDB reports a MySQL version first
+/// ("8.0.11-TiDB-v8.5.0"), which would read as MySQL 8.0.11.
+fn version_label(version: &str) -> String {
+    let lower = version.to_ascii_lowercase();
+    if lower.contains("mariadb") {
+        format!("MariaDB {}", version.split('-').next().unwrap_or(version))
+    } else if let Some((_, tidb)) = version.split_once("TiDB-") {
+        format!("TiDB {tidb}")
+    } else {
+        format!("MySQL {version}")
+    }
+}
+
 #[cfg(test)]
 mod timeout_tests {
     use super::session_timeout_statements;
@@ -718,5 +726,20 @@ mod timeout_tests {
             session_timeout_statements(&c)[0],
             "SET SESSION innodb_lock_wait_timeout = 3, lock_wait_timeout = 3"
         );
+    }
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::version_label;
+
+    #[test]
+    fn version_label_names_the_product_not_the_protocol() {
+        assert_eq!(version_label("8.4.3"), "MySQL 8.4.3");
+        assert_eq!(
+            version_label("10.11.6-MariaDB-1:10.11.6+maria~ubu2204"),
+            "MariaDB 10.11.6"
+        );
+        assert_eq!(version_label("8.0.11-TiDB-v8.5.0"), "TiDB v8.5.0");
     }
 }

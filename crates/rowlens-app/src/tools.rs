@@ -84,11 +84,22 @@ impl ToolContext {
     }
 }
 
+/// How the statements of a non-SQL database are written, `None` for SQL ones.
+pub fn command_style(kind: DriverKind) -> Option<rowlens_sql::CommandStyle> {
+    match kind {
+        DriverKind::MongoDb => Some(rowlens_sql::CommandStyle::Json),
+        DriverKind::Redis => Some(rowlens_sql::CommandStyle::Lines),
+        _ => None,
+    }
+}
+
 pub fn dialect_of(kind: DriverKind) -> Dialect {
     match kind {
         DriverKind::Postgres => Dialect::Postgres,
         DriverKind::MySql => Dialect::MySql,
         DriverKind::Sqlite => Dialect::Sqlite,
+        DriverKind::SqlServer => Dialect::SqlServer,
+        DriverKind::MongoDb | DriverKind::Redis => Dialect::Generic,
     }
 }
 

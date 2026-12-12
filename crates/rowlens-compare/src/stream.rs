@@ -449,6 +449,22 @@ fn native_order(dialect: Dialect, type_name: &str) -> bool {
                         | "bit"
                 )
         }
+        Dialect::SqlServer => {
+            numeric
+                || temporal
+                || matches!(
+                    base,
+                    "binary"
+                        | "varbinary"
+                        | "bit"
+                        | "uniqueidentifier"
+                        | "money"
+                        | "smallmoney"
+                        | "datetime2"
+                        | "datetimeoffset"
+                        | "smalldatetime"
+                )
+        }
         // SQLite: `COLLATE BINARY` is harmless on numbers.
         Dialect::Sqlite | Dialect::Generic => false,
     }
@@ -463,6 +479,11 @@ fn order_term(dialect: Dialect, column: &str, type_name: &str) -> String {
         Dialect::Postgres => format!("{q}::text COLLATE \"C\" NULLS LAST"),
         Dialect::MySql if native => format!("({q} IS NULL), {q}"),
         Dialect::MySql => format!("({q} IS NULL), BINARY {q}"),
+        // T-SQL has no NULLS LAST; a binary collation matches the merge's byte order.
+        Dialect::SqlServer if native => format!("CASE WHEN {q} IS NULL THEN 1 ELSE 0 END, {q}"),
+        Dialect::SqlServer => format!(
+            "CASE WHEN {q} IS NULL THEN 1 ELSE 0 END, CAST({q} AS nvarchar(450)) COLLATE Latin1_General_BIN2"
+        ),
         Dialect::Sqlite | Dialect::Generic => format!("({q} IS NULL), {q} COLLATE BINARY"),
     }
 }

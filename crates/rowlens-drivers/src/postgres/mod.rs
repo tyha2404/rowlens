@@ -181,11 +181,12 @@ impl Connection for PostgresConnection {
     async fn server_version(&self) -> Result<String> {
         let row = self
             .client
-            .query_one("SELECT current_setting('server_version')", &[])
+            .query_one("SELECT current_setting('server_version'), version()", &[])
             .await
             .map_err(map_error)?;
-        let version: String = row.get(0);
-        Ok(format!("PostgreSQL {version}"))
+        let setting: String = row.get(0);
+        let full: String = row.get(1);
+        Ok(version_label(&setting, &full))
     }
 
     fn is_closed(&self) -> bool {
@@ -272,7 +273,7 @@ impl Connection for PostgresConnection {
                  LEFT JOIN pg_catalog.pg_index i ON i.indrelid = c.oid AND i.indisprimary
                  WHERE n.nspname = $1
                    AND c.relkind IN ('r', 'v', 'm', 'f', 'p')
-                   AND NOT c.relispartition
+                   AND NOT COALESCE(c.relispartition, false)
                    AND a.attnum > 0 AND NOT a.attisdropped
                  ORDER BY c.relname, a.attnum",
                 &[&schema],
@@ -372,7 +373,7 @@ impl Connection for PostgresConnection {
                  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
                  WHERE n.nspname = $1
                    AND c.relkind IN ('r', 'v', 'm', 'f', 'p')
-                   AND NOT c.relispartition
+                   AND NOT COALESCE(c.relispartition, false)
                  ORDER BY c.relname",
                 &[&schema],
             )
@@ -563,8 +564,63 @@ fn error_message(e: &tokio_postgres::Error) -> String {
     }
 }
 
+/// What to show as the server version. `server_version` is what PostgreSQL
+/// reports; compatible servers copy it from the PostgreSQL they imitate
+/// (CockroachDB answers "13.0.0"), so the text of `version()` decides which
+/// product this really is.
+fn version_label(setting: &str, full: &str) -> String {
+    use rowlens_core::{DriverKind, Product};
+    match Product::detect(DriverKind::Postgres, full) {
+        // "CockroachDB CCL v24.3.0 (x86_64-pc-linux-gnu, built ...)"
+        Some(Product::CockroachDb) => full.split(" (").next().unwrap_or(full).trim().to_owned(),
+        // "PostgreSQL 11.2-YB-2.20.1.0-b0 on x86_64-pc-linux-gnu, ..."
+        Some(product) => {
+            let yb = setting
+                .split("-YB-")
+                .nth(1)
+                .and_then(|v| v.split('-').next());
+            match yb {
+                Some(yb) => format!(
+                    "{product} {yb} (PostgreSQL {})",
+                    setting.split('-').next().unwrap_or(setting)
+                ),
+                None => format!("{product} (PostgreSQL {setting})"),
+            }
+        }
+        None => format!("PostgreSQL {setting}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::version_label;
+
+    #[test]
+    fn version_label_names_the_product_not_the_protocol() {
+        assert_eq!(
+            version_label(
+                "17.2",
+                "PostgreSQL 17.2 (Debian 17.2-1) on x86_64-pc-linux-gnu"
+            ),
+            "PostgreSQL 17.2"
+        );
+        // CockroachDB copies "13.0.0" into server_version.
+        assert_eq!(
+            version_label(
+                "13.0.0",
+                "CockroachDB CCL v24.3.0 (x86_64-pc-linux-gnu, built 2024/11/18, go1.22.5)"
+            ),
+            "CockroachDB CCL v24.3.0"
+        );
+        assert_eq!(
+            version_label(
+                "11.2-YB-2.20.1.0-b0",
+                "PostgreSQL 11.2-YB-2.20.1.0-b0 on x86_64-pc-linux-gnu, compiled by gcc"
+            ),
+            "YugabyteDB 2.20.1.0 (PostgreSQL 11.2)"
+        );
+    }
+
     use super::session_options;
     use rowlens_core::{ConnectionConfig, DriverKind, Environment, OPT_STATEMENT_TIMEOUT};
 

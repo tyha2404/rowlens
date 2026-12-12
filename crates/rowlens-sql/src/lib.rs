@@ -6,6 +6,7 @@
 
 mod ai;
 mod analyze;
+mod commands;
 mod complete;
 mod error_pos;
 mod format;
@@ -24,6 +25,9 @@ pub use ai::{
     build_schema_context, validate_generated_sql,
 };
 pub use analyze::{Analysis, StatementKind, TxControl, analyze, editable_source, source_table};
+pub use commands::{
+    CommandStyle, analyze_command, browse_command, command_at, count_command, split_commands,
+};
 pub use complete::{
     Catalog, ColumnMeta, Completion, Item, ItemKind, Lookup, SchemaMeta, TableMeta, complete,
     complete_in, quote_if_needed,
@@ -60,6 +64,8 @@ pub enum Dialect {
     Postgres,
     MySql,
     Sqlite,
+    /// Microsoft SQL Server (T-SQL): `[bracket]` identifiers, `GO` batches.
+    SqlServer,
 }
 
 /// 1-based line and column (in characters) of a byte offset in `text`.

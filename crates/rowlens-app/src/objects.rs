@@ -53,6 +53,16 @@ impl ObjectKind {
         }
     }
 
+    /// Title of the explorer group for `driver`: collections and keys are not
+    /// "tables".
+    pub fn group_title_for(self, driver: DriverKind) -> &'static str {
+        match (self, driver) {
+            (ObjectKind::Table, DriverKind::MongoDb) => "Collections",
+            (ObjectKind::Table, DriverKind::Redis) => "Keys",
+            _ => self.group_title(),
+        }
+    }
+
     /// Short label (DDL viewer object list).
     pub fn label(self) -> &'static str {
         match self {
@@ -83,6 +93,12 @@ impl ObjectKind {
 
     /// Whether `driver` has this kind of object at all.
     pub fn supported_by(self, driver: DriverKind) -> bool {
+        // MongoDB has collections and views; Redis only keys.
+        match driver {
+            DriverKind::MongoDb => return matches!(self, ObjectKind::Table | ObjectKind::View),
+            DriverKind::Redis => return self == ObjectKind::Table,
+            _ => {}
+        }
         match self {
             ObjectKind::Table | ObjectKind::View | ObjectKind::Trigger => true,
             ObjectKind::Routine => driver != DriverKind::Sqlite,
@@ -167,8 +183,12 @@ pub struct ObjectGroup {
 }
 
 impl ObjectGroup {
-    pub fn title(&self) -> String {
-        format!("{} ({})", self.kind.group_title(), self.items.len())
+    pub fn title_for(&self, driver: DriverKind) -> String {
+        format!(
+            "{} ({})",
+            self.kind.group_title_for(driver),
+            self.items.len()
+        )
     }
 }
 
@@ -716,7 +736,7 @@ fn run_drop(
 #[cfg(test)]
 mod tests {
     use super::{
-        Dialect, DmlKind, DriverKind, ObjectGroup, ObjectKind, ObjectRef, SchemaObjects, TableMeta,
+        Dialect, DmlKind, DriverKind, ObjectKind, ObjectRef, SchemaObjects, TableMeta,
         catalog_table, dml_sql, drop_sql, group_objects, object_ddl, statements,
     };
     use rowlens_meta::{Routine, RoutineKind, Sequence, Trigger, View};
@@ -793,7 +813,10 @@ mod tests {
         let tables = [tm("t", false), tm("v", true), tm("mv", true)];
         let o = objects();
         let groups = group_objects(DriverKind::Postgres, &tables, Some(&o));
-        let titles: Vec<String> = groups.iter().map(ObjectGroup::title).collect();
+        let titles: Vec<String> = groups
+            .iter()
+            .map(|g| g.title_for(DriverKind::Postgres))
+            .collect();
         assert_eq!(
             titles,
             [
@@ -888,6 +911,30 @@ mod tests {
         assert_eq!(
             dml_sql(DriverKind::Postgres, "public", &t, DmlKind::Delete),
             "DELETE FROM \"public\".\"t\" WHERE \"id\" = $1;"
+        );
+    }
+
+    #[test]
+    fn collections_and_keys_are_not_tables() {
+        let kinds = |d: DriverKind| -> Vec<ObjectKind> {
+            ObjectKind::ALL
+                .into_iter()
+                .filter(|k| k.supported_by(d))
+                .collect()
+        };
+        assert_eq!(
+            ObjectKind::Table.group_title_for(DriverKind::MongoDb),
+            "Collections"
+        );
+        assert_eq!(ObjectKind::Table.group_title_for(DriverKind::Redis), "Keys");
+        assert_eq!(
+            ObjectKind::Table.group_title_for(DriverKind::Postgres),
+            "Tables"
+        );
+        assert_eq!(kinds(DriverKind::Redis), [ObjectKind::Table]);
+        assert_eq!(
+            kinds(DriverKind::MongoDb),
+            [ObjectKind::Table, ObjectKind::View]
         );
     }
 }

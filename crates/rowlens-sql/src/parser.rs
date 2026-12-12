@@ -1395,6 +1395,10 @@ pub fn rewrite_params_for_dialect(sql: &str, dialect: Dialect) -> (String, Vec<S
             Dialect::Postgres => {
                 out.push_str(&format!("${}", idx + 1));
             }
+            // tiberius names its positional parameters @P1, @P2...
+            Dialect::SqlServer => {
+                out.push_str(&format!("@P{}", idx + 1));
+            }
             Dialect::MySql | Dialect::Sqlite | Dialect::Generic => {
                 out.push('?');
             }

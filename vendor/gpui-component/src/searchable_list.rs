@@ -6,6 +6,7 @@ pub mod state;
 mod vec;
 
 pub(crate) use adapter::SearchableListAdapter;
+pub use adapter::group_header;
 pub use change::SearchableListChange;
 pub use delegate::{SearchableListDelegate, SearchableListItem};
 pub use item::SearchableListItemElement;

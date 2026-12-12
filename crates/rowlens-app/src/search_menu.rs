@@ -180,10 +180,24 @@ impl Render for SearchList {
             }
             Options::Unavailable(why) => rows.push(note(why)),
         }
+        // The same search box as a `Select` list: no frame, a rule below.
         v_flex()
             .w(px(WIDTH))
             .gap_1()
-            .child(Input::new(&self.query).small().cleanable(true))
+            .child(
+                div()
+                    .px_1p5()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(
+                        Input::new(&self.query)
+                            .small()
+                            .prefix(Icon::new(IconName::Search).text_color(theme.muted_foreground))
+                            .cleanable(true)
+                            .p_0()
+                            .appearance(false),
+                    ),
+            )
             .child(
                 v_flex()
                     .id("search-rows")

@@ -27,6 +27,7 @@
 mod mysql;
 mod postgres;
 mod sqlite;
+mod sqlserver;
 
 use futures::StreamExt as _;
 use rowlens_core::{Connection, DriverKind, QueryEvent, Row, Value};
@@ -35,8 +36,8 @@ use rowlens_sql::{Dialect, Lexer, Token, TokenKind};
 
 /// Read every table, view, sequence, routine and trigger of `schema`.
 ///
-/// `schema` is a PostgreSQL schema, a MySQL database, or a SQLite database
-/// name (`main`, `temp` or an attached database).
+/// `schema` is a PostgreSQL or SQL Server schema, a MySQL database, or a SQLite
+/// database name (`main`, `temp` or an attached database).
 pub async fn introspect_schema(
     conn: &dyn Connection,
     schema: &str,
@@ -45,7 +46,15 @@ pub async fn introspect_schema(
         DriverKind::Postgres => postgres::schema(conn, schema).await,
         DriverKind::MySql => mysql::schema(conn, schema).await,
         DriverKind::Sqlite => sqlite::schema(conn, schema).await,
+        DriverKind::SqlServer => sqlserver::schema(conn, schema).await,
+        DriverKind::MongoDb | DriverKind::Redis => Err(not_relational(conn.kind())),
     }
+}
+
+fn not_relational(kind: DriverKind) -> rowlens_core::Error {
+    rowlens_core::Error::Unsupported(format!(
+        "{kind} has no tables, columns or constraints to read"
+    ))
 }
 
 /// Cheap variant for one table (DDL viewer / designer).
@@ -58,6 +67,8 @@ pub async fn introspect_table(
         DriverKind::Postgres => postgres::tables(conn, schema, Some(table)).await?,
         DriverKind::MySql => mysql::tables(conn, schema, Some(table)).await?,
         DriverKind::Sqlite => sqlite::tables(conn, schema, Some(table)).await?,
+        DriverKind::SqlServer => sqlserver::tables(conn, schema, Some(table)).await?,
+        DriverKind::MongoDb | DriverKind::Redis => return Err(not_relational(conn.kind())),
     };
     Ok(tables.into_iter().find(|t| t.name == table))
 }
@@ -72,11 +83,16 @@ pub async fn introspect_table(
 ///   `NO_BACKSLASH_ESCAPES` a name containing a backslash would not match,
 ///   but the literal still cannot be broken out of.)
 /// - SQLite: quotes are doubled.
+/// - SQL Server: quotes are doubled and the literal is a Unicode `N'…'` string.
 pub fn quote_literal(kind: DriverKind, s: &str) -> String {
     let dialect = match kind {
         DriverKind::Postgres => rowlens_sql::Dialect::Postgres,
         DriverKind::MySql => rowlens_sql::Dialect::MySql,
         DriverKind::Sqlite => rowlens_sql::Dialect::Sqlite,
+        DriverKind::SqlServer => rowlens_sql::Dialect::SqlServer,
+        // Not SQL, so nothing builds a query text from this; the standard
+        // doubling of quotes is the safest default.
+        DriverKind::MongoDb | DriverKind::Redis => rowlens_sql::Dialect::Postgres,
     };
     rowlens_sql::quote_literal(dialect, s)
 }

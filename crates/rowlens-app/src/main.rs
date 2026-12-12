@@ -17,6 +17,7 @@ mod diagram_view;
 mod dump_view;
 mod edit;
 mod explorer;
+mod focus;
 mod grid;
 #[cfg(test)]
 mod highlight_tests;
@@ -27,6 +28,7 @@ mod inspections;
 mod linux_session;
 mod live_input;
 mod metadata;
+mod motion;
 mod objects;
 mod pick;
 mod pointer;

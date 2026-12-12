@@ -1,5 +1,5 @@
 use gpui::{
-    AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement, RenderOnce,
+    div, px, AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement, RenderOnce,
     StyleRefinement, Styled, Window, prelude::FluentBuilder,
 };
 
@@ -125,13 +125,25 @@ impl RenderOnce for SearchableListItemElement {
                 this.cursor_not_allowed()
                     .text_color(cx.theme().muted_foreground)
             })
+            // Rowlens patch: the check sits in a fixed slot before the
+            // label, as in menus, so labels line up whether checked or not.
             .child(
                 h_flex()
                     .w_full()
                     .min_w_0()
                     .items_center()
-                    .justify_between()
-                    .gap_x_1()
+                    .gap_x_2()
+                    .when_some(self.check_icon, |this, icon| {
+                        // The check inherits the row's text color, so it stays
+                        // legible on the accent fill alongside the label.
+                        this.child(
+                            div().w(px(14.)).flex_shrink_0().flex().justify_center().child(
+                                icon.small()
+                                    .flex_shrink_0()
+                                    .when(!self.checked, |this| this.invisible()),
+                            ),
+                        )
+                    })
                     .child(
                         h_flex()
                             .flex_1()
@@ -139,16 +151,7 @@ impl RenderOnce for SearchableListItemElement {
                             .overflow_hidden()
                             .items_center()
                             .children(self.children),
-                    )
-                    .when_some(self.check_icon, |this, icon| {
-                        // The check inherits the row's text color, so it stays
-                        // legible on the accent fill alongside the label.
-                        this.child(
-                            icon.xsmall()
-                                .flex_shrink_0()
-                                .when(!self.checked, |this| this.invisible()),
-                        )
-                    }),
+                    ),
             )
     }
 }

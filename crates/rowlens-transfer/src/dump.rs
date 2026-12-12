@@ -214,6 +214,12 @@ pub async fn dump_table_fast(
     cancel: Option<&Arc<AtomicBool>>,
 ) -> Result<DumpStats> {
     let path = path.as_ref();
+    if !conn.kind().is_sql() {
+        return Err(Error::Unsupported(format!(
+            "{} cannot be dumped table by table; export a query result instead",
+            conn.kind()
+        )));
+    }
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent).map_err(io_err)?;
     }
@@ -283,6 +289,9 @@ pub async fn dump_table_fast(
             DriverKind::Postgres => rowlens_sql::Dialect::Postgres,
             DriverKind::MySql => rowlens_sql::Dialect::MySql,
             DriverKind::Sqlite => rowlens_sql::Dialect::Sqlite,
+            DriverKind::SqlServer => rowlens_sql::Dialect::SqlServer,
+            // Refused at the top of this function.
+            DriverKind::MongoDb | DriverKind::Redis => rowlens_sql::Dialect::Postgres,
         };
         export_opts.rows_per_insert = 1000;
     }

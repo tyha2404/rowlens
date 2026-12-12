@@ -575,6 +575,9 @@ impl TableDesigner {
                     DriverKind::Postgres => "bigint",
                     DriverKind::MySql => "BIGINT",
                     DriverKind::Sqlite => "INTEGER",
+                    DriverKind::SqlServer => "bigint",
+                    // Not reachable: the designer is not offered for these.
+                    DriverKind::MongoDb | DriverKind::Redis => "",
                 };
                 this.add_row(
                     Section::Columns,

@@ -21,6 +21,8 @@ use rustls::{
 };
 
 pub(crate) fn client_config(mode: SslMode, root_cert: Option<&Path>) -> Result<ClientConfig> {
+    // See `install_crypto_provider`: ring is deprecated in rustls but still shipped.
+    #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let builder = ClientConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()

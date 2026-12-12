@@ -27,6 +27,7 @@ impl ExtendedDriverKind {
             ExtendedDriverKind::Postgres => Some(DriverKind::Postgres),
             ExtendedDriverKind::MySql => Some(DriverKind::MySql),
             ExtendedDriverKind::Sqlite => Some(DriverKind::Sqlite),
+            ExtendedDriverKind::SqlServer => Some(DriverKind::SqlServer),
             _ => None,
         }
     }
@@ -102,11 +103,11 @@ pub fn all_drivers() -> &'static [DriverDescriptor] {
         DriverDescriptor {
             kind: ExtendedDriverKind::SqlServer,
             display_name: "SQL Server",
-            scheme: "mssql",
+            scheme: "sqlserver",
             default_port: Some(1433),
             supports_sql: true,
             supports_transactions: true,
-            available: false,
+            available: cfg!(feature = "sqlserver"),
         },
         DriverDescriptor {
             kind: ExtendedDriverKind::Redis,
@@ -172,11 +173,11 @@ mod tests {
             [
                 ExtendedDriverKind::Postgres,
                 ExtendedDriverKind::MySql,
-                ExtendedDriverKind::Sqlite
+                ExtendedDriverKind::Sqlite,
+                ExtendedDriverKind::SqlServer
             ]
         );
         for planned in [
-            ExtendedDriverKind::SqlServer,
             ExtendedDriverKind::MongoDb,
             ExtendedDriverKind::Redis,
             ExtendedDriverKind::ClickHouse,

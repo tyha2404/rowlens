@@ -244,6 +244,11 @@ pub fn server_stats_sql_for(kind: DriverKind, database: Option<&str>) -> String 
             "SELECT VERSION() AS version, @@max_connections AS max_connections".into()
         }
         DriverKind::Sqlite => "SELECT sqlite_version() AS version".into(),
+        DriverKind::MongoDb => r#"{"serverStatus": 1, "$db": "admin"}"#.into(),
+        DriverKind::Redis => "INFO".into(),
+        DriverKind::SqlServer => {
+            "SELECT @@VERSION AS version, @@MAX_CONNECTIONS AS max_connections".into()
+        }
     }
 }
 
@@ -271,7 +276,11 @@ pub fn session_counts_sql_for(kind: DriverKind, database: Option<&str>) -> Optio
                  GROUP BY COALESCE(state, 'other')"
             ))
         }
-        DriverKind::MySql | DriverKind::Sqlite => None,
+        DriverKind::MySql
+        | DriverKind::Sqlite
+        | DriverKind::SqlServer
+        | DriverKind::MongoDb
+        | DriverKind::Redis => None,
     }
 }
 
@@ -304,6 +313,29 @@ pub fn list_processes_sql_for(kind: DriverKind, database: Option<&str>) -> Strin
             None => "SHOW FULL PROCESSLIST".into(),
         },
         DriverKind::Sqlite => "PRAGMA database_list".into(),
+        DriverKind::MongoDb | DriverKind::Redis => crate::admin::list_processes_sql(kind).into(),
+        DriverKind::SqlServer => {
+            let db_filter = db
+                .map(|d| {
+                    format!(
+                        " AND DB_NAME(COALESCE(r.database_id, s.database_id)) = {}",
+                        sql_literal(kind, d)
+                    )
+                })
+                .unwrap_or_default();
+            format!(
+                "SELECT CAST(s.session_id AS varchar(20)) AS id, s.login_name AS [user], \
+                 COALESCE(s.host_name, '') AS host, DB_NAME(COALESCE(r.database_id, s.database_id)) AS db, \
+                 COALESCE(r.status, s.status) AS state, \
+                 COALESCE(r.total_elapsed_time / 1000, DATEDIFF(second, s.last_request_start_time, GETDATE())) AS time_sec, \
+                 COALESCE(t.text, '') AS info \
+                 FROM sys.dm_exec_sessions s \
+                 LEFT JOIN sys.dm_exec_requests r ON r.session_id = s.session_id \
+                 OUTER APPLY sys.dm_exec_sql_text(r.sql_handle) t \
+                 WHERE s.is_user_process = 1 AND s.session_id <> @@SPID{db_filter} \
+                 ORDER BY time_sec DESC"
+            )
+        }
     }
 }
 
@@ -361,7 +393,9 @@ pub fn locks_sql_for(kind: DriverKind, database: Option<&str>) -> Option<String>
                  LIMIT 200"
             ))
         }
-        DriverKind::Sqlite => None,
+        DriverKind::Sqlite | DriverKind::SqlServer | DriverKind::MongoDb | DriverKind::Redis => {
+            None
+        }
     }
 }
 
@@ -385,7 +419,9 @@ pub fn prepared_xacts_sql_for(kind: DriverKind, database: Option<&str>) -> Optio
             ))
         }
         DriverKind::MySql => Some("XA RECOVER".into()),
-        DriverKind::Sqlite => None,
+        DriverKind::Sqlite | DriverKind::SqlServer | DriverKind::MongoDb | DriverKind::Redis => {
+            None
+        }
     }
 }
 
@@ -398,7 +434,11 @@ pub fn configuration_sql(kind: DriverKind) -> Option<&'static str> {
              ORDER BY category, name",
         ),
         DriverKind::MySql => Some("SHOW GLOBAL VARIABLES"),
-        DriverKind::Sqlite => None,
+        DriverKind::SqlServer => Some(
+            "SELECT name, CAST(value_in_use AS nvarchar(200)) AS setting, '' AS unit, '' AS category \
+             FROM sys.configurations ORDER BY name",
+        ),
+        DriverKind::Sqlite | DriverKind::MongoDb | DriverKind::Redis => None,
     }
 }
 

@@ -212,8 +212,23 @@ impl Iterator for Lexer<'_> {
                 self.quoted(b, false);
                 TokenKind::QuotedIdent
             }
-            '[' if self.dialect == Dialect::Sqlite => {
-                match self.rest().find(']') {
+            '[' if matches!(self.dialect, Dialect::Sqlite | Dialect::SqlServer) => {
+                // T-SQL writes a `]` inside a name as `]]`.
+                let double = self.dialect == Dialect::SqlServer;
+                let rest = self.rest();
+                let mut end = None;
+                let mut chars = rest.char_indices().skip(1).peekable();
+                while let Some((i, c)) = chars.next() {
+                    if c == ']' {
+                        if double && matches!(chars.peek(), Some((_, ']'))) {
+                            chars.next();
+                            continue;
+                        }
+                        end = Some(i);
+                        break;
+                    }
+                }
+                match end {
                     Some(i) => self.pos += i + 1,
                     None => self.pos = self.src.len(),
                 }
@@ -329,5 +344,16 @@ mod tests {
                 assert_eq!(total, src.len(), "{src:?} {d:?}");
             }
         }
+    }
+
+    #[test]
+    fn t_sql_bracket_identifiers_may_contain_a_doubled_bracket() {
+        let k = kinds("SELECT [a]]b], [x y] FROM [dbo].[t]", Dialect::SqlServer);
+        let quoted: Vec<&str> = k
+            .iter()
+            .filter(|(kind, _)| *kind == TokenKind::QuotedIdent)
+            .map(|(_, text)| *text)
+            .collect();
+        assert_eq!(quoted, ["[a]]b]", "[x y]", "[dbo]", "[t]"]);
     }
 }

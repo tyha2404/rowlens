@@ -6,10 +6,13 @@ license.workspace = true
 description = "Database drivers for Rowlens"
 
 [features]
-default = ["postgres", "mysql", "sqlite", "ssh"]
+default = ["postgres", "mysql", "sqlite", "sqlserver", "mongodb", "redis", "ssh"]
 postgres = ["dep:tokio-postgres", "dep:postgres-protocol", "dep:fallible-iterator", "dep:tokio-postgres-rustls", "dep:bytes", "tls"]
 mysql = ["dep:mysql_async"]
 sqlite = ["dep:rusqlite"]
+sqlserver = ["dep:tiberius", "dep:tokio-util", "tls"]
+mongodb = ["dep:mongodb", "dep:bson", "tls"]
+redis = ["dep:redis", "tls"]
 tls = ["dep:rustls", "dep:rustls-native-certs", "dep:webpki-roots"]
 ssh = ["dep:russh", "dep:dirs"]
 
@@ -17,7 +20,7 @@ ssh = ["dep:russh", "dep:dirs"]
 rowlens-core.workspace = true
 async-trait.workspace = true
 futures.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["net"] }
 tracing.workspace = true
 chrono = "0.4"
 serde_json = "1"
@@ -41,6 +44,19 @@ mysql_async = { version = "0.37", optional = true, default-features = false, fea
 # SSH tunnels (pure Rust, ring crypto)
 russh = { version = "0.65", optional = true, default-features = false, features = ["ring", "rsa", "flate2"] }
 dirs = { version = "7", optional = true }
+
+# SQL Server (TDS). TLS goes through rustls; tiberius falls back to aws-lc-rs
+# unless a provider is installed, so `connect` installs the ring one first.
+tiberius = { version = "0.13", optional = true, default-features = false, features = ["tds73", "rustls", "chrono"] }
+tokio-util = { version = "0.7", optional = true, features = ["compat"] }
+
+# MongoDB (pure Rust; TLS through rustls + ring)
+mongodb = { version = "3.11", optional = true, default-features = false, features = ["rustls-tls", "compat-3-0-0", "compat-3-3-0", "bson-3", "dns-resolver"] }
+
+bson = { version = "3", optional = true, features = ["serde_json-1"] }
+
+# Redis (pure Rust; TLS through rustls)
+redis = { version = "1.8", optional = true, default-features = false, features = ["tokio-comp", "tokio-rustls-comp", "tls-rustls-webpki-roots", "tls-rustls-insecure", "streams"] }
 
 # SQLite (bundles the SQLite C library)
 rusqlite = { version = "0.43", optional = true, features = ["bundled", "column_decltype"] }

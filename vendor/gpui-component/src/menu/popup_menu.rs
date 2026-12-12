@@ -1381,7 +1381,7 @@ impl PopupMenu {
         let has_left_icon = options.has_left_icon;
         let is_left_check = options.check_side.is_left() && item.is_checked();
         let right_check_icon = if options.check_side.is_right() && item.is_checked() {
-            Some(Icon::new(IconName::Check).xsmall())
+            Some(Icon::new(IconName::Check).small())
         } else {
             None
         };
@@ -1439,17 +1439,22 @@ impl PopupMenu {
                 .presentational()
                 .h_auto()
                 .p_0()
-                .my_0p5()
+                .my_1()
                 .mx_neg_1()
-                .border_b(px(2.))
+                // Rowlens patch: a hairline, as between dropdown groups.
+                .border_b(px(1.))
                 .border_color(cx.theme().border)
                 .disabled(true),
+            // Rowlens patch: a label heads a group, like a dropdown's group header.
             PopupMenuItem::Label(label) => this.disabled(true).cursor_default().child(
                 h_flex()
                     .flex_row_dir(cx)
                     .cursor_default()
                     .items_center()
-                    .gap_x_1()
+                    .gap_x_2() // Rowlens patch: 8px icon gap, as in list rows
+                    .text_xs()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(cx.theme().muted_foreground)
                     .children(Self::render_icon(has_left_icon, false, None, window, cx))
                     .child(div().flex_1().child(label.clone())),
             ),
@@ -1471,7 +1476,7 @@ impl PopupMenu {
                         .flex_1()
                         .min_h(item_height)
                         .items_center()
-                        .gap_x_1()
+                        .gap_x_2() // Rowlens patch: 8px icon gap
                         .children(Self::render_icon(
                             has_left_icon,
                             is_left_check,
@@ -1508,7 +1513,7 @@ impl PopupMenu {
                 .disabled(*disabled)
                 .danger(*danger)
                 .h(item_height)
-                .gap_x_1()
+                .gap_x_2() // Rowlens patch: 8px icon gap
                 .children(Self::render_icon(
                     has_left_icon,
                     is_left_check,
@@ -1584,7 +1589,7 @@ impl PopupMenu {
                         .min_h(item_height)
                         .size_full()
                         .items_center()
-                        .gap_x_1()
+                        .gap_x_2() // Rowlens patch: 8px icon gap
                         .children(Self::render_icon(
                             has_left_icon,
                             false,
@@ -1797,8 +1802,9 @@ impl Render for PopupMenu {
 }
 
 /// An item's icon at the size it was given, or the menu's small one.
+/// Rowlens patch: 14px (`small`), the size list rows use, not 12px.
 fn item_icon(icon: Icon) -> Icon {
-    if icon.has_size() { icon } else { icon.xsmall() }
+    if icon.has_size() { icon } else { icon.small() }
 }
 
 #[cfg(test)]
@@ -1814,7 +1820,7 @@ mod tests {
         assert!(item_icon(styled.clone()).same_layout(&styled));
 
         let unsized_icon = Icon::new(IconName::Search);
-        assert!(item_icon(unsized_icon).same_layout(&Icon::new(IconName::Search).xsmall()));
+        assert!(item_icon(unsized_icon).same_layout(&Icon::new(IconName::Search).small()));
     }
 
     #[gpui::test]

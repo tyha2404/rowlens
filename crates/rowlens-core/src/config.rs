@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use crate::{Error, Result};
+use crate::{Error, Product, Result};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -14,17 +14,44 @@ pub enum DriverKind {
     Postgres,
     MySql,
     Sqlite,
+    SqlServer,
+    MongoDb,
+    Redis,
 }
 
 impl DriverKind {
-    pub const ALL: [DriverKind; 3] = [DriverKind::Postgres, DriverKind::MySql, DriverKind::Sqlite];
+    pub const ALL: [DriverKind; 6] = [
+        DriverKind::Postgres,
+        DriverKind::MySql,
+        DriverKind::Sqlite,
+        DriverKind::SqlServer,
+        DriverKind::MongoDb,
+        DriverKind::Redis,
+    ];
+
+    /// Whether statements are SQL. MongoDB takes JSON command documents and
+    /// Redis takes commands (`GET key`); the SQL-only tools (formatter, query
+    /// builder, ER diagram, table designer, compare, EXPLAIN) do not apply.
+    pub fn is_sql(self) -> bool {
+        !matches!(self, DriverKind::MongoDb | DriverKind::Redis)
+    }
 
     pub fn default_port(self) -> Option<u16> {
         match self {
             DriverKind::Postgres => Some(5432),
             DriverKind::MySql => Some(3306),
             DriverKind::Sqlite => None,
+            DriverKind::SqlServer => Some(1433),
+            DriverKind::MongoDb => Some(27017),
+            DriverKind::Redis => Some(6379),
         }
+    }
+
+    /// Whether each database of the server has its own catalog and needs its
+    /// own session (PostgreSQL, SQL Server, MongoDB, Redis), unlike MySQL where
+    /// a database is just a schema of one session.
+    pub fn per_database_sessions(self) -> bool {
+        !matches!(self, DriverKind::MySql | DriverKind::Sqlite)
     }
 
     /// Whether this backend talks to a server over the network.
@@ -37,15 +64,9 @@ impl DriverKind {
             DriverKind::Postgres => "postgres",
             DriverKind::MySql => "mysql",
             DriverKind::Sqlite => "sqlite",
-        }
-    }
-
-    fn from_scheme(scheme: &str) -> Option<Self> {
-        match scheme {
-            "postgres" | "postgresql" => Some(DriverKind::Postgres),
-            "mysql" | "mariadb" => Some(DriverKind::MySql),
-            "sqlite" => Some(DriverKind::Sqlite),
-            _ => None,
+            DriverKind::SqlServer => "sqlserver",
+            DriverKind::MongoDb => "mongodb",
+            DriverKind::Redis => "redis",
         }
     }
 }
@@ -56,6 +77,9 @@ impl fmt::Display for DriverKind {
             DriverKind::Postgres => "PostgreSQL",
             DriverKind::MySql => "MySQL / MariaDB",
             DriverKind::Sqlite => "SQLite",
+            DriverKind::SqlServer => "SQL Server",
+            DriverKind::MongoDb => "MongoDB",
+            DriverKind::Redis => "Redis",
         })
     }
 }
@@ -278,6 +302,11 @@ pub struct ConnectionConfig {
     pub id: String,
     pub name: String,
     pub kind: DriverKind,
+    /// Which product behind `kind` this is (CockroachDB, Neon, TiDB...).
+    /// Absent in connections saved before products existed: read it through
+    /// [`ConnectionConfig::product`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub product: Option<Product>,
     pub host: String,
     pub port: Option<u16>,
     pub user: Option<String>,
@@ -320,6 +349,7 @@ impl ConnectionConfig {
             id: String::new(),
             name: String::new(),
             kind,
+            product: None,
             host: if kind.is_networked() {
                 "localhost".into()
             } else {
@@ -342,11 +372,28 @@ impl ConnectionConfig {
         }
     }
 
+    /// A new connection to `product`, with that product's TLS policy.
+    pub fn for_product(product: Product) -> Self {
+        let mut c = Self::new(product.kind());
+        c.product = Some(product);
+        c.ssl_mode = product.default_ssl_mode();
+        c
+    }
+
+    /// The product this connection points at. A product that does not
+    /// belong to `kind` (a hand-edited file) counts as the plain driver.
+    pub fn product(&self) -> Product {
+        self.product
+            .filter(|p| p.kind() == self.kind)
+            .unwrap_or_else(|| Product::plain(self.kind))
+    }
+
     /// Parse a connection URL such as `postgres://user:pass@host:5432/db?sslmode=disable`.
     pub fn from_url(input: &str) -> Result<Self> {
         let url = Url::parse(input.trim()).map_err(|e| Error::Config(format!("bad URL: {e}")))?;
-        let kind = DriverKind::from_scheme(url.scheme())
+        let product = Product::from_scheme(url.scheme())
             .ok_or_else(|| Error::Config(format!("unknown database type `{}`", url.scheme())))?;
+        let kind = product.kind();
 
         let decode = |s: &str| {
             url::form_urlencoded::parse(format!("x={s}").as_bytes())
@@ -356,7 +403,7 @@ impl ConnectionConfig {
         };
         let non_empty = |s: String| (!s.is_empty()).then_some(s);
 
-        let mut config = Self::new(kind);
+        let mut config = Self::for_product(product);
         if kind == DriverKind::Sqlite {
             // sqlite:///abs/path.db  or  sqlite://relative.db
             let path = format!("{}{}", url.host_str().unwrap_or(""), url.path());
@@ -393,7 +440,7 @@ impl ConnectionConfig {
 
     /// Build a URL for this connection. The password is never included.
     pub fn to_url(&self) -> String {
-        let scheme = self.kind.url_scheme();
+        let scheme = self.product().url_scheme();
         if self.kind == DriverKind::Sqlite {
             return format!("{scheme}://{}", self.database.as_deref().unwrap_or(""));
         }
@@ -411,7 +458,7 @@ impl ConnectionConfig {
         url.set_path(self.database.as_deref().unwrap_or(""));
         {
             let mut q = url.query_pairs_mut();
-            if self.ssl_mode != SslMode::default() {
+            if self.ssl_mode != self.product().default_ssl_mode() {
                 q.append_pair("sslmode", self.ssl_mode.as_str());
             }
             if let Some(cert) = &self.ssl_root_cert {
@@ -426,7 +473,7 @@ impl ConnectionConfig {
     }
 
     pub fn port_or_default(&self) -> Option<u16> {
-        self.port.or(self.kind.default_port())
+        self.port.or(self.product().default_port())
     }
 
     pub fn option(&self, key: &str) -> Option<&str> {
@@ -546,6 +593,7 @@ impl fmt::Debug for ConnectionConfig {
             .field("id", &self.id)
             .field("name", &self.name)
             .field("kind", &self.kind)
+            .field("product", &self.product)
             .field("host", &self.host)
             .field("port", &self.port)
             .field("user", &self.user)
@@ -627,6 +675,41 @@ mod tests {
         let c = ConnectionConfig::from_url("mysql://root@h/app?ssl-mode=VERIFY_IDENTITY").unwrap();
         assert_eq!(c.kind, DriverKind::MySql);
         assert_eq!(c.ssl_mode, SslMode::VerifyFull);
+    }
+
+    #[test]
+    fn product_schemes_pick_the_product_its_port_and_its_tls_policy() {
+        let c = ConnectionConfig::from_url("cockroachdb://root@h/defaultdb").unwrap();
+        assert_eq!(c.kind, DriverKind::Postgres);
+        assert_eq!(c.product(), Product::CockroachDb);
+        assert_eq!(c.port_or_default(), Some(26257));
+
+        let c = ConnectionConfig::from_url("neon://u:p@ep-x.neon.tech/neondb").unwrap();
+        assert_eq!(c.product(), Product::Neon);
+        assert_eq!(
+            c.ssl_mode,
+            SslMode::Require,
+            "hosted services start at require"
+        );
+        // The URL says nothing about TLS, so it is not written back either.
+        assert_eq!(c.to_url(), "neon://u@ep-x.neon.tech/neondb");
+
+        let c = ConnectionConfig::from_url("tidb://root@h/test?sslmode=disable").unwrap();
+        assert_eq!(c.kind, DriverKind::MySql);
+        assert_eq!(c.ssl_mode, SslMode::Disable, "an explicit sslmode wins");
+        assert_eq!(c.port_or_default(), Some(4000));
+        assert_eq!(c.to_url(), "tidb://root@h/test?sslmode=disable");
+    }
+
+    #[test]
+    fn a_connection_saved_before_products_is_the_plain_driver() {
+        let c = ConnectionConfig::new(DriverKind::MySql);
+        assert_eq!(c.product, None);
+        assert_eq!(c.product(), Product::MySql);
+        // A product of another driver is ignored rather than trusted.
+        let mut c = ConnectionConfig::new(DriverKind::MySql);
+        c.product = Some(Product::CockroachDb);
+        assert_eq!(c.product(), Product::MySql);
     }
 
     #[test]

@@ -68,13 +68,16 @@ pub(crate) async fn query(conn: &dyn Connection, sql: &str) -> rowlens_core::Res
 }
 
 /// Run `statements` in order; inside one transaction where DDL is
-/// transactional (PostgreSQL, SQLite), rolled back on the first error.
+/// transactional (PostgreSQL, SQLite, SQL Server), rolled back on the first error.
 /// Returns how many statements ran.
 pub(crate) async fn run_script(
     conn: Arc<dyn Connection>,
     statements: Vec<String>,
 ) -> rowlens_core::Result<usize> {
-    let transactional = matches!(conn.kind(), DriverKind::Postgres | DriverKind::Sqlite);
+    let transactional = matches!(
+        conn.kind(),
+        DriverKind::Postgres | DriverKind::Sqlite | DriverKind::SqlServer
+    );
     if transactional {
         query(&*conn, conn.begin_statement()).await?;
     }

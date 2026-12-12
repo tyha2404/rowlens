@@ -736,6 +736,8 @@ impl EventEmitter<ResultsEvent> for ResultsPanel {}
 
 pub struct ResultsPanel {
     log: Vec<LogEntry>,
+    /// Bumped on every `clear`, so the lines of a new run animate in again.
+    log_run: u64,
     sets: Vec<ResultSet>,
     /// 0 = Output, n = sets[n - 1].
     active: usize,
@@ -886,6 +888,7 @@ impl ResultsPanel {
         let metadata_subscription = Self::observe_metadata(&metadata, cx);
         Self {
             log: Vec::new(),
+            log_run: 0,
             sets: Vec::new(),
             active: 0,
             current_set: None,
@@ -961,6 +964,7 @@ impl ResultsPanel {
     /// Forget previous results before a new run.
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.log.clear();
+        self.log_run += 1;
         self.sets.clear();
         self.active = 0;
         self.current_set = None;
@@ -3620,7 +3624,8 @@ impl ResultsPanel {
                     " the whole script.",
                 )))
             })
-            .children(self.log.iter().map(|entry| {
+            .children(self.log.iter().enumerate().map(|(entry_ix, entry)| {
+                let run = self.log_run;
                 let (status, color): (String, Hsla) = match &entry.status {
                     LogStatus::Running => ("running…".into(), theme.muted_foreground),
                     LogStatus::Rows { count, elapsed } => (
@@ -3645,24 +3650,31 @@ impl ResultsPanel {
                 };
                 let is_info = matches!(entry.status, LogStatus::Info);
                 let is_running = matches!(entry.status, LogStatus::Running);
-                v_flex()
+                // `min_w_0` + `flex_1` let a long error or statement wrap inside
+                // the panel instead of being cut at its right edge.
+                let line = v_flex()
+                    .min_w_0()
                     .child(
                         div()
+                            .min_w_0()
                             .when(is_info, |this| this.text_color(theme.muted_foreground))
                             .child(entry.text.clone()),
                     )
                     .when(!status.is_empty(), |this| {
                         this.child(
                             h_flex()
+                                .min_w_0()
                                 .pl_4()
                                 .gap_1p5()
-                                .items_center()
+                                .items_start()
                                 .when(is_running, |row| {
                                     row.child(Spinner::new().xsmall().color(theme.primary))
                                 })
-                                .child(div().text_color(color).child(status)),
+                                .child(div().flex_1().min_w_0().text_color(color).child(status)),
                         )
-                    })
+                    });
+                crate::motion::log_enter(SharedString::from(format!("log-{run}-{entry_ix}")), line)
+                    .into_any_element()
             }))
     }
 }
@@ -3755,6 +3767,10 @@ fn plan_from_rows(kind: DriverKind, rows: &[&Row]) -> Result<PlanNode, String> {
             } else {
                 explain::parse_mysql_explain_json(&json)
             }
+        }
+        DriverKind::SqlServer => Err("EXPLAIN is not available for SQL Server yet.".into()),
+        DriverKind::MongoDb | DriverKind::Redis => {
+            Err("Query plans are only available for SQL databases.".into())
         }
         DriverKind::Sqlite => {
             // EXPLAIN QUERY PLAN: id, parent, notused, detail.

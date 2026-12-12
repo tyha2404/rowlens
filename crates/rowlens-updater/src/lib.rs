@@ -252,7 +252,11 @@ fn require_https(url: &str) -> Result<(), UpdateError> {
 }
 
 fn http_client() -> Result<reqwest::Client, UpdateError> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    // rustls deprecated the ring provider (no post-quantum key exchange); it is
+    // still the one this app ships.
+    #[allow(deprecated)]
+    let provider = rustls::crypto::ring::default_provider();
+    let _ = provider.install_default();
     // No total timeout: a large package on a slow link may take minutes.
     // A stalled connection still fails through the read timeout.
     reqwest::Client::builder()

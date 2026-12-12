@@ -25,6 +25,16 @@ jobs:
       # so the TLS tests have a server that speaks TLS.
       - name: Start test databases
         run: scripts/test-db.sh up | sed 's/^export //' >> "$GITHUB_ENV"
+      # CockroachDB and TiDB: servers that speak the PostgreSQL / MySQL
+      # protocol, so the same drivers are checked against them.
+      - name: Start compatibility databases
+        run: scripts/test-db.sh compat | sed 's/^export //' >> "$GITHUB_ENV"
+      # SQL Server (TDS driver).
+      - name: Start SQL Server
+        run: scripts/test-db.sh mssql | sed 's/^export //' >> "$GITHUB_ENV"
+      # MongoDB and Redis (non-SQL drivers).
+      - name: Start MongoDB and Redis
+        run: scripts/test-db.sh nosql | sed 's/^export //' >> "$GITHUB_ENV"
       - run: cargo test --workspace
 
   macos:
