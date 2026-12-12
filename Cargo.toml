@@ -4,7 +4,7 @@ members = ["crates/*"]
 exclude = ["vendor"]
 
 [workspace.package]
-version = "1.1.1"
+version = "1.1.2"
 edition = "2024"
 license = "Apache-2.0"
 
@@ -37,11 +37,35 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 opt-level = 2
+# No debug info for dependencies: less to emit and link on every build.
+debug = false
 
 [profile.release]
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# Database drivers are not hot paths of the UI: build them with fewer
+# optimizations so a clean build is faster.
+[profile.dev.package.mongodb]
+opt-level = 1
+[profile.dev.package.mysql_async]
+opt-level = 1
+[profile.dev.package.redis]
+opt-level = 1
+[profile.dev.package.tiberius]
+opt-level = 1
+[profile.dev.package.tokio-postgres]
+opt-level = 1
+
+# Quick local release-like builds: `cargo build --profile fast-release`.
+# No LTO and parallel codegen: several times faster to build than `release`.
+[profile.fast-release]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
+strip = false
 
 [patch.crates-io]
 # Local copy of gpui-component 0.12.0 whose list search also reacts while an IME

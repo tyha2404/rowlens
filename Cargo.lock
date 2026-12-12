@@ -7821,7 +7821,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens-ai"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "futures",
  "reqwest",
@@ -7834,7 +7834,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens-app"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -7870,7 +7870,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens-compare"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "futures",
  "rowlens-core",
@@ -7882,7 +7882,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens-config"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -7901,7 +7901,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens-core"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "async-trait",
  "futures",
@@ -7913,7 +7913,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens-diagram"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "rowlens-core",
  "rowlens-meta",
@@ -7924,7 +7924,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens-drivers"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "async-trait",
  "bson 3.1.0",
@@ -7957,7 +7957,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens-export"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "flate2",
  "futures",
@@ -7973,7 +7973,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens-introspect"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "futures",
  "rowlens-core",
@@ -7987,7 +7987,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens-meta"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "rowlens-sql",
  "serde",
@@ -7995,7 +7995,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens-report"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "printpdf",
  "rowlens-core",
@@ -8005,11 +8005,11 @@ dependencies = [
 
 [[package]]
 name = "rowlens-sql"
-version = "1.1.1"
+version = "1.1.2"
 
 [[package]]
 name = "rowlens-transfer"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "async-trait",
  "calamine",
@@ -8031,7 +8031,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens-updater"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "futures",
  "hex",
