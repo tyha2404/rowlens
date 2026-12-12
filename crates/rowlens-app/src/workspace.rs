@@ -67,12 +67,25 @@ use crate::settings::{self, SettingsEvent, SettingsPanel, settings};
 use crate::slots::{ConnectionSlot, ExplorerSlot, ExplorerSlotState, SourceState, slot_id};
 use crate::tools::{ToolContext, ToolEvent, ToolTab};
 use crate::{
-    AddBookmark, AskAi, CancelQuery, CloseConsole, ExplainAnalyze, ExplainQuery, FormatSql,
-    NewConsole, OpenSettings, Quit, RenameSymbol, RunScript, RunStatement, ShowHistory,
+    AddBookmark, AskAi, CancelQuery, CloseConsole, ExplainAnalyze, ExplainQuery,
+    FocusExplorerSearch, FormatSql, NewConsole, OpenSettings, Quit, RenameSymbol, RunScript,
+    RunStatement, ShowHistory,
 };
 
 /// The window size is saved this long after the last resize.
 const WINDOW_SAVE_DELAY: Duration = Duration::from_millis(1000);
+/// A tab never grows wider than this: a long title or connection name is
+/// shortened with an ellipsis (hover shows the whole text).
+const TAB_MAX_WIDTH: f32 = 300.;
+/// `text` cut to `max` characters with a trailing ellipsis.
+fn ellipsize(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_owned();
+    }
+    let head: String = text.chars().take(max.saturating_sub(1)).collect();
+    format!("{head}…")
+}
+
 /// Console text is saved this long after the last change.
 const AUTOSAVE_DELAY: Duration = Duration::from_millis(800);
 
@@ -218,11 +231,6 @@ impl Workspace {
                         window,
                         cx,
                     ),
-                    ExplorerEvent::Focus { conn_id, database } => {
-                        this.active_tool = None;
-                        this.active_conn = Some(conn_id.clone());
-                        this.focus_database(database.clone(), window, cx);
-                    }
                     ExplorerEvent::Object { conn_id, action } => {
                         this.active_conn = Some(conn_id.clone());
                         crate::objects::handle(this, action.clone(), window, cx);
@@ -620,12 +628,12 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Ctrl+T: a switchable console on the database the explorer focuses.
+    /// Ctrl+T: a console on the database the active console works in.
     fn new_console(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let database = self
             .active_conn
             .as_deref()
-            .and_then(|id| self.explorer.read(cx).focus_for(id, cx));
+            .and_then(|id| self.explorer.read(cx).working_db(id));
         self.open_console(
             OpenConsole {
                 database,
@@ -2356,20 +2364,35 @@ impl Workspace {
                 .as_deref()
                 .and_then(|id| self.slots.get(id))
                 .is_some_and(|s| s.databases.read(cx).switchable());
-            let conn_label = c
-                .source()
-                .map(|s| {
-                    let name = s.display_name();
-                    match c.database() {
-                        Some(db) if multi_conn => format!("[{name} · {db}]"),
-                        Some(db) if switchable => format!("[{db}]"),
-                        _ if multi_conn => format!("[{name}]"),
-                        _ => String::new(),
-                    }
-                })
-                .filter(|s| !s.is_empty());
+            // `[connection · database]` as separate parts, so a long connection
+            // name shortens first and the database after it stays readable.
+            let scope: Option<(Option<String>, Option<String>)> = c.source().and_then(|s| {
+                let name = s.display_name();
+                match c.database() {
+                    Some(db) if multi_conn => Some((Some(name), Some(db.to_string()))),
+                    Some(db) if switchable => Some((None, Some(db.to_string()))),
+                    _ if multi_conn => Some((Some(name), None)),
+                    _ => None,
+                }
+            });
+            // Hover shows everything, however long: title, connection, database.
+            let full: SharedString = {
+                let mut lines = vec![c.title.to_string()];
+                if let Some(s) = c.source() {
+                    lines.push(format!("Connection: {}", s.display_name()));
+                }
+                if let Some(db) = c.database() {
+                    lines.push(format!("Database: {db}"));
+                }
+                lines.join("\n").into()
+            };
             h_flex()
                 .id(("console-tab", ix))
+                .max_w(px(TAB_MAX_WIDTH))
+                .overflow_hidden()
+                .tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(full.clone()).build(window, cx)
+                })
                 .gap_1()
                 .pl_3()
                 .pr_1()
@@ -2387,13 +2410,24 @@ impl Workspace {
                 .when(in_tx, |this| {
                     this.child(div().text_color(theme.warning).child("●"))
                 })
-                .child(c.title.clone())
-                .when_some(conn_label, |this, lbl| {
+                .child(div().min_w(px(48.)).truncate().child(c.title.clone()))
+                .when_some(scope, |this, (conn, db)| {
                     this.child(
-                        div()
+                        h_flex()
+                            .min_w_0()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(lbl),
+                            .child("[")
+                            .when_some(conn.clone(), |row, name| {
+                                row.child(div().min_w_0().truncate().child(name))
+                            })
+                            .when(conn.is_some() && db.is_some(), |row| {
+                                row.child(div().flex_shrink_0().px_1().child("·"))
+                            })
+                            .when_some(db, |row, db| {
+                                row.child(div().min_w(px(32.)).truncate().child(db))
+                            })
+                            .child("]"),
                     )
                 })
                 .child(
@@ -2421,6 +2455,8 @@ impl Workspace {
             let badge = tool.conn_badge.as_ref().filter(|_| multi_conn);
             h_flex()
                 .id(("tool-tab", ix))
+                .max_w(px(TAB_MAX_WIDTH))
+                .overflow_hidden()
                 .gap_1()
                 .pl_3()
                 .pr_1()
@@ -2432,13 +2468,15 @@ impl Workspace {
                 .when(active, |this| this.bg(theme.background).font_semibold())
                 .when(!active, |this| this.text_color(theme.muted_foreground))
                 .children(badge.and_then(|(_, env)| environment_tag(*env, cx)))
-                .child(tool.title.clone())
+                .child(div().min_w(px(48.)).truncate().child(tool.title.clone()))
                 .when(tool.dirty, |t| {
                     t.child(div().size_1p5().rounded_full().bg(theme.warning))
                 })
                 .when_some(badge, |this, (name, _)| {
                     this.child(
                         div()
+                            .min_w_0()
+                            .truncate()
                             .text_xs()
                             .text_color(theme.muted_foreground)
                             .child(format!("[{name}]")),
@@ -2529,22 +2567,26 @@ impl Workspace {
                     .dropdown_menu(move |mut menu, _, _| {
                         for (ix, title, active) in consoles.clone() {
                             let this = this.clone();
-                            menu = menu.item(PopupMenuItem::new(title).checked(active).on_click(
-                                move |_, _, cx| {
-                                    this.update(cx, |ws, cx| ws.activate(ix, cx)).ok();
-                                },
-                            ));
+                            menu = menu.item(
+                                PopupMenuItem::new(ellipsize(&title, 60))
+                                    .checked(active)
+                                    .on_click(move |_, _, cx| {
+                                        this.update(cx, |ws, cx| ws.activate(ix, cx)).ok();
+                                    }),
+                            );
                         }
                         if !consoles.is_empty() && !tools.is_empty() {
                             menu = menu.separator();
                         }
                         for (ix, title, active) in tools.clone() {
                             let this = this.clone();
-                            menu = menu.item(PopupMenuItem::new(title).checked(active).on_click(
-                                move |_, _, cx| {
-                                    this.update(cx, |ws, cx| ws.activate_tool(ix, cx)).ok();
-                                },
-                            ));
+                            menu = menu.item(
+                                PopupMenuItem::new(ellipsize(&title, 60))
+                                    .checked(active)
+                                    .on_click(move |_, _, cx| {
+                                        this.update(cx, |ws, cx| ws.activate_tool(ix, cx)).ok();
+                                    }),
+                            );
                         }
                         menu
                     }),
@@ -2584,7 +2626,7 @@ impl Workspace {
                 } else {
                     self.active_conn
                         .as_deref()
-                        .and_then(|id| self.explorer.read(cx).focus_for(id, cx))
+                        .and_then(|id| self.explorer.read(cx).working_db(id))
                 };
                 let conn_id = (!config.id.is_empty()).then(|| config.id.clone());
                 if let Some(ssh) = source.ssh_label() {
@@ -2673,8 +2715,13 @@ impl Workspace {
                     if ix > 0 {
                         row = row.child(div().text_color(theme.muted_foreground).child("›"));
                     }
+                    // Long names shorten (the connection first), so the
+                    // database and table after them stay visible.
                     let btn = div()
                         .id(("status-crumb", ix))
+                        .when(ix == 0, |d| d.min_w_0().max_w(px(280.)))
+                        .when(ix > 0, |d| d.min_w(px(64.)).flex_shrink_0().max_w(px(280.)))
+                        .truncate()
                         .cursor_pointer()
                         .text_color(color)
                         .hover(|s| s.underline())
@@ -3094,6 +3141,10 @@ impl Render for Workspace {
                     c.update(cx, |c, cx| c.cancel(cx));
                 }
             }))
+            .on_action(cx.listener(|this, _: &FocusExplorerSearch, window, cx| {
+                this.explorer
+                    .update(cx, |explorer, cx| explorer.focus_search(window, cx))
+            }))
             .on_action(cx.listener(|this, _: &NewConsole, window, cx| this.new_console(window, cx)))
             .on_action(
                 cx.listener(|this, _: &ShowHistory, window, cx| this.open_history(window, cx)),
@@ -3233,5 +3284,19 @@ mod short_name_tests {
         );
         assert_eq!(short_database_name("shop"), "shop");
         assert_eq!(short_database_name("main"), "main");
+    }
+}
+
+#[cfg(test)]
+mod ellipsize_tests {
+    use super::ellipsize;
+
+    #[test]
+    fn short_text_is_kept_and_long_text_gets_an_ellipsis() {
+        assert_eq!(ellipsize("orders", 10), "orders");
+        assert_eq!(ellipsize("abcdefghij", 10), "abcdefghij");
+        assert_eq!(ellipsize("abcdefghijk", 10), "abcdefghi…");
+        // Counted in characters, not bytes.
+        assert_eq!(ellipsize("đơn hàng khách", 6), "đơn h…");
     }
 }

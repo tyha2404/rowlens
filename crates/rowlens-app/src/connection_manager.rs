@@ -27,6 +27,10 @@ use crate::connections::{self, Connections, Source, environment_tag};
 pub struct Choice<T: Clone + PartialEq + 'static> {
     pub(crate) value: T,
     pub(crate) title: SharedString,
+    /// `(connection, database)` when the title is `connection / database`:
+    /// the closed dropdown then shortens the connection first, so the
+    /// database stays visible.
+    split: Option<(SharedString, SharedString)>,
 }
 
 impl<T: Clone + PartialEq + 'static> Choice<T> {
@@ -34,6 +38,21 @@ impl<T: Clone + PartialEq + 'static> Choice<T> {
         Self {
             value,
             title: title.into(),
+            split: None,
+        }
+    }
+
+    /// A choice naming a connection and one of its databases.
+    pub fn scoped(
+        value: T,
+        connection: impl Into<SharedString>,
+        database: impl Into<SharedString>,
+    ) -> Self {
+        let (connection, database) = (connection.into(), database.into());
+        Self {
+            value,
+            title: format!("{connection} / {database}").into(),
+            split: Some((connection, database)),
         }
     }
 }
@@ -43,6 +62,19 @@ impl<T: Clone + PartialEq + 'static> SearchableListItem for Choice<T> {
 
     fn title(&self) -> SharedString {
         self.title.clone()
+    }
+
+    fn display_title(&self) -> Option<AnyElement> {
+        let (connection, database) = self.split.clone()?;
+        Some(
+            h_flex()
+                .min_w_0()
+                .gap_1()
+                .child(div().min_w_0().truncate().opacity(0.7).child(connection))
+                .child(div().flex_shrink_0().opacity(0.5).child("/"))
+                .child(div().min_w(px(64.)).truncate().child(database))
+                .into_any_element(),
+        )
     }
 
     fn value(&self) -> &T {

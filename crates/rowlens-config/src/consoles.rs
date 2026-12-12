@@ -125,7 +125,7 @@ impl SavedConsoles {
 }
 
 /// SQL left in a console that was closed, kept per connection and database
-/// so the next console opened there shows it again (like DataGrip).
+/// so the next console opened there shows it again.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConsoleDrafts {
     #[serde(default)]

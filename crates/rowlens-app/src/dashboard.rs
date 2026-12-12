@@ -1,4 +1,4 @@
-//! Server Dashboard tool tab (inspired by PGAdmin4 Dashboard), replacing the
+//! Server Dashboard tool tab replacing the
 //! legacy Server Monitor.
 //!
 //! Features:

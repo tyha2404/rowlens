@@ -17,7 +17,6 @@ mod diagram_view;
 mod dump_view;
 mod edit;
 mod explorer;
-mod focus;
 mod grid;
 #[cfg(test)]
 mod highlight_tests;
@@ -74,6 +73,7 @@ gpui_kit::actions!(
         RenameSymbol,
         AskAi,
         AddBookmark,
+        FocusExplorerSearch,
         Quit
     ]
 );
@@ -194,12 +194,13 @@ fn main() {
                 KeyBinding::new("shift-f6", RenameSymbol, Some("Workspace")),
                 KeyBinding::new(primary!("i"), AskAi, Some("Workspace")),
                 KeyBinding::new(primary!("d"), AddBookmark, Some("Workspace")),
+                KeyBinding::new(primary!("alt-f"), FocusExplorerSearch, Some("Workspace")),
                 KeyBinding::new(primary!("c"), CopySelection, Some("ResultGrid")),
                 KeyBinding::new(primary!("v"), PasteRows, Some("ResultGrid")),
                 KeyBinding::new("f2", EditCell, Some("ResultGrid")),
                 KeyBinding::new(primary!("s"), SubmitEdits, Some("ResultGrid")),
                 KeyBinding::new("escape", CancelCellEdit, Some("ResultGrid > Input")),
-                // Quick fixes and refactorings (DataGrip's Alt+Enter).
+                // Quick fixes and refactorings (Alt+Enter).
                 KeyBinding::new(
                     "alt-enter",
                     gpui_kit::component::input::ToggleCodeActions,

@@ -1954,18 +1954,40 @@ impl ConsoleTab {
                     .or_else(|| self.databases.read(cx).default_name().map(str::to_owned));
                 this.when_some(database.filter(|_| switchable), |this, db| {
                     this.child(
+                        // Long names end in an ellipsis instead of pushing Refresh
+                        // and the filter boxes off the row.
                         div()
+                            .id("table-view-db")
                             .mr_1()
+                            .max_w(px(260.))
+                            .truncate()
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
+                            .tooltip({
+                                let full = SharedString::from(db.clone());
+                                move |window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(full.clone())
+                                        .build(window, cx)
+                                }
+                            })
                             .child(format!("{db} ·")),
                     )
                 })
                 .child(
                     div()
+                        .id("table-view-name")
+                        .max_w(px(420.))
+                        .truncate()
                         .text_sm()
                         .font_semibold()
                         .mr_1()
+                        .tooltip({
+                            let full = SharedString::from(format!("{}.{}", v.schema, v.table));
+                            move |window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(full.clone())
+                                    .build(window, cx)
+                            }
+                        })
                         .child(format!("{}.{}", v.schema, v.table)),
                 )
                 .child(

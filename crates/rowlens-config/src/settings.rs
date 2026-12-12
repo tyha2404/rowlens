@@ -260,8 +260,8 @@ pub struct Settings {
     pub update: UpdateSettings,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub window: Option<WindowState>,
-    /// The database each saved connection's explorer tree is narrowed to
-    /// (connection id → database), applied again when it connects.
+    /// Legacy: the explorer no longer narrows its tree to one database. Kept
+    /// so an older `settings.toml` still loads and round-trips.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub focus: std::collections::BTreeMap<String, String>,
 }
