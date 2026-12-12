@@ -44,6 +44,26 @@ pub fn map_type(from: Dialect, to: Dialect, type_name: &str) -> String {
             "varchar" | "character varying" => "VARCHAR(255)".into(),
             _ => "LONGTEXT".into(),
         },
+        Dialect::SqlServer => match base {
+            "tinyint" => "tinyint".into(),
+            "smallint" | "int2" => "smallint".into(),
+            "int" | "integer" | "mediumint" | "int4" => "int".into(),
+            "bigint" | "int8" => "bigint".into(),
+            "float" | "real" | "float4" => "real".into(),
+            "double" | "double precision" | "float8" => "float".into(),
+            "decimal" | "numeric" => "decimal(18, 4)".into(),
+            "bit" | "bool" | "boolean" => "bit".into(),
+            "blob" | "tinyblob" | "mediumblob" | "longblob" | "bytea" | "binary" | "varbinary" => {
+                "varbinary(max)".into()
+            }
+            "json" | "jsonb" => "nvarchar(max)".into(),
+            "datetime" | "timestamp" | "timestamptz" => "datetime2".into(),
+            "date" => "date".into(),
+            "time" => "time".into(),
+            "uuid" | "uniqueidentifier" => "uniqueidentifier".into(),
+            "varchar" | "character varying" => "nvarchar(255)".into(),
+            _ => "nvarchar(max)".into(),
+        },
         Dialect::Sqlite | Dialect::Generic => match base {
             "tinyint" | "smallint" | "int" | "integer" | "mediumint" | "bigint" | "int2"
             | "int4" | "int8" | "bool" | "boolean" => "INTEGER".into(),
@@ -74,6 +94,18 @@ mod tests {
         assert_eq!(
             map_type(Dialect::Postgres, Dialect::Sqlite, "bigint"),
             "INTEGER"
+        );
+        assert_eq!(
+            map_type(Dialect::Postgres, Dialect::SqlServer, "boolean"),
+            "bit"
+        );
+        assert_eq!(
+            map_type(Dialect::MySql, Dialect::SqlServer, "longtext"),
+            "nvarchar(max)"
+        );
+        assert_eq!(
+            map_type(Dialect::SqlServer, Dialect::Postgres, "datetime2"),
+            "text"
         );
     }
 }

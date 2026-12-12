@@ -4,7 +4,7 @@ use std::borrow::Cow;
 
 use gpui_kit::component::Icon;
 use gpui_kit::{App, AssetSource, Hsla, Result, SharedString, Styled as _, rgb};
-use rowlens_core::DriverKind;
+use rowlens_core::{ConnectionConfig, DriverKind, Product};
 
 // Every icon the app uses (the test below keeps this list complete).
 gpui_kit::assets::icon_assets!(
@@ -147,8 +147,10 @@ impl AssetSource for AppAssets {
     }
 }
 
-/// Official monochrome database logos (Simple Icons, CC0), tinted at render time.
-const DRIVER_ICONS: [(&str, &[u8]); 3] = [
+/// Monochrome database logos (Simple Icons, CC0; the trademarks belong to their
+/// owners), tinted at render time. The first six are the driver families, in
+/// `DriverKind` order of `driver_icon_path`; the rest are products.
+const DRIVER_ICONS: [(&str, &[u8]); 13] = [
     (
         "icons/db/postgres.svg",
         include_bytes!("../assets/icons/db/postgres.svg"),
@@ -160,6 +162,46 @@ const DRIVER_ICONS: [(&str, &[u8]); 3] = [
     (
         "icons/db/sqlite.svg",
         include_bytes!("../assets/icons/db/sqlite.svg"),
+    ),
+    (
+        "icons/db/sqlserver.svg",
+        include_bytes!("../assets/icons/db/sqlserver.svg"),
+    ),
+    (
+        "icons/db/mongodb.svg",
+        include_bytes!("../assets/icons/db/mongodb.svg"),
+    ),
+    (
+        "icons/db/redis.svg",
+        include_bytes!("../assets/icons/db/redis.svg"),
+    ),
+    (
+        "icons/db/cockroachdb.svg",
+        include_bytes!("../assets/icons/db/cockroachdb.svg"),
+    ),
+    (
+        "icons/db/timescaledb.svg",
+        include_bytes!("../assets/icons/db/timescaledb.svg"),
+    ),
+    (
+        "icons/db/supabase.svg",
+        include_bytes!("../assets/icons/db/supabase.svg"),
+    ),
+    (
+        "icons/db/neon.svg",
+        include_bytes!("../assets/icons/db/neon.svg"),
+    ),
+    (
+        "icons/db/tidb.svg",
+        include_bytes!("../assets/icons/db/tidb.svg"),
+    ),
+    (
+        "icons/db/planetscale.svg",
+        include_bytes!("../assets/icons/db/planetscale.svg"),
+    ),
+    (
+        "icons/db/yugabytedb.svg",
+        include_bytes!("../assets/icons/db/yugabytedb.svg"),
     ),
 ];
 
@@ -175,6 +217,23 @@ fn driver_icon_path(kind: DriverKind) -> &'static str {
         DriverKind::Postgres => DRIVER_ICONS[0].0,
         DriverKind::MySql => DRIVER_ICONS[1].0,
         DriverKind::Sqlite => DRIVER_ICONS[2].0,
+        DriverKind::SqlServer => DRIVER_ICONS[3].0,
+        DriverKind::MongoDb => DRIVER_ICONS[4].0,
+        DriverKind::Redis => DRIVER_ICONS[5].0,
+    }
+}
+
+fn product_icon_path(product: Product) -> &'static str {
+    match product {
+        Product::CockroachDb => DRIVER_ICONS[6].0,
+        Product::TimescaleDb => DRIVER_ICONS[7].0,
+        Product::Supabase => DRIVER_ICONS[8].0,
+        Product::Neon => DRIVER_ICONS[9].0,
+        Product::TiDb => DRIVER_ICONS[10].0,
+        Product::PlanetScale => DRIVER_ICONS[11].0,
+        Product::YugabyteDb => DRIVER_ICONS[12].0,
+        // The plain products show their family's logo.
+        other => driver_icon_path(other.kind()),
     }
 }
 
@@ -184,14 +243,36 @@ pub fn driver_color(kind: DriverKind) -> Hsla {
         DriverKind::Postgres => rgb(0x4F81B8).into(),
         DriverKind::MySql => rgb(0xC26A00).into(),
         DriverKind::Sqlite => rgb(0x0F80CC).into(),
+        DriverKind::SqlServer => rgb(0xCC2927).into(),
+        DriverKind::MongoDb => rgb(0x47A248).into(),
+        DriverKind::Redis => rgb(0xDC382D).into(),
     }
 }
 
-/// The logo of a database family, in its brand colour.
-pub fn driver_icon(kind: DriverKind) -> Icon {
+/// The brand tint for a product's logo (readable on light and dark themes).
+pub fn product_color(product: Product) -> Hsla {
+    match product {
+        Product::CockroachDb => rgb(0x6933FF).into(),
+        Product::TimescaleDb => rgb(0xD08A00).into(),
+        Product::Supabase => rgb(0x3ECF8E).into(),
+        Product::Neon => rgb(0x00B37E).into(),
+        Product::TiDb => rgb(0xDC150B).into(),
+        Product::PlanetScale => rgb(0x8A8F98).into(),
+        Product::YugabyteDb => rgb(0xFF6947).into(),
+        other => driver_color(other.kind()),
+    }
+}
+
+/// The logo of a product (a family's own logo for the plain ones).
+pub fn product_icon(product: Product) -> Icon {
     Icon::default()
-        .path(driver_icon_path(kind))
-        .text_color(driver_color(kind))
+        .path(product_icon_path(product))
+        .text_color(product_color(product))
+}
+
+/// The logo of a saved connection: its product's, else its family's.
+pub fn config_icon(config: &ConnectionConfig) -> Icon {
+    product_icon(config.product())
 }
 
 #[cfg(test)]

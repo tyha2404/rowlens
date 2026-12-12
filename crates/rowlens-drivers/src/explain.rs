@@ -130,7 +130,20 @@ fn explain_statement(sql: &str, kind: DriverKind, analyze: bool) -> String {
         DriverKind::Postgres => format!("EXPLAIN (FORMAT JSON) {sql}"),
         DriverKind::MySql => format!("EXPLAIN FORMAT=JSON {sql}"),
         DriverKind::Sqlite => format!("EXPLAIN QUERY PLAN {sql}"),
+        // Showplan needs `SET SHOWPLAN_XML ON` in the session, which would
+        // change how the connection answers later queries. Never run the
+        // user's statement here; `explain_sql` and `run_explain` refuse first.
+        DriverKind::SqlServer => "SELECT 'EXPLAIN is not available for SQL Server' AS plan".into(),
+        DriverKind::MongoDb | DriverKind::Redis => String::new(),
     }
+}
+
+fn sql_server_unsupported() -> Error {
+    Error::Unsupported(
+        "EXPLAIN is not available for SQL Server yet; \
+         use SET SHOWPLAN_XML ON in a console"
+            .into(),
+    )
 }
 
 /// A single EXPLAIN statement for `sql`.
@@ -140,6 +153,9 @@ fn explain_statement(sql: &str, kind: DriverKind, analyze: bool) -> String {
 /// [`run_explain`] / [`explain_script`] to analyze those inside a rolled-back
 /// transaction. Without `analyze` (and on MySQL / SQLite) nothing executes.
 pub fn explain_sql(sql: &str, kind: DriverKind, analyze: bool) -> CoreResult<String> {
+    if kind == DriverKind::SqlServer {
+        return Err(sql_server_unsupported());
+    }
     if analyze && kind == DriverKind::Postgres && may_modify_data(sql) {
         return Err(Error::Unsupported(
             "EXPLAIN ANALYZE would execute this data-modifying statement; \
@@ -183,6 +199,9 @@ pub async fn run_explain(
     options: ExplainOptions,
 ) -> CoreResult<PlanNode> {
     let kind = conn.kind();
+    if kind == DriverKind::SqlServer {
+        return Err(sql_server_unsupported());
+    }
     let script = explain_script(sql, kind, options);
     for stmt in &script.setup {
         collect_rows(conn, stmt).await?;
@@ -212,6 +231,10 @@ pub async fn run_explain(
     match kind {
         DriverKind::Postgres => parse_postgres_explain_json(&first()?).map_err(parse_err),
         DriverKind::MySql => parse_mysql_explain_json(&first()?).map_err(parse_err),
+        DriverKind::SqlServer => Err(sql_server_unsupported()),
+        DriverKind::MongoDb | DriverKind::Redis => Err(Error::Unsupported(
+            "query plans are only available for SQL databases".into(),
+        )),
         DriverKind::Sqlite => {
             let int = |v: Option<&Value>| match v {
                 Some(Value::Int(i)) => *i,

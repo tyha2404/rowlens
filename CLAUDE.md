@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-Rowlens is a native database IDE written 100% in Rust: the UI uses GPUI through `gpui-kit`, and it supports PostgreSQL, MySQL/MariaDB and SQLite. The default branch is `master`.
+Rowlens is a native database IDE written 100% in Rust: the UI uses GPUI through `gpui-kit`, and it supports PostgreSQL, MySQL/MariaDB, SQL Server, SQLite, MongoDB and Redis, plus PostgreSQL/MySQL-compatible servers (CockroachDB, YugabyteDB, TimescaleDB, Supabase, Neon, TiDB, PlanetScale). The default branch is `master`.
 
 ## Commands
 
@@ -20,6 +20,9 @@ Integration tests for PostgreSQL and MySQL need Docker:
 
 ```sh
 eval "$(scripts/test-db.sh up)"   # starts PG 17 (TLS on, self-signed) on :54329 and MySQL 8.4 on :33069, exports ROWLENS_TEST_PG_URL / ROWLENS_TEST_MYSQL_URL
+eval "$(scripts/test-db.sh compat)" # + CockroachDB :26258 and TiDB :4001 (ROWLENS_TEST_COCKROACH_URL / ROWLENS_TEST_TIDB_URL)
+eval "$(scripts/test-db.sh mssql)"   # + SQL Server :14334 (ROWLENS_TEST_MSSQL_URL); Azure SQL Edge on arm64, because the SQL Server image crashes under qemu
+eval "$(scripts/test-db.sh nosql)"   # + MongoDB :27018 and Redis :63799 (ROWLENS_TEST_MONGO_URL / ROWLENS_TEST_REDIS_URL)
 scripts/test-db.sh down
 ```
 
@@ -37,9 +40,9 @@ Runtime env vars: `ROWLENS_DATABASE_URL` connects at startup without saving the 
 
 The Cargo workspace is in `crates/`. Library crates hold the pure logic and have unit tests. `rowlens-app` (GPUI) only holds UI and wiring. New logic belongs in a library crate, not in `rowlens-app`.
 
-- **`rowlens-core`** defines `ConnectionConfig` (including `SslMode`, `Environment`, `SshConfig`), `Value`, `Error`, and the async `Driver` / `Connection` / `CancelHandle` traits (`driver.rs`). Query results are a `QueryStream` of `QueryEvent`s (`Columns → Rows… → Done`), streamed in batches.
+- **`rowlens-core`** defines `Product` (what the user picks in the connection dialog; each maps to a `DriverKind` with its own port, TLS default and URL scheme, so compatible servers need no new driver), `ConnectionConfig` (including `SslMode`, `Environment`, `SshConfig`), `Value`, `Error`, and the async `Driver` / `Connection` / `CancelHandle` traits (`driver.rs`). Query results are a `QueryStream` of `QueryEvent`s (`Columns → Rows… → Done`), streamed in batches.
 - **`rowlens-drivers`** implements those traits:
-  - PostgreSQL uses tokio-postgres + rustls, MySQL uses mysql_async, and SQLite uses bundled rusqlite.
+  - PostgreSQL uses tokio-postgres + rustls, MySQL uses mysql_async, SQL Server uses tiberius (TDS, rustls; cancel is a TDS attention, `terminate` is `KILL spid`), and SQLite uses bundled rusqlite. MongoDB (`mongodb` crate) and Redis (`redis` crate) are not SQL (`DriverKind::is_sql()` is false): statements are JSON command documents / redis-cli commands, split and classified by `rowlens_sql::commands` instead of the SQL tooling, and they have no transactions (every command applies at once).
   - `driver_for(kind)` returns the driver for a connection kind.
   - SSH connections are wrapped in `ssh::Tunneled` (russh), which delegates every `Connection` method.
   - `registry.rs` lists planned driver families too, but only entries with `available` set may be offered in the UI.

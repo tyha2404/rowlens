@@ -252,6 +252,7 @@ impl DriverSink {
     fn placeholder(&self, n: usize) -> String {
         match self.conn.kind() {
             DriverKind::Postgres => format!("${n}"),
+            DriverKind::SqlServer => format!("@P{n}"),
             _ => "?".to_string(),
         }
     }
@@ -260,6 +261,11 @@ impl DriverSink {
         match self.conn.kind() {
             DriverKind::Postgres | DriverKind::MySql => 65_535,
             DriverKind::Sqlite => 32_766,
+            // TDS allows 2100 parameters per request, and one INSERT … VALUES
+            // takes at most 1000 rows (checked in `insert_all`).
+            DriverKind::SqlServer => 2_100,
+            // Not SQL targets; the app does not offer them as a destination.
+            DriverKind::MongoDb | DriverKind::Redis => 1,
         }
     }
 
@@ -302,6 +308,12 @@ impl DriverSink {
                     "the upsert key column “{k}” is not among the imported columns"
                 )));
             }
+        }
+        if self.conn.kind() == DriverKind::SqlServer {
+            // T-SQL has no ON CONFLICT / ON DUPLICATE KEY; it needs MERGE.
+            return Err(Error::Unsupported(
+                "upsert import into SQL Server is not supported yet; use Append".into(),
+            ));
         }
         let q = |c: &String| self.conn.quote_ident(c);
         let others: Vec<&String> = names
@@ -366,8 +378,14 @@ impl DriverSink {
 
     /// Insert `rows` in statements of at most `rows_per_statement` rows.
     async fn insert_all(&mut self, rows: &[(u64, Row)]) -> Result<u64> {
+        let row_limit = if self.conn.kind() == DriverKind::SqlServer {
+            1_000
+        } else {
+            usize::MAX
+        };
         let per = self
             .rows_per_statement
+            .min(row_limit)
             .min(self.max_params() / self.width().max(1))
             .max(1);
         let mut written = 0;

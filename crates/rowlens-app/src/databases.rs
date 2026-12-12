@@ -49,14 +49,16 @@ impl Databases {
 
     /// The explorer shows a database level (PostgreSQL with "show all").
     pub fn multi(&self) -> bool {
-        self.kind() == Some(DriverKind::Postgres)
+        self.kind().is_some_and(DriverKind::per_database_sessions)
             && self.source.as_ref().is_some_and(|s| s.show_all_databases)
     }
 
     /// Consoles can switch database.
     pub fn switchable(&self) -> bool {
-        matches!(self.kind(), Some(DriverKind::Postgres | DriverKind::MySql))
-            && self.names.len() > 1
+        matches!(
+            self.kind(),
+            Some(DriverKind::Postgres | DriverKind::MySql | DriverKind::SqlServer)
+        ) && self.names.len() > 1
     }
 
     pub fn names(&self) -> &[String] {
@@ -69,7 +71,7 @@ impl Databases {
 
     /// Cache key of a database: per database on PostgreSQL, shared otherwise.
     fn key(&self, database: Option<&str>) -> String {
-        if self.kind() == Some(DriverKind::Postgres) {
+        if self.kind().is_some_and(DriverKind::per_database_sessions) {
             database
                 .or(self.default.as_deref())
                 .unwrap_or_default()
@@ -116,7 +118,9 @@ impl Databases {
             let result = runtime::run(async move {
                 let current = conn.current_database().await.unwrap_or(None);
                 let names = match kind {
-                    Some(DriverKind::Postgres) if show_all => conn.list_databases().await?,
+                    Some(DriverKind::Postgres | DriverKind::SqlServer) if show_all => {
+                        conn.list_databases().await?
+                    }
                     Some(DriverKind::MySql) => conn
                         .list_schemas()
                         .await?
@@ -138,7 +142,7 @@ impl Databases {
                             this.default = current.clone();
                             // The main cache was filed under "" before the
                             // server told us its database.
-                            if kind == Some(DriverKind::Postgres)
+                            if kind.is_some_and(DriverKind::per_database_sessions)
                                 && let (Some(name), Some(meta)) = (current, this.metas.remove(""))
                             {
                                 this.metas.insert(name, meta);
@@ -146,7 +150,7 @@ impl Databases {
                         }
                         if let Some(d) = &this.default
                             && !names.contains(d)
-                            && kind == Some(DriverKind::Postgres)
+                            && kind.is_some_and(DriverKind::per_database_sessions)
                         {
                             names.insert(0, d.clone());
                         }

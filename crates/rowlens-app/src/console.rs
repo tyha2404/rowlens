@@ -23,7 +23,9 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rowlens_config::HistoryEntry;
-use rowlens_core::{CancelHandle, Connection, Environment, Error, QueryEvent, Row, Value};
+use rowlens_core::{
+    CancelHandle, Connection, DriverKind, Environment, Error, QueryEvent, Row, Value,
+};
 use rowlens_sql::{Dialect, StatementKind, TxControl};
 
 use gpui_kit::component::select::{SearchableVec, SelectEvent, SelectState};
@@ -130,6 +132,9 @@ pub struct ConsoleTab {
     pub connection: Option<String>,
     /// Workspace slot ID this console is bound to.
     pub slot_id: Option<String>,
+    /// The driver of the connection this console belongs to, known before it
+    /// is connected: a MongoDB or Redis console is never treated as SQL.
+    pub kind_hint: Option<DriverKind>,
     /// A restored data view not loaded yet (it waits for its connection).
     awaiting_reload: bool,
     editor: Entity<EditorState>,
@@ -320,6 +325,7 @@ impl ConsoleTab {
             table: None,
             connection: None,
             slot_id: None,
+            kind_hint: None,
             awaiting_reload: false,
             editor,
             results,
@@ -585,6 +591,21 @@ impl ConsoleTab {
         self.editor.read(cx).value().to_string()
     }
 
+    /// Replace the text of an untouched console (still `placeholder`) with
+    /// `text`: the welcome note of a MongoDB or Redis connection is not SQL.
+    pub fn replace_untouched(
+        &mut self,
+        placeholder: &str,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.text(cx) == placeholder {
+            self.editor
+                .update(cx, |e, cx| e.set_value(text.to_owned(), window, cx));
+        }
+    }
+
     /// Re-read editor settings (line numbers, wrapping).
     pub fn apply_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let editor = settings(cx).editor.clone();
@@ -614,13 +635,17 @@ impl ConsoleTab {
     /// Put `sql` at the cursor (replacing the selection) on its own line, and
     /// select it so Run executes exactly that.
     pub fn insert_statement(&mut self, sql: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // Only SQL ends with `;`: in a Redis command it would become part of
+        // the last argument.
+        let terminated = self.command_style().is_none();
         self.editor.update(cx, |e, cx| {
             let text = e.value().to_string();
             let cursor = e.selected_range().start.min(text.len());
             let mut snippet = String::new();
             // End the statement before the cursor, so the two do not run as one.
             let before = text[..cursor].trim_end();
-            if !before.is_empty() && !before.ends_with(';') && before.len() == cursor {
+            if terminated && !before.is_empty() && !before.ends_with(';') && before.len() == cursor
+            {
                 snippet.push(';');
             }
             if cursor > 0 && !text[..cursor].ends_with('\n') {
@@ -628,7 +653,7 @@ impl ConsoleTab {
             }
             let start = cursor + snippet.len();
             snippet.push_str(sql.trim_end());
-            if !sql.trim_end().ends_with(';') {
+            if terminated && !sql.trim_end().ends_with(';') {
                 snippet.push(';');
             }
             let end = cursor + snippet.len();
@@ -687,6 +712,10 @@ impl ConsoleTab {
             .is_some_and(|s| s.environment == Environment::Production)
         {
             self.tx_mode = TxMode::Manual;
+        }
+        // Redis and MongoDB have no rollback: every command applies at once.
+        if self.command_style().is_some() {
+            self.tx_mode = TxMode::Auto;
         }
         let dialect = self.dialect();
         let read_only = self.source.as_ref().is_some_and(|s| s.read_only);
@@ -799,7 +828,41 @@ impl ConsoleTab {
     }
 
     fn dialect(&self) -> Dialect {
-        dialect_of(self.source.as_ref().map(|s| s.kind))
+        dialect_of(self.kind())
+    }
+
+    /// Statement style of a MongoDB / Redis connection, `None` for SQL.
+    fn command_style(&self) -> Option<rowlens_sql::CommandStyle> {
+        self.kind().and_then(crate::tools::command_style)
+    }
+
+    /// The driver of this console's connection, connected or not.
+    fn kind(&self) -> Option<DriverKind> {
+        self.source.as_ref().map(|s| s.kind).or(self.kind_hint)
+    }
+
+    /// Classify one statement of this console's database.
+    fn analyze(&self, text: &str) -> rowlens_sql::Analysis {
+        match self.command_style() {
+            Some(style) => rowlens_sql::analyze_command(text, style),
+            None => rowlens_sql::analyze(text, self.dialect()),
+        }
+    }
+
+    /// The statement at `offset`, for either kind of database.
+    fn statement_at(&self, text: &str, offset: usize) -> Option<rowlens_sql::Statement> {
+        match self.command_style() {
+            Some(style) => rowlens_sql::command_at(text, offset, style),
+            None => rowlens_sql::statement_at(text, offset, self.dialect()),
+        }
+    }
+
+    /// Every statement of `text`, for either kind of database.
+    fn split_statements(&self, text: &str) -> Vec<rowlens_sql::Statement> {
+        match self.command_style() {
+            Some(style) => rowlens_sql::split_commands(text, style),
+            None => rowlens_sql::split(text, self.dialect()),
+        }
     }
 
     /// Run the selection, or the statement under the cursor.
@@ -811,7 +874,10 @@ impl ConsoleTab {
         let selection = editor.selected_range();
         // Only worth a question when the selection is the whole intent: a
         // cut-off UPDATE/DELETE is exactly the accident to stop.
-        let cut = if selection.is_empty() || !settings(cx).query.confirm_dangerous {
+        let cut = if selection.is_empty()
+            || !settings(cx).query.confirm_dangerous
+            || self.command_style().is_some()
+        {
             Vec::new()
         } else {
             rowlens_sql::partial_selection_warnings(&text, selection.clone(), dialect)
@@ -820,12 +886,12 @@ impl ConsoleTab {
                 .collect()
         };
         let statements = if selection.is_empty() {
-            rowlens_sql::statement_at(&text, editor.cursor(), dialect)
+            self.statement_at(&text, editor.cursor())
                 .into_iter()
                 .collect()
         } else {
             let selected = &text[selection.clone()];
-            rowlens_sql::split(selected, dialect)
+            self.split_statements(selected)
                 .into_iter()
                 .map(|mut s| {
                     s.range = s.range.start + selection.start..s.range.end + selection.start;
@@ -907,6 +973,10 @@ impl ConsoleTab {
 
     /// Re-run the inspections shortly after the last keystroke.
     fn schedule_inspect(&mut self, cx: &mut Context<Self>) {
+        // The SQL inspections would flag every JSON or Redis command.
+        if self.command_style().is_some() {
+            return;
+        }
         self.inspect_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(300))
@@ -932,21 +1002,38 @@ impl ConsoleTab {
         if !selection.is_empty() {
             return Some(text[selection].trim().to_owned()).filter(|s| !s.is_empty());
         }
-        rowlens_sql::statement_at(&text, editor.cursor(), self.dialect())
+        self.statement_at(&text, editor.cursor())
             .map(|s| s.text.trim().to_owned())
             .filter(|s| !s.is_empty())
+    }
+
+    /// What "save query" keeps: the selection, otherwise the whole script
+    /// (every statement), not just the one under the cursor.
+    pub fn script_to_save(&self, cx: &App) -> Option<String> {
+        let editor = self.editor.read(cx);
+        let text = editor.value().to_string();
+        let selection = editor.selected_range();
+        let picked = if selection.is_empty() {
+            text.trim()
+        } else {
+            text[selection].trim()
+        };
+        Some(picked.to_owned()).filter(|s| !s.is_empty())
     }
 
     /// Run every statement in the editor.
     pub fn run_script(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.editor.update(cx, |e, cx| e.dismiss_lsp_overlays(cx));
         let text = self.text(cx);
-        let statements = rowlens_sql::split(&text, self.dialect());
+        let statements = self.split_statements(&text);
         self.run_statements(statements, Vec::new(), window, cx);
     }
 
     /// Format the selected SQL or the entire editor buffer.
     pub fn format_sql(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.command_style().is_some() {
+            return;
+        }
         let dialect = self.dialect();
         let opts = format_options(&settings(cx).editor);
         self.editor.update(cx, |e, cx| {
@@ -979,6 +1066,13 @@ impl ConsoleTab {
     }
 
     fn explain(&mut self, analyze: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.command_style().is_some() {
+            window.push_notification(
+                Notification::warning("Query plans are only available for SQL databases."),
+                cx,
+            );
+            return;
+        }
         let dialect = self.dialect();
         let driver_kind = match dialect {
             rowlens_sql::Dialect::Postgres | rowlens_sql::Dialect::Generic => {
@@ -986,6 +1080,7 @@ impl ConsoleTab {
             }
             rowlens_sql::Dialect::MySql => rowlens_core::DriverKind::MySql,
             rowlens_sql::Dialect::Sqlite => rowlens_core::DriverKind::Sqlite,
+            rowlens_sql::Dialect::SqlServer => rowlens_core::DriverKind::SqlServer,
         };
         let editor = self.editor.read(cx);
         let text = editor.value().to_string();
@@ -1021,7 +1116,7 @@ impl ConsoleTab {
 
     /// Run SQL that does not come from the editor (e.g. "open table").
     pub fn run_sql(&mut self, sql: String, window: &mut Window, cx: &mut Context<Self>) {
-        let kind = rowlens_sql::analyze(&sql, self.dialect()).kind;
+        let kind = self.analyze(&sql).kind;
         self.execute(
             vec![Planned {
                 sql,
@@ -1082,7 +1177,7 @@ impl ConsoleTab {
     }
 
     pub fn set_tx_mode(&mut self, mode: TxMode, cx: &mut Context<Self>) {
-        if !self.in_transaction {
+        if !self.in_transaction && self.command_style().is_none() {
             self.tx_mode = mode;
             cx.notify();
         }
@@ -1268,7 +1363,7 @@ impl ConsoleTab {
         let mut implicit_commit_warned = false;
         let mut implicit_commits = 0;
         for s in statements {
-            let analysis = rowlens_sql::analyze(&s.text, dialect);
+            let analysis = self.analyze(&s.text);
             if let Some(reason) = analysis.danger.as_ref().filter(|_| confirm_dangerous) {
                 warnings.push(format!("• {reason}:  {}", one_line(&s.text, 70)));
                 dangerous = true;
@@ -1314,6 +1409,8 @@ impl ConsoleTab {
             if implicit_commits > 0 {
                 warnings
                     .push("• MySQL commits DDL at once: Rollback will not undo this run.".into());
+            } else if self.command_style().is_some() {
+                warnings.push("• Each command applies at once and cannot be rolled back.".into());
             } else if self.tx_mode == TxMode::Manual {
                 warnings.push(
                     "• They run in a transaction: check the result, then Commit to keep \
@@ -1457,7 +1554,13 @@ impl ConsoleTab {
             return;
         }
         self.stamp_connection(cx);
-        let names = param_names(&plan, self.dialect());
+        // `:name` and `?` are SQL parameters; in a Redis key (`user:2`) or a
+        // JSON document they are plain text.
+        let names = if self.command_style().is_some() {
+            Vec::new()
+        } else {
+            param_names(&plan, self.dialect())
+        };
         if !names.is_empty() {
             return self.ask_params(plan, names, window, cx);
         }
@@ -1830,6 +1933,8 @@ impl ConsoleTab {
         let manual = self.tx_mode == TxMode::Manual;
         let switchable = connected && self.databases.read(cx).switchable();
         let locked = self.in_transaction || running;
+        // MongoDB and Redis take commands: no formatter, no SQL transactions.
+        let sql_tools = self.command_style().is_none();
 
         let view = self.table_view.as_ref();
         let show_sql = view.is_some_and(|v| v.show_sql);
@@ -1941,19 +2046,23 @@ impl ConsoleTab {
                             cx.listener(|this, _, window, cx| this.run_statement(window, cx)),
                         ),
                 )
-                .child(
-                    Button::new("format-sql")
-                        .cursor_pointer()
-                        .small()
-                        .icon(crate::icons::FORMAT)
-                        .label("Format")
-                        .tooltip(concat!(
-                            "Format the selection, or the whole editor (",
-                            crate::primary_label!("Alt+L"),
-                            ")"
-                        ))
-                        .on_click(cx.listener(|this, _, window, cx| this.format_sql(window, cx))),
-                )
+                .when(sql_tools, |this| {
+                    this.child(
+                        Button::new("format-sql")
+                            .cursor_pointer()
+                            .small()
+                            .icon(crate::icons::FORMAT)
+                            .label("Format")
+                            .tooltip(concat!(
+                                "Format the selection, or the whole editor (",
+                                crate::primary_label!("Alt+L"),
+                                ")"
+                            ))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.format_sql(window, cx)),
+                            ),
+                    )
+                })
                 .child(
                     Button::new("run-script")
                         .cursor_pointer()
@@ -2010,51 +2119,58 @@ impl ConsoleTab {
                     ),
                 }
             })
-            .child(div().w_px().h_4().mx_2().bg(cx.theme().border))
-            .child(
-                Button::new("tx-mode")
-                    .cursor_pointer()
-                    .small()
-                    .ghost()
-                    .label(if manual { "Tx: Manual" } else { "Tx: Auto" })
-                    .tooltip(if self.in_transaction {
-                        "Commit or roll back before switching"
-                    } else {
-                        "Switch between auto-commit and manual transactions"
-                    })
-                    .disabled(self.in_transaction)
-                    .pointer_if(!self.in_transaction)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let mode = if manual { TxMode::Auto } else { TxMode::Manual };
-                        this.set_tx_mode(mode, cx);
-                    })),
-            )
-            // A data view in auto-commit has nothing to commit: keep room for
-            // the condition boxes.
-            .when(view.is_none() || manual || self.in_transaction, |this| {
+            .when(sql_tools, |this| {
+                this.child(div().w_px().h_4().mx_2().bg(cx.theme().border))
+            })
+            .when(sql_tools, |this| {
                 this.child(
-                    Button::new("commit")
+                    Button::new("tx-mode")
                         .cursor_pointer()
                         .small()
                         .ghost()
-                        .icon(IconName::Check)
-                        .label("Commit")
-                        .disabled(!self.in_transaction || running)
-                        .pointer_if(!(!self.in_transaction || running))
-                        .on_click(cx.listener(|this, _, window, cx| this.commit(window, cx))),
-                )
-                .child(
-                    Button::new("rollback")
-                        .cursor_pointer()
-                        .small()
-                        .ghost()
-                        .icon(IconName::Undo2)
-                        .label("Rollback")
-                        .disabled(!self.in_transaction || running)
-                        .pointer_if(!(!self.in_transaction || running))
-                        .on_click(cx.listener(|this, _, window, cx| this.rollback(window, cx))),
+                        .label(if manual { "Tx: Manual" } else { "Tx: Auto" })
+                        .tooltip(if self.in_transaction {
+                            "Commit or roll back before switching"
+                        } else {
+                            "Switch between auto-commit and manual transactions"
+                        })
+                        .disabled(self.in_transaction)
+                        .pointer_if(!self.in_transaction)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let mode = if manual { TxMode::Auto } else { TxMode::Manual };
+                            this.set_tx_mode(mode, cx);
+                        })),
                 )
             })
+            // A data view in auto-commit has nothing to commit: keep room for
+            // the condition boxes.
+            .when(
+                sql_tools && (view.is_none() || manual || self.in_transaction),
+                |this| {
+                    this.child(
+                        Button::new("commit")
+                            .cursor_pointer()
+                            .small()
+                            .ghost()
+                            .icon(IconName::Check)
+                            .label("Commit")
+                            .disabled(!self.in_transaction || running)
+                            .pointer_if(!(!self.in_transaction || running))
+                            .on_click(cx.listener(|this, _, window, cx| this.commit(window, cx))),
+                    )
+                    .child(
+                        Button::new("rollback")
+                            .cursor_pointer()
+                            .small()
+                            .ghost()
+                            .icon(IconName::Undo2)
+                            .label("Rollback")
+                            .disabled(!self.in_transaction || running)
+                            .pointer_if(!(!self.in_transaction || running))
+                            .on_click(cx.listener(|this, _, window, cx| this.rollback(window, cx))),
+                    )
+                },
+            )
             .when(view.is_some(), |this| {
                 this.child(div().w_px().h_4().mx_2().bg(cx.theme().border))
                     .child(
@@ -2741,6 +2857,7 @@ async fn capture_before(
         return capture;
     };
     let select = write.select_sql();
+    let limited = write.select_sql_limited(dialect, CAPTURE_LIMIT + 1);
     capture.write = Some(write);
     let Some(select) = select else {
         capture.note = Some("Inserted rows are not captured; undo by deleting them.".into());
@@ -2750,7 +2867,7 @@ async fn capture_before(
         capture.note = Some("Rows not captured: the statement uses parameters.".into());
         return capture;
     }
-    let limited = format!("{select} LIMIT {}", CAPTURE_LIMIT + 1);
+    let limited = limited.unwrap_or_else(|| select.clone());
     let read = {
         let conn = session.clone();
         runtime::run(async move { crate::edit::collect_columns(&*conn, &limited).await }).await

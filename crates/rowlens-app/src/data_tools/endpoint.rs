@@ -98,7 +98,18 @@ impl Endpoint {
                     Some(secrets) => connections::resolve_password(*config, secrets).await?,
                     None => *config,
                 };
-                let established = Source::establish(config, trust).await?;
+                // No stored password: try without one (a server with no login,
+                // or an empty password, works) and say what to do if it refuses.
+                let unsaved = config.kind.is_networked() && !config.remember_password;
+                let established = Source::establish(config, trust)
+                    .await
+                    .map_err(|e| match e {
+                        Error::Connect(msg) if unsaved => Error::Connect(format!(
+                            "{msg}. This connection does not remember its password: connect to it \
+                         once from the toolbar with “Save password”."
+                        )),
+                        other => other,
+                    })?;
                 let source = established.source;
                 let conn = if database.is_some() && database != source.database {
                     source.open_database(database).await?.0
@@ -233,9 +244,11 @@ impl EndpointPicker {
                                 let sc = match config.kind {
                                     DriverKind::Postgres => "public".to_string(),
                                     DriverKind::Sqlite => "main".to_string(),
-                                    DriverKind::MySql => {
+                                    DriverKind::SqlServer => "dbo".to_string(),
+                                    DriverKind::MySql | DriverKind::MongoDb => {
                                         config.database.clone().unwrap_or_default()
                                     }
+                                    DriverKind::Redis => "keys".to_string(),
                                 };
                                 (config.database.clone(), sc)
                             }
@@ -354,7 +367,9 @@ impl EndpointPicker {
             schema = match endpoint.kind() {
                 DriverKind::Postgres => "public".into(),
                 DriverKind::Sqlite => "main".into(),
-                DriverKind::MySql => database.clone().unwrap_or_default(),
+                DriverKind::SqlServer => "dbo".into(),
+                DriverKind::MySql | DriverKind::MongoDb => database.clone().unwrap_or_default(),
+                DriverKind::Redis => "keys".into(),
             };
         }
         if schema.is_empty() {
@@ -506,13 +521,6 @@ fn config_endpoint(id: &EndpointId, cx: &App) -> Result<Endpoint, String> {
                 .get(&id)
                 .cloned()
                 .ok_or_else(|| "The saved connection no longer exists.".to_string())?;
-            if config.kind.is_networked() && !config.remember_password {
-                return Err(format!(
-                    "“{}” does not remember its password: connect to it once from the \
-                     toolbar with “Save password”.",
-                    config.display_name()
-                ));
-            }
             Endpoint::Config {
                 config: Box::new(config),
                 secrets: Some(store.secrets()),
@@ -625,8 +633,10 @@ pub fn current_defaults(ctx: &ToolContext, cx: &App) -> (Option<String>, String)
         .clone()
         .unwrap_or_else(|| match ctx.kind() {
             DriverKind::Postgres => "public".into(),
-            DriverKind::MySql => db.clone().unwrap_or_default(),
+            DriverKind::MySql | DriverKind::MongoDb => db.clone().unwrap_or_default(),
             DriverKind::Sqlite => "main".into(),
+            DriverKind::SqlServer => "dbo".into(),
+            DriverKind::Redis => "keys".into(),
         });
     (db, schema)
 }

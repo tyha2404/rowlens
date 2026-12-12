@@ -54,6 +54,8 @@ fn create_sql(kind: DriverKind, table: &str) -> String {
         DriverKind::Postgres => ("NUMERIC(10,2)", "BOOLEAN", "BYTEA", "TIMESTAMP"),
         DriverKind::MySql => ("DECIMAL(10,2)", "BOOLEAN", "BLOB", "DATETIME"),
         DriverKind::Sqlite => ("NUMERIC", "BOOLEAN", "BLOB", "TEXT"),
+        DriverKind::SqlServer => ("DECIMAL(10,2)", "BIT", "VARBINARY(MAX)", "DATETIME2"),
+        DriverKind::MongoDb | DriverKind::Redis => unreachable!("not a SQL database"),
     };
     format!(
         "CREATE TABLE {table} (id INTEGER PRIMARY KEY, name VARCHAR(50), amount {dec}, \
@@ -393,11 +395,15 @@ async fn dump_restore_roundtrip(
         DriverKind::Postgres => rowlens_sql::Dialect::Postgres,
         DriverKind::MySql => rowlens_sql::Dialect::MySql,
         DriverKind::Sqlite => rowlens_sql::Dialect::Sqlite,
+        DriverKind::SqlServer => rowlens_sql::Dialect::SqlServer,
+        DriverKind::MongoDb | DriverKind::Redis => unreachable!("not a SQL database"),
     };
     let auto = match kind {
         DriverKind::Postgres => "SERIAL PRIMARY KEY",
         DriverKind::MySql => "INT AUTO_INCREMENT PRIMARY KEY",
         DriverKind::Sqlite => "INTEGER PRIMARY KEY AUTOINCREMENT",
+        DriverKind::SqlServer => "INT IDENTITY(1,1) PRIMARY KEY",
+        DriverKind::MongoDb | DriverKind::Redis => unreachable!("not a SQL database"),
     };
     // Names sort child-first, so a naive dump order would break the FK.
     exec(&*conn, "DROP TABLE IF EXISTS rl_a_child").await;

@@ -34,6 +34,17 @@ impl WriteTarget {
         })
     }
 
+    /// [`select_sql`](Self::select_sql) limited to `limit` rows: `TOP n` on
+    /// T-SQL, `LIMIT n` elsewhere.
+    pub fn select_sql_limited(&self, dialect: crate::Dialect, limit: usize) -> Option<String> {
+        let select = self.select_sql()?;
+        Some(if dialect == crate::Dialect::SqlServer {
+            select.replacen("SELECT *", &format!("SELECT TOP {limit} *"), 1)
+        } else {
+            format!("{select} LIMIT {limit}")
+        })
+    }
+
     /// `SELECT count(*)` of the rows an UPDATE or DELETE will change, so the
     /// user sees how many before confirming (`None` for INSERT).
     pub fn count_sql(&self) -> Option<String> {
@@ -221,6 +232,24 @@ mod tests {
                 "t".into(),
                 Some("id IN (SELECT id FROM u JOIN v USING (k))".into())
             ))
+        );
+    }
+
+    #[test]
+    fn the_capture_select_is_limited_per_dialect() {
+        let w = write_target(
+            "DELETE FROM [dbo].[t] WHERE id > 3",
+            crate::Dialect::SqlServer,
+        )
+        .expect("single-table delete");
+        assert_eq!(
+            w.select_sql_limited(crate::Dialect::SqlServer, 7)
+                .as_deref(),
+            Some("SELECT TOP 7 * FROM [dbo].[t] WHERE id > 3")
+        );
+        assert_eq!(
+            w.select_sql_limited(crate::Dialect::Postgres, 7).as_deref(),
+            Some("SELECT * FROM [dbo].[t] WHERE id > 3 LIMIT 7")
         );
     }
 }

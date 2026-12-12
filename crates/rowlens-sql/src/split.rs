@@ -16,8 +16,8 @@ pub struct Statement {
 ///
 /// Delimiters inside strings, quoted identifiers, comments and PostgreSQL
 /// dollar quotes are ignored. `BEGIN … END` bodies of `CREATE TRIGGER /
-/// PROCEDURE / FUNCTION` are kept whole, and MySQL `DELIMITER xx` lines are
-/// honoured. Statements made only of comments are dropped.
+/// PROCEDURE / FUNCTION` are kept whole, MySQL `DELIMITER xx` lines are
+/// honoured, and T-SQL `GO` lines end a batch. Statements made only of comments are dropped.
 pub fn split(sql: &str, dialect: Dialect) -> Vec<Statement> {
     let mut out = Vec::new();
     let mut lexer = Lexer::new(sql, dialect);
@@ -44,6 +44,18 @@ pub fn split(sql: &str, dialect: Dialect) -> Vec<Statement> {
             continue;
         }
 
+        // T-SQL client command: `GO` (or `GO 5`) alone on its line ends a batch.
+        if dialect == Dialect::SqlServer && token.is_word(sql, "go") && alone_on_line(sql, &token) {
+            current.finish(sql, token.range.start, &mut out);
+            let line_end = sql[token.range.end..]
+                .find('\n')
+                .map(|i| token.range.end + i)
+                .unwrap_or(sql.len());
+            lexer.set_position(line_end);
+            current = StatementState::new(line_end);
+            continue;
+        }
+
         if let Some(at) = delimiter_position(sql, &token, &delimiter)
             && (delimiter != ";" || current.block_depth == 0)
         {
@@ -58,6 +70,21 @@ pub fn split(sql: &str, dialect: Dialect) -> Vec<Statement> {
     }
     current.finish(sql, sql.len(), &mut out);
     out
+}
+
+/// Whether `token` is the only thing on its line, apart from an optional
+/// repeat count (`GO 3`) and a `--` comment.
+fn alone_on_line(sql: &str, token: &Token) -> bool {
+    let line_start = sql[..token.range.start].rfind('\n').map_or(0, |i| i + 1);
+    if !sql[line_start..token.range.start].trim().is_empty() {
+        return false;
+    }
+    let line_end = sql[token.range.end..]
+        .find('\n')
+        .map_or(sql.len(), |i| token.range.end + i);
+    let rest = sql[token.range.end..line_end].trim();
+    let rest = rest.split("--").next().unwrap_or("").trim();
+    rest.is_empty() || rest.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// Where `delimiter` starts in this token, if it does. A custom delimiter can
@@ -429,5 +456,31 @@ mod tests {
             let s = statement_at(sql, sql.len() - 1, Dialect::Postgres).unwrap();
             assert_eq!(s.text, sql, "{sql:?}");
         }
+    }
+
+    #[test]
+    fn t_sql_go_lines_end_a_batch() {
+        let script =
+            "CREATE TABLE a (x int)\nGO\nINSERT INTO a VALUES (1)\ngo 3\nSELECT * FROM a -- GO\n";
+        let texts: Vec<_> = split(script, Dialect::SqlServer)
+            .into_iter()
+            .map(|s| s.text)
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                "CREATE TABLE a (x int)",
+                "INSERT INTO a VALUES (1)",
+                "SELECT * FROM a -- GO"
+            ]
+        );
+        // `GO` as a column name or inside a line is not a batch separator.
+        let texts: Vec<_> = split("SELECT go FROM t; SELECT 1 AS go", Dialect::SqlServer)
+            .into_iter()
+            .map(|s| s.text)
+            .collect();
+        assert_eq!(texts, ["SELECT go FROM t", "SELECT 1 AS go"]);
+        // Other dialects know nothing about GO.
+        assert_eq!(split("SELECT 1\nGO\nSELECT 2", Dialect::Postgres).len(), 1);
     }
 }

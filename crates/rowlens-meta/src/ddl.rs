@@ -114,6 +114,9 @@ pub(crate) fn column_def(dialect: Dialect, col: &Column, opts: ColumnDefOpts) ->
         col.type_name.as_str()
     };
     let mut def = format!("{} {}", quote_ident(dialect, &col.name), type_name);
+    if col.auto_increment && dialect == Dialect::SqlServer {
+        def.push_str(" IDENTITY(1,1)");
+    }
     let nullable = col.nullable && !opts.sqlite_inline_pk;
     if !nullable && !opts.force_nullable {
         def.push_str(" NOT NULL");
@@ -233,7 +236,8 @@ pub(crate) fn drop_index_stmt(
     idx: &Index,
 ) -> String {
     match dialect {
-        Dialect::MySql => format!(
+        // T-SQL, like MySQL, names the table: `DROP INDEX ix ON t`.
+        Dialect::MySql | Dialect::SqlServer => format!(
             "DROP INDEX {} ON {};",
             quote_ident(dialect, &idx.name),
             qual_name(dialect, schema, table_name)
@@ -729,6 +733,7 @@ pub fn generate_dml_templates(
     let target = qual_name(dialect, schema, &table.name);
     let ph = |n: usize| match dialect {
         Dialect::Postgres => format!("${n}"),
+        Dialect::SqlServer => format!("@P{n}"),
         _ => "?".to_string(),
     };
     let assign = |c: &str, n: usize| format!("{} = {}", quote_ident(dialect, c), ph(n));

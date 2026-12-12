@@ -16,7 +16,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use rowlens_core::{ConnectionConfig, DriverKind, Environment, SshAuth, SshConfig, SslMode};
+use rowlens_core::{
+    ConnectionConfig, DriverKind, Environment, Product, SshAuth, SshConfig, SslMode,
+};
 
 use crate::connections::{self, Connections, Source, environment_tag};
 
@@ -55,22 +57,22 @@ fn choices<T: Clone + PartialEq + std::fmt::Display + 'static>(values: &[T]) -> 
         .collect()
 }
 
-/// A database family in the Type dropdown, shown with its logo.
+/// A database product in the Type dropdown, shown with its driver's logo.
 #[derive(Clone)]
-pub struct KindChoice(DriverKind);
+pub struct KindChoice(Product);
 
 impl KindChoice {
     fn row(&self) -> Div {
         h_flex()
             .gap_2()
             .items_center()
-            .child(crate::assets::driver_icon(self.0).size_4())
+            .child(crate::assets::product_icon(self.0).size_4())
             .child(self.0.to_string())
     }
 }
 
 impl SearchableListItem for KindChoice {
-    type Value = DriverKind;
+    type Value = Product;
 
     fn title(&self) -> SharedString {
         self.0.to_string().into()
@@ -84,7 +86,7 @@ impl SearchableListItem for KindChoice {
         self.row()
     }
 
-    fn value(&self) -> &DriverKind {
+    fn value(&self) -> &Product {
         &self.0
     }
 }
@@ -168,9 +170,9 @@ impl ConnectionManager {
         };
         let kind = cx.new(|cx| {
             SelectState::new(
-                DriverKind::ALL
+                Product::ALL
                     .iter()
-                    .map(|k| KindChoice(*k))
+                    .map(|p| KindChoice(*p))
                     .collect::<Vec<_>>(),
                 Some(IndexPath::new(0)),
                 window,
@@ -217,8 +219,8 @@ impl ConnectionManager {
                 &kind,
                 window,
                 |this, _, event: &SelectEvent<SearchableVec<KindChoice>>, window, cx| {
-                    if let SelectEvent::Confirm(Some(kind)) = event {
-                        this.on_kind_changed(*kind, window, cx);
+                    if let SelectEvent::Confirm(Some(product)) = event {
+                        this.on_product_changed(*product, window, cx);
                     }
                 },
             ),
@@ -369,7 +371,7 @@ impl ConnectionManager {
             cx,
         );
         self.kind.update(cx, |s, cx| {
-            s.set_selected_index(index_of(&DriverKind::ALL, &c.kind), window, cx)
+            s.set_selected_index(index_of(&Product::ALL, &c.product()), window, cx)
         });
         self.ssl_mode.update(cx, |s, cx| {
             s.set_selected_index(index_of(&SslMode::ALL, &c.ssl_mode), window, cx)
@@ -429,29 +431,33 @@ impl ConnectionManager {
             );
         }
         self.confirm_delete = false;
-        self.update_placeholders(c.kind, c.remember_password && !c.id.is_empty(), window, cx);
+        self.update_placeholders(
+            c.product(),
+            c.remember_password && !c.id.is_empty(),
+            window,
+            cx,
+        );
     }
 
     fn update_placeholders(
         &mut self,
-        kind: DriverKind,
+        product: Product,
         has_saved_password: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let port = kind
+        let port = product
             .default_port()
             .map(|p| p.to_string())
             .unwrap_or_default();
         self.port
             .update(cx, |s, cx| s.set_placeholder(port, window, cx));
-        let db = if kind == DriverKind::Sqlite {
-            "/path/to/database.db"
-        } else {
-            "database"
-        };
-        self.database
-            .update(cx, |s, cx| s.set_placeholder(db, window, cx));
+        self.database.update(cx, |s, cx| {
+            s.set_placeholder(product.default_database(), window, cx)
+        });
+        self.user.update(cx, |s, cx| {
+            s.set_placeholder(product.default_user().unwrap_or_default(), window, cx)
+        });
         let pw = if has_saved_password {
             "•••••• (saved)"
         } else {
@@ -482,9 +488,25 @@ impl ConnectionManager {
             .update(cx, |s, cx| s.set_placeholder(text, window, cx));
     }
 
-    fn on_kind_changed(&mut self, kind: DriverKind, window: &mut Window, cx: &mut Context<Self>) {
+    /// The user picked another product: its ports and names become the
+    /// placeholders, and its TLS policy the starting SSL mode (hosted
+    /// services refuse plain connections).
+    fn on_product_changed(
+        &mut self,
+        product: Product,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let kind = product.kind();
         let has_saved = self.editing.is_some() && self.remember_password;
-        self.update_placeholders(kind, has_saved, window, cx);
+        self.update_placeholders(product, has_saved, window, cx);
+        self.ssl_mode.update(cx, |s, cx| {
+            s.set_selected_index(
+                index_of(&SslMode::ALL, &product.default_ssl_mode()),
+                window,
+                cx,
+            )
+        });
         if kind.is_networked() && self.host.read(cx).value().is_empty() {
             self.host
                 .update(cx, |s, cx| s.set_value("localhost", window, cx));
@@ -492,12 +514,16 @@ impl ConnectionManager {
         cx.notify();
     }
 
-    fn selected_kind(&self, cx: &App) -> DriverKind {
+    fn selected_product(&self, cx: &App) -> Product {
         self.kind
             .read(cx)
             .selected_value()
             .copied()
-            .unwrap_or(DriverKind::Postgres)
+            .unwrap_or(Product::Postgres)
+    }
+
+    fn selected_kind(&self, cx: &App) -> DriverKind {
+        self.selected_product(cx).kind()
     }
 
     /// Fill the form from the URL field.
@@ -530,8 +556,9 @@ impl ConnectionManager {
         let text = |input: &Entity<InputState>| input.read(cx).value().trim().to_string();
         let opt = |s: String| (!s.is_empty()).then_some(s);
 
-        let kind = self.selected_kind(cx);
-        let mut c = ConnectionConfig::new(kind);
+        let product = self.selected_product(cx);
+        let kind = product.kind();
+        let mut c = ConnectionConfig::for_product(product);
         c.id = self.editing.clone().unwrap_or_default();
         c.name = text(&self.name);
         c.group = opt(text(&self.group));
@@ -794,7 +821,7 @@ impl ConnectionManager {
                     .cursor_pointer()
                     .when(selected, |this| this.bg(cx.theme().accent))
                     .hover(|this| this.bg(cx.theme().accent.opacity(0.6)))
-                    .child(crate::assets::driver_icon(c.kind).size_4().flex_shrink_0())
+                    .child(crate::assets::config_icon(c).size_4().flex_shrink_0())
                     .child(
                         v_flex()
                             .flex_1()
@@ -805,7 +832,7 @@ impl ConnectionManager {
                                     .text_xs()
                                     .truncate()
                                     .text_color(cx.theme().muted_foreground)
-                                    .child(format!("{} · {}", c.kind, c.display_target())),
+                                    .child(format!("{} · {}", c.product(), c.display_target())),
                             ),
                     )
                     .children(environment_tag(c.environment, cx))
@@ -979,7 +1006,17 @@ impl ConnectionManager {
             ))
             .child(field(
                 "Type",
-                crate::pick::select(&self.kind).into_any_element(),
+                v_flex()
+                    .gap_1()
+                    .child(crate::pick::select(&self.kind))
+                    .children(self.selected_product(cx).hint().map(|hint| {
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(hint)
+                            .into_any_element()
+                    }))
+                    .into_any_element(),
             ))
             .when(networked, |this| {
                 this.child(field(
@@ -1014,7 +1051,11 @@ impl ConnectionManager {
                 ))
             })
             .child(field(
-                if networked { "Database" } else { "File" },
+                match kind {
+                    DriverKind::Redis => "Database no.",
+                    _ if networked => "Database",
+                    _ => "File",
+                },
                 Input::new(&self.database).small().into_any_element(),
             ))
             .when(kind == DriverKind::Postgres, |this| {

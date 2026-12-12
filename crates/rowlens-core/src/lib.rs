@@ -5,6 +5,7 @@
 mod config;
 mod driver;
 mod error;
+mod product;
 pub mod structured;
 mod value;
 
@@ -17,4 +18,5 @@ pub use driver::{
     ForeignKeyRef, QueryEvent, QueryStream, Row, TableInfo, TableKind,
 };
 pub use error::{Error, QueryError, Result};
+pub use product::Product;
 pub use value::{Value, format_hex};

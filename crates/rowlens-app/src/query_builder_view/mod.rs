@@ -255,6 +255,12 @@ impl QueryBuilderPanel {
                     crate::diagram_view::current_value(&*conn, "SELECT DATABASE()").await
                 }
                 DriverKind::Sqlite => Some("main".to_string()),
+                DriverKind::SqlServer => {
+                    crate::diagram_view::current_value(&*conn, "SELECT SCHEMA_NAME()").await
+                }
+                DriverKind::MongoDb | DriverKind::Redis => {
+                    conn.current_schema().await.ok().flatten()
+                }
             };
             Ok((schemas, current))
         });

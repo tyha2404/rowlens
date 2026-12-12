@@ -127,6 +127,20 @@ pub fn list_processes_sql(kind: DriverKind) -> &'static str {
         }
         DriverKind::MySql => "SHOW FULL PROCESSLIST",
         DriverKind::Sqlite => "PRAGMA database_list",
+        DriverKind::SqlServer => {
+            "SELECT CAST(s.session_id AS varchar(20)) AS id, s.login_name AS [user], \
+             COALESCE(s.host_name, '') AS host, DB_NAME(COALESCE(r.database_id, s.database_id)) AS db, \
+             COALESCE(r.status, s.status) AS state, \
+             COALESCE(r.total_elapsed_time / 1000, DATEDIFF(second, s.last_request_start_time, GETDATE())) AS time_sec, \
+             COALESCE(t.text, '') AS info \
+             FROM sys.dm_exec_sessions s \
+             LEFT JOIN sys.dm_exec_requests r ON r.session_id = s.session_id \
+             OUTER APPLY sys.dm_exec_sql_text(r.sql_handle) t \
+             WHERE s.is_user_process = 1 AND s.session_id <> @@SPID \
+             ORDER BY time_sec DESC"
+        }
+        DriverKind::MongoDb => r#"{"currentOp": 1, "$all": false, "$db": "admin"}"#,
+        DriverKind::Redis => "CLIENT LIST",
     }
 }
 
@@ -150,7 +164,12 @@ pub fn blocking_pairs_sql(kind: DriverKind) -> Option<&'static str> {
              SELECT CAST(waiting_pid AS CHAR), CAST(blocking_pid AS CHAR) \
              FROM sys.schema_table_lock_waits",
         ),
-        DriverKind::Sqlite => None,
+        DriverKind::SqlServer => Some(
+            "SELECT CAST(session_id AS varchar(20)) AS waiting, \
+             CAST(blocking_session_id AS varchar(20)) AS blocking \
+             FROM sys.dm_exec_requests WHERE blocking_session_id > 0",
+        ),
+        DriverKind::Sqlite | DriverKind::MongoDb | DriverKind::Redis => None,
     }
 }
 
@@ -273,7 +292,11 @@ pub fn kill_query_sql(kind: DriverKind, process_id: u64) -> Option<String> {
     match kind {
         DriverKind::Postgres => Some(format!("SELECT pg_cancel_backend({process_id})")),
         DriverKind::MySql => Some(format!("KILL QUERY {process_id}")),
-        DriverKind::Sqlite => None,
+        // SQL Server can only kill the whole session.
+        DriverKind::Sqlite | DriverKind::SqlServer | DriverKind::Redis => None,
+        DriverKind::MongoDb => Some(format!(
+            "{{\"killOp\": 1, \"op\": {process_id}, \"$db\": \"admin\"}}"
+        )),
     }
 }
 
@@ -282,7 +305,9 @@ pub fn kill_connection_sql(kind: DriverKind, process_id: u64) -> Option<String> 
     match kind {
         DriverKind::Postgres => Some(format!("SELECT pg_terminate_backend({process_id})")),
         DriverKind::MySql => Some(format!("KILL {process_id}")),
-        DriverKind::Sqlite => None,
+        DriverKind::SqlServer => Some(format!("KILL {process_id}")),
+        DriverKind::Redis => Some(format!("CLIENT KILL ID {process_id}")),
+        DriverKind::Sqlite | DriverKind::MongoDb => None,
     }
 }
 
@@ -522,6 +547,17 @@ pub fn build_backup_command_with_options(
         DriverKind::Postgres => postgres_backup_command(&ep, output_path, options),
         DriverKind::MySql => mysql_backup_command(&ep, output_path, options),
         DriverKind::Sqlite => sqlite_backup_command(database, output_path),
+        DriverKind::SqlServer => {
+            return Err(Error::Unsupported(
+                "SQL Server backups run on the server: use BACKUP DATABASE in a console".into(),
+            ));
+        }
+        DriverKind::MongoDb | DriverKind::Redis => {
+            return Err(Error::Unsupported(format!(
+                "{} backups are not built in: use mongodump / BGSAVE on the server",
+                config.kind
+            )));
+        }
     })
 }
 

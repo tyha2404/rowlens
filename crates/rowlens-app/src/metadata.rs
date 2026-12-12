@@ -76,6 +76,11 @@ impl Metadata {
         dialect_of(self.kind)
     }
 
+    /// Whether statements are SQL (false for MongoDB and Redis).
+    pub fn is_sql(&self) -> bool {
+        self.kind.is_none_or(|k| k.is_sql())
+    }
+
     pub fn is_loading(&self, schema: &str) -> bool {
         self.loading.contains(schema)
     }
@@ -378,6 +383,8 @@ pub fn dialect_of(kind: Option<DriverKind>) -> Dialect {
         Some(DriverKind::Postgres) => Dialect::Postgres,
         Some(DriverKind::MySql) => Dialect::MySql,
         Some(DriverKind::Sqlite) => Dialect::Sqlite,
-        None => Dialect::Generic,
+        Some(DriverKind::SqlServer) => Dialect::SqlServer,
+        // Not SQL: no dialect-aware tooling applies.
+        Some(DriverKind::MongoDb | DriverKind::Redis) | None => Dialect::Generic,
     }
 }

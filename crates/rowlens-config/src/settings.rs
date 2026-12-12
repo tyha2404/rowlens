@@ -260,6 +260,10 @@ pub struct Settings {
     pub update: UpdateSettings,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub window: Option<WindowState>,
+    /// The database each saved connection's explorer tree is narrowed to
+    /// (connection id → database), applied again when it connects.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub focus: std::collections::BTreeMap<String, String>,
 }
 
 impl Settings {

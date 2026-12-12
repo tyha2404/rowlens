@@ -56,10 +56,11 @@ pub struct ColumnFilterSpec {
 }
 
 /// Quote an identifier for `dialect`, escaping embedded quote characters
-/// (MySQL backticks, double quotes everywhere else).
+/// (MySQL backticks, SQL Server brackets, double quotes everywhere else).
 pub fn quote_ident(dialect: Dialect, ident: &str) -> String {
     match dialect {
         Dialect::MySql => format!("`{}`", ident.replace('`', "``")),
+        Dialect::SqlServer => format!("[{}]", ident.replace(']', "]]")),
         Dialect::Generic | Dialect::Postgres | Dialect::Sqlite => {
             format!("\"{}\"", ident.replace('"', "\"\""))
         }
@@ -116,6 +117,8 @@ pub fn quote_literal(dialect: Dialect, value: &str) -> String {
         Dialect::Postgres if value.contains('\\') => {
             format!("E'{}'", value.replace('\\', "\\\\").replace('\'', "''"))
         }
+        // `N'..'` so characters outside the column's code page survive.
+        Dialect::SqlServer => format!("N'{}'", value.replace('\'', "''")),
         Dialect::Postgres | Dialect::Sqlite | Dialect::Generic => {
             format!("'{}'", value.replace('\'', "''"))
         }
@@ -143,6 +146,7 @@ fn like_expr(dialect: Dialect, col_sql: &str, pattern: &str, negated: bool) -> S
     // integers, dates, ... so cast. MySQL and SQLite convert implicitly.
     let (target, op) = match dialect {
         Dialect::Postgres => (format!("CAST({col_sql} AS TEXT)"), "ILIKE"),
+        Dialect::SqlServer => (format!("CAST({col_sql} AS NVARCHAR(MAX))"), "LIKE"),
         _ => (col_sql.to_string(), "LIKE"),
     };
     format!(
@@ -230,7 +234,7 @@ fn json_path_sql(dialect: Dialect, col: &str, value: &str) -> String {
                 quote_literal(dialect, &format!("{{{}}}", items.join(",")))
             )
         }
-        Dialect::MySql | Dialect::Sqlite => {
+        Dialect::MySql | Dialect::Sqlite | Dialect::SqlServer => {
             let mut jp = String::from("$");
             for p in &path {
                 if p.chars().all(|c| c.is_ascii_digit()) {
@@ -242,6 +246,9 @@ fn json_path_sql(dialect: Dialect, col: &str, value: &str) -> String {
             let lit = quote_literal(dialect, &jp);
             if dialect == Dialect::MySql {
                 format!("JSON_UNQUOTE(JSON_EXTRACT({col}, {lit}))")
+            } else if dialect == Dialect::SqlServer {
+                // JSON_VALUE gives scalars, JSON_QUERY objects and arrays.
+                format!("COALESCE(JSON_VALUE({col}, {lit}), JSON_QUERY({col}, {lit}))")
             } else {
                 format!("json_extract({col}, {lit})")
             }
@@ -272,6 +279,9 @@ fn has_item_sql(dialect: Dialect, col: &str, value: &str) -> String {
         Dialect::Sqlite => {
             format!("EXISTS (SELECT 1 FROM json_each({col}) WHERE CAST(value AS TEXT) = {lit})")
         }
+        Dialect::SqlServer => format!(
+            "(ISJSON({col}) = 1 AND EXISTS (SELECT 1 FROM OPENJSON({col}) WHERE value = {lit}))"
+        ),
     }
 }
 
@@ -331,9 +341,30 @@ fn order_clause(dialect: Dialect, sort: Option<&SortSpec>) -> String {
     }
 }
 
-fn limit_offset_clause(dialect: Dialect, limit: Option<usize>, offset: Option<usize>) -> String {
+/// `LIMIT` / `OFFSET` for `dialect`. `ordered` says whether an `ORDER BY`
+/// precedes it: T-SQL pages with `OFFSET … FETCH`, which is only valid after
+/// one.
+fn limit_offset_clause(
+    dialect: Dialect,
+    limit: Option<usize>,
+    offset: Option<usize>,
+    ordered: bool,
+) -> String {
     let mut out = String::new();
     let offset = offset.filter(|&o| o > 0);
+    if dialect == Dialect::SqlServer {
+        if limit.is_none() && offset.is_none() {
+            return out;
+        }
+        if !ordered {
+            out.push_str(" ORDER BY (SELECT NULL)");
+        }
+        out.push_str(&format!(" OFFSET {} ROWS", offset.unwrap_or(0)));
+        if let Some(lim) = limit {
+            out.push_str(&format!(" FETCH NEXT {lim} ROWS ONLY"));
+        }
+        return out;
+    }
     match (limit, dialect) {
         (Some(lim), _) => out.push_str(&format!(" LIMIT {lim}")),
         // MySQL and SQLite only accept OFFSET after a LIMIT.
@@ -363,7 +394,43 @@ fn subquery_body(dialect: Dialect, base_sql: &str) -> String {
             out.push_str(t.text(base_sql));
         }
     }
-    format!("\n{}\n", out.trim())
+    let body = out.trim();
+    if dialect == Dialect::SqlServer && needs_offset_for_order_by(&tokens, base_sql) {
+        // T-SQL rejects an ORDER BY inside a derived table unless it has TOP or
+        // OFFSET; `OFFSET 0 ROWS` keeps the order without limiting the rows.
+        return format!("\n{body}\nOFFSET 0 ROWS\n");
+    }
+    format!("\n{body}\n")
+}
+
+/// Whether a query has a top-level `ORDER BY` but neither `TOP`, `OFFSET` nor
+/// a `FOR XML/JSON` clause, so wrapping it in a subquery needs `OFFSET 0 ROWS`.
+fn needs_offset_for_order_by(tokens: &[crate::Token], sql: &str) -> bool {
+    let (mut depth, mut order_by, mut other) = (0i32, false, false);
+    let mut words = tokens.iter().filter(|t| !t.is_trivia()).peekable();
+    while let Some(t) = words.next() {
+        let text = t.text(sql);
+        match (t.kind, text) {
+            (TokenKind::Punct, "(") => depth += 1,
+            (TokenKind::Punct, ")") => depth -= 1,
+            (TokenKind::Word, w) if depth == 0 => {
+                if w.eq_ignore_ascii_case("order")
+                    && words
+                        .peek()
+                        .is_some_and(|n| n.text(sql).eq_ignore_ascii_case("by"))
+                {
+                    order_by = true;
+                } else if ["top", "offset", "for"]
+                    .iter()
+                    .any(|k| w.eq_ignore_ascii_case(k))
+                {
+                    other = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    order_by && !other
 }
 
 /// Wrap an arbitrary `SELECT` query with server-side `WHERE`, `ORDER BY`, `LIMIT`, and `OFFSET`.
@@ -380,7 +447,7 @@ pub fn rewrite_query(
         subquery_body(dialect, base_sql),
         where_clause(dialect, filters),
         order_clause(dialect, sort),
-        limit_offset_clause(dialect, limit, offset)
+        limit_offset_clause(dialect, limit, offset, sort.is_some())
     )
 }
 
@@ -412,7 +479,7 @@ pub fn rewrite_query_stable(
         "SELECT * FROM ({}) _rowlens_q{}{order}{}",
         subquery_body(dialect, base_sql),
         where_clause(dialect, filters),
-        limit_offset_clause(dialect, limit, offset)
+        limit_offset_clause(dialect, limit, offset, !order.is_empty())
     )
 }
 
@@ -441,6 +508,19 @@ pub fn rewrite_query_keyset(
         let values: Vec<String> = after.iter().map(|v| quote_literal(dialect, v)).collect();
         conditions.push(if keys.len() == 1 {
             format!("{} > {}", keys[0], values[0])
+        } else if dialect == Dialect::SqlServer {
+            // T-SQL has no row-value comparison: (a, b) > (x, y) is
+            // a > x OR (a = x AND b > y).
+            let terms: Vec<String> = (0..keys.len())
+                .map(|i| {
+                    let mut and: Vec<String> = (0..i)
+                        .map(|j| format!("{} = {}", keys[j], values[j]))
+                        .collect();
+                    and.push(format!("{} > {}", keys[i], values[i]));
+                    format!("({})", and.join(" AND "))
+                })
+                .collect();
+            format!("({})", terms.join(" OR "))
         } else {
             format!("({}) > ({})", keys.join(", "), values.join(", "))
         });
@@ -450,8 +530,13 @@ pub fn rewrite_query_keyset(
     } else {
         format!(" WHERE {}", conditions.join(" AND "))
     };
+    let page = if dialect == Dialect::SqlServer {
+        format!("OFFSET 0 ROWS FETCH NEXT {limit} ROWS ONLY")
+    } else {
+        format!("LIMIT {limit}")
+    };
     format!(
-        "SELECT * FROM ({}) _rowlens_q{where_sql} ORDER BY {} LIMIT {limit}",
+        "SELECT * FROM ({}) _rowlens_q{where_sql} ORDER BY {} {page}",
         subquery_body(dialect, base_sql),
         keys.join(", "),
     )
@@ -479,7 +564,7 @@ pub fn build_table_query(
         "SELECT * FROM {target}{}{}{}",
         where_clause(dialect, filters),
         order_clause(dialect, sort),
-        limit_offset_clause(dialect, limit, offset)
+        limit_offset_clause(dialect, limit, offset, sort.is_some())
     )
 }
 
@@ -505,7 +590,12 @@ pub fn table_view_query(
         sql.push_str(" ORDER BY ");
         sql.push_str(order);
     }
-    sql.push_str(&limit_offset_clause(dialect, limit, None));
+    sql.push_str(&limit_offset_clause(
+        dialect,
+        limit,
+        None,
+        !order.is_empty(),
+    ));
     sql
 }
 
@@ -995,5 +1085,135 @@ mod tests {
             item,
             r#"EXISTS (SELECT 1 FROM json_each("tags") WHERE CAST(value AS TEXT) = 'x')"#
         );
+    }
+}
+
+#[cfg(test)]
+mod sql_server_tests {
+    use super::*;
+
+    const D: Dialect = Dialect::SqlServer;
+
+    #[test]
+    fn identifiers_use_brackets_and_double_the_closing_one() {
+        assert_eq!(quote_ident(D, "orders"), "[orders]");
+        assert_eq!(quote_ident(D, "a]b"), "[a]]b]");
+        assert_eq!(unquote_ident("[a]]b]"), "a]b");
+    }
+
+    #[test]
+    fn literals_are_unicode_strings() {
+        assert_eq!(quote_literal(D, "it's"), "N'it''s'");
+    }
+
+    #[test]
+    fn paging_uses_offset_fetch_and_always_has_an_order() {
+        // OFFSET … FETCH is only valid after ORDER BY.
+        let q = build_table_query(D, Some("dbo"), "orders", &[], None, Some(100), None);
+        assert_eq!(
+            q,
+            "SELECT * FROM [dbo].[orders] ORDER BY (SELECT NULL) OFFSET 0 ROWS FETCH NEXT 100 ROWS ONLY"
+        );
+        let sort = SortSpec {
+            column: "id".into(),
+            direction: SortDirection::Desc,
+        };
+        let q = build_table_query(D, None, "t", &[], Some(&sort), Some(10), Some(20));
+        assert_eq!(
+            q,
+            "SELECT * FROM [t] ORDER BY [id] DESC OFFSET 20 ROWS FETCH NEXT 10 ROWS ONLY"
+        );
+        // No limit and no offset: nothing to add.
+        assert_eq!(
+            build_table_query(D, None, "t", &[], None, None, None),
+            "SELECT * FROM [t]"
+        );
+    }
+
+    #[test]
+    fn table_view_orders_by_what_the_user_typed() {
+        let q = table_view_query(D, Some("dbo"), "t", "x > 1", "id DESC", Some(50));
+        assert_eq!(
+            q,
+            "SELECT * FROM [dbo].[t] WHERE x > 1 ORDER BY id DESC OFFSET 0 ROWS FETCH NEXT 50 ROWS ONLY"
+        );
+    }
+
+    #[test]
+    fn keyset_pages_expand_the_row_comparison() {
+        let keys = vec!["a".to_string(), "b".to_string()];
+        let after = vec!["1".to_string(), "x".to_string()];
+        let q = rewrite_query_keyset(D, "SELECT * FROM t", &[], &keys, Some(&after), 100);
+        assert!(
+            q.contains("WHERE (([a] > N'1') OR ([a] = N'1' AND [b] > N'x'))"),
+            "{q}"
+        );
+        assert!(
+            q.ends_with("ORDER BY [a], [b] OFFSET 0 ROWS FETCH NEXT 100 ROWS ONLY"),
+            "{q}"
+        );
+    }
+
+    #[test]
+    fn text_filters_cast_so_any_column_type_matches() {
+        let f = ColumnFilterSpec {
+            column: "total".into(),
+            op: FilterOp::Contains,
+            value: "5".into(),
+        };
+        let q = rewrite_query(D, "SELECT * FROM t", &[f], None, None, None);
+        assert!(
+            q.contains("CAST([total] AS NVARCHAR(MAX)) LIKE N'%5%' ESCAPE '!'"),
+            "{q}"
+        );
+    }
+
+    #[test]
+    fn json_filters_use_json_value_and_openjson() {
+        let f = ColumnFilterSpec {
+            column: "doc".into(),
+            op: FilterOp::JsonPath,
+            value: "a.b = x".into(),
+        };
+        let q = rewrite_query(D, "SELECT * FROM t", &[f], None, None, None);
+        assert!(q.contains("JSON_VALUE([doc], N'$.\"a\".\"b\"')"), "{q}");
+        let f = ColumnFilterSpec {
+            column: "doc".into(),
+            op: FilterOp::HasItem,
+            value: "x".into(),
+        };
+        let q = rewrite_query(D, "SELECT * FROM t", &[f], None, None, None);
+        assert!(q.contains("OPENJSON([doc]) WHERE value = N'x'"), "{q}");
+    }
+
+    #[test]
+    fn a_wrapped_query_with_order_by_gets_offset_so_t_sql_accepts_it() {
+        let q = rewrite_query(D, "SELECT * FROM t ORDER BY id", &[], None, Some(5), None);
+        assert!(
+            q.starts_with(
+                "SELECT * FROM (\nSELECT * FROM t ORDER BY id\nOFFSET 0 ROWS\n) _rowlens_q"
+            ),
+            "{q}"
+        );
+        // Already limited, or ordering only inside a nested query: left alone.
+        for base in [
+            "SELECT TOP 10 * FROM t ORDER BY id",
+            "SELECT * FROM t ORDER BY id OFFSET 5 ROWS",
+            "SELECT * FROM (SELECT * FROM t ORDER BY id OFFSET 0 ROWS) x",
+            "SELECT * FROM t",
+        ] {
+            let q = rewrite_query(D, base, &[], None, None, None);
+            assert!(!q.contains("OFFSET 0 ROWS\n)"), "{base} -> {q}");
+        }
+        // Other dialects never get it.
+        let q = rewrite_query(
+            Dialect::Postgres,
+            "SELECT * FROM t ORDER BY id",
+            &[],
+            None,
+            None,
+            None,
+        );
+        assert!(!q.contains("OFFSET"), "{q}");
     }
 }

@@ -234,7 +234,7 @@ pub(crate) fn restrict_permissions(path: &Path) {
 
 #[cfg(test)]
 mod tests {
-    use rowlens_core::{DriverKind, Environment, SslMode};
+    use rowlens_core::{DriverKind, Environment, Product, SslMode};
 
     use super::*;
 
@@ -312,6 +312,33 @@ mod tests {
 
         assert!(store.remove(&id).is_some());
         assert!(store.get(&id).is_none());
+    }
+
+    #[test]
+    fn product_is_saved_and_a_file_from_before_products_still_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.toml");
+        let mut store = ConnectionStore::load(&path).unwrap();
+        let mut neon = ConnectionConfig::for_product(Product::Neon);
+        neon.host = "ep-x.neon.tech".into();
+        let id = store.upsert(neon);
+        store.save().unwrap();
+        let loaded = ConnectionStore::load(&path).unwrap();
+        assert_eq!(loaded.get(&id).unwrap().product(), Product::Neon);
+
+        // Written by a build without products: no `product` key at all.
+        let old = fs::read_to_string(&path)
+            .unwrap()
+            .lines()
+            .filter(|l| !l.starts_with("product"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(!old.contains("product"));
+        fs::write(&path, old).unwrap();
+        let loaded = ConnectionStore::load(&path).unwrap();
+        let c = loaded.get(&id).unwrap();
+        assert_eq!(c.product, None);
+        assert_eq!(c.product(), Product::Postgres);
     }
 
     #[test]

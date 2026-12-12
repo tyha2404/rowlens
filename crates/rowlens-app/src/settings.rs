@@ -63,6 +63,14 @@ pub fn apply_appearance(window: &mut Window, cx: &mut App) {
         if !mode.is_dark() {
             theme.colors.input = hsla(220. / 360., 0.12, 0.72, 1.0);
         }
+        // No outer focus ring: a focused control just tints its own border
+        // with this softer, bluer color.
+        theme.focus_ring = false;
+        theme.colors.ring = if mode.is_dark() {
+            hsla(212. / 360., 0.75, 0.66, 1.0)
+        } else {
+            hsla(214. / 360., 0.72, 0.58, 1.0)
+        };
         theme.font_size = px(appearance.ui_font_size);
         theme.mono_font_size = px(appearance.editor_font_size);
         theme.mono_font_family = if appearance.editor_font_family.is_empty() {

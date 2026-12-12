@@ -1,6 +1,6 @@
 //! Bookmarks tool tab: saved queries with folder and tags, searchable;
-//! insert or run one in the active console. Ctrl+D bookmarks the current
-//! statement.
+//! insert or run one in the active console. Ctrl+D saves the selection or the
+//! whole console script.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
@@ -236,7 +236,7 @@ impl Render for BookmarksPanel {
             )
             .when_some(self.error.clone(), |el, e| {
                 el.child(div().text_sm().text_color(theme.danger).child(format!(
-                    "Bookmarks file could not be read (left unchanged, a .bak copy was made): {e}"
+                    "Saved queries file could not be read (left unchanged, a .bak copy was made): {e}"
                 )))
             })
             .child(
@@ -252,9 +252,9 @@ impl Render for BookmarksPanel {
                                 .text_sm()
                                 .text_color(theme.muted_foreground)
                                 .child(concat!(
-                                    "No bookmarks yet. In a console, press ",
+                                    "No saved queries yet. In a console, press ",
                                     crate::primary_label!("D"),
-                                    " to bookmark the current statement."
+                                    " to save the selection, or the whole console script."
                                 )),
                         )
                     }),

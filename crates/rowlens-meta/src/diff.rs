@@ -49,12 +49,22 @@ pub fn diff_table(dialect: Dialect, schema: Option<&str>, old: &Table, new: &Tab
 
     if old.name != new.name {
         let old_target = qual_name(dialect, schema, &old.name);
+        if dialect == Dialect::SqlServer {
+            // T-SQL has no RENAME TO; the new name is a plain string.
+            stmts.push(format!(
+                "EXEC sp_rename N'{}', N'{}';",
+                old_target.replace('\'', "''"),
+                new.name.replace('\'', "''")
+            ));
+        }
         let new_ref = match dialect {
             // MySQL moves an unqualified rename target into the *default* database.
             Dialect::MySql => qual_name(dialect, schema, &new.name),
             _ => quote_ident(dialect, &new.name),
         };
-        stmts.push(format!("ALTER TABLE {old_target} RENAME TO {new_ref};"));
+        if dialect != Dialect::SqlServer {
+            stmts.push(format!("ALTER TABLE {old_target} RENAME TO {new_ref};"));
+        }
     }
 
     let ch = Changes::compute(old, new);
@@ -64,6 +74,7 @@ pub fn diff_table(dialect: Dialect, schema: Option<&str>, old: &Table, new: &Tab
             sqlite_rebuild(schema, old, new, &ch, &mut stmts)
         }
         Dialect::Sqlite => sqlite_in_place(schema, new, &ch, &mut stmts),
+        Dialect::SqlServer => mssql(schema, old, new, &ch, &mut stmts),
         Dialect::Postgres | Dialect::Generic => pg(dialect, schema, old, new, &ch, &mut stmts),
     }
     stmts
@@ -391,6 +402,104 @@ fn pg(
     }
     if comments && ch.comment_changed {
         out.push(pg_table_comment(&t, new.comment.as_deref()));
+    }
+}
+
+/// T-SQL. Differences from PostgreSQL that matter here: `ADD` without `COLUMN`,
+/// `ALTER COLUMN` restates the type and nullability together, and a default is a
+/// constraint with a system-generated name, so replacing or dropping one is left
+/// to the user (a `-- NOTE` says so) instead of guessing that name.
+fn mssql(schema: Option<&str>, old: &Table, new: &Table, ch: &Changes<'_>, out: &mut Vec<String>) {
+    let dialect = Dialect::SqlServer;
+    let t = qual_name(dialect, schema, &new.name);
+    let q = |c: &str| quote_ident(dialect, c);
+
+    for c in ch.dropped_cons.iter().filter(is_fk) {
+        out.push(generate_drop_constraint_ddl(dialect, schema, &new.name, c));
+    }
+    for i in &ch.dropped_idx {
+        out.push(drop_index_stmt(dialect, schema, &new.name, i));
+    }
+    for c in ch.dropped_cons.iter().filter(|c| !is_fk(c)) {
+        out.push(generate_drop_constraint_ddl(dialect, schema, &new.name, c));
+    }
+    if ch.pk_changed && !ch.old_pk.is_empty() {
+        let pk = old_pk_constraint(old, &ch.old_pk);
+        out.push(generate_drop_constraint_ddl(
+            dialect, schema, &new.name, &pk,
+        ));
+    }
+
+    for c in &ch.dropped_cols {
+        out.push(format!("ALTER TABLE {t} DROP COLUMN {};", q(&c.name)));
+    }
+    for c in &ch.added_cols {
+        let nullable = add_as_nullable(c);
+        let opts = ColumnDefOpts {
+            force_nullable: nullable,
+            ..Default::default()
+        };
+        let mut stmt = String::new();
+        if nullable {
+            stmt.push_str(&not_null_note(
+                &q(&c.name),
+                &format!(
+                    "run: ALTER TABLE {t} ALTER COLUMN {} {} NOT NULL;",
+                    q(&c.name),
+                    c.type_name.trim()
+                ),
+            ));
+        }
+        stmt.push_str(&format!(
+            "ALTER TABLE {t} ADD {};",
+            column_def(dialect, c, opts)
+        ));
+        out.push(stmt);
+    }
+
+    for cc in &ch.altered {
+        let (o, n) = (cc.old, cc.new);
+        if cc.type_changed || cc.null_changed {
+            out.push(format!(
+                "ALTER TABLE {t} ALTER COLUMN {} {} {};",
+                q(&n.name),
+                n.type_name.trim(),
+                if n.nullable { "NULL" } else { "NOT NULL" }
+            ));
+        }
+        if cc.default_changed {
+            let (old_default, new_default) = (
+                norm_default(o.default.as_ref()),
+                norm_default(n.default.as_ref()),
+            );
+            match (old_default, new_default) {
+                (None, Some(d)) => {
+                    out.push(format!("ALTER TABLE {t} ADD DEFAULT {d} FOR {};", q(&n.name)));
+                }
+                _ => out.push(format!(
+                    "-- NOTE: the default of {} changed to {}. A T-SQL default is a named constraint: drop the old one (see sys.default_constraints) and run ALTER TABLE {t} ADD DEFAULT <value> FOR {};",
+                    q(&n.name),
+                    new_default.unwrap_or("(none)"),
+                    q(&n.name)
+                )),
+            }
+        }
+    }
+
+    if ch.pk_changed && !ch.new_pk.is_empty() {
+        out.push(format!(
+            "ALTER TABLE {t} {};",
+            add_pk_clause(dialect, new, &ch.new_pk)
+        ));
+    }
+    for c in ch.added_cons.iter().filter(|c| !is_fk(c)) {
+        out.push(generate_add_constraint_ddl(dialect, schema, &new.name, c));
+    }
+    for i in &ch.added_idx {
+        out.push(create_index_stmt(dialect, schema, &new.name, i));
+    }
+    for c in ch.added_cons.iter().filter(is_fk) {
+        out.push(generate_add_constraint_ddl(dialect, schema, &new.name, c));
     }
 }
 

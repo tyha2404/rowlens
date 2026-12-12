@@ -4,7 +4,7 @@ use gpui::{
 };
 
 use crate::{
-    ActiveTheme, Disableable as _, Icon, IconName, IndexPath, Sizable as _, Size, StyleSized as _,
+    ActiveTheme, Disableable as _, Icon, IconName, IndexPath, Sizable as _, Size,
     list::{ListDelegate, ListState},
 };
 
@@ -95,16 +95,8 @@ impl<D: SearchableListDelegate + 'static> ListDelegate for SearchableListAdapter
         #[allow(deprecated)]
         let item = self.delegate.section(section)?;
 
-        Some(
-            div()
-                .py_0p5()
-                .px_2()
-                .list_size(self.size)
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(item)
-                .into_any_element(),
-        )
+        // Rowlens patch: one group header look for every dropdown.
+        Some(group_header(section, cx).child(item).into_any_element())
     }
 
     fn render_item(
@@ -138,7 +130,9 @@ impl<D: SearchableListDelegate + 'static> ListDelegate for SearchableListAdapter
             .clone()
             .unwrap_or_else(|| Icon::new(IconName::Check));
 
-        let content = div().min_w_0().truncate().child(if self.highlight_matches {
+        // Rowlens patch: the content spans the row, so a row can push
+        // secondary text to its end.
+        let content = div().flex_1().min_w_0().truncate().child(if self.highlight_matches {
             item.render_highlighted(self.query.trim(), window, cx)
                 .into_any_element()
         } else {
@@ -288,4 +282,23 @@ mod tests {
             [None, Some("ru".to_string()), Some(String::new())]
         );
     }
+}
+
+/// Rowlens patch: the header of a dropdown group (small, bold, muted; a rule
+/// above every group but the first). Public so custom headers match it.
+pub fn group_header(section: usize, cx: &App) -> gpui::Div {
+    use gpui::prelude::FluentBuilder as _;
+    div()
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .px_2()
+        .pt_1p5()
+        .pb_0p5()
+        .text_xs()
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(cx.theme().muted_foreground)
+        .when(section > 0, |this| {
+            this.mt_1().border_t_1().border_color(cx.theme().border)
+        })
 }

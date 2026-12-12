@@ -10,6 +10,7 @@ rowlens-core.workspace = true
 rowlens-meta.workspace = true
 rowlens-sql.workspace = true
 futures.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
 rowlens-drivers.workspace = true

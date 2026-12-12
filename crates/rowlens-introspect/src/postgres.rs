@@ -52,13 +52,37 @@ fn table_filter(col: &str, table: Option<&str>) -> String {
 pub(crate) async fn schema(conn: &dyn Connection, schema: &str) -> Result<SchemaObjects> {
     Ok(SchemaObjects {
         schema: schema.to_string(),
+        // Tables are the core of a schema: they must be readable.
         tables: tables(conn, schema, None).await?,
-        views: views(conn, schema).await?,
-        sequences: sequences(conn, schema).await?,
-        routines: routines(conn, schema).await?,
-        triggers: triggers(conn, schema).await?,
-        partitions: partitions(conn, schema).await?,
+        views: optional("views", views(conn, schema).await)?,
+        sequences: optional("sequences", sequences(conn, schema).await)?,
+        routines: optional("routines", routines(conn, schema).await)?,
+        triggers: optional("triggers", triggers(conn, schema).await)?,
+        partitions: optional("partitions", partitions(conn, schema).await)?,
     })
+}
+
+/// A server that speaks the PostgreSQL protocol without being PostgreSQL
+/// (CockroachDB, YugabyteDB...) may lack the catalog function behind one
+/// kind of object, such as `pg_get_triggerdef`. That kind is then reported
+/// as empty, instead of failing the whole schema. Only the errors that mean
+/// "this server does not have that" count; a permission error or a lost
+/// connection still fails.
+fn optional<T: Default>(what: &str, result: Result<T>) -> Result<T> {
+    match result {
+        Err(rowlens_core::Error::Query(q))
+            if matches!(
+                q.code.as_deref(),
+                // undefined_function, undefined_table, undefined_column,
+                // feature_not_supported
+                Some("42883" | "42P01" | "42703" | "0A000")
+            ) =>
+        {
+            tracing::warn!("this server cannot list {what}: {}", q.message);
+            Ok(T::default())
+        }
+        other => other,
+    }
 }
 
 /// Partitioned tables of `schema` with their partitions. A partition that
@@ -81,7 +105,7 @@ pub(crate) async fn partitions(
                  FROM pg_catalog.pg_class p
                  JOIN pg_catalog.pg_namespace n ON n.oid = p.relnamespace
                  LEFT JOIN pg_catalog.pg_inherits i ON i.inhparent = p.oid
-                 WHERE n.nspname = {s} AND p.relkind = 'p' AND NOT p.relispartition
+                 WHERE n.nspname = {s} AND p.relkind = 'p' AND NOT COALESCE(p.relispartition, false)
                  UNION ALL
                  SELECT t.root, i.inhparent, i.inhrelid, t.depth + 1
                  FROM tree t
@@ -184,7 +208,7 @@ fn split_partkey(def: &str) -> (String, String) {
     }
 }
 
-const TABLE_KINDS: &str = "c.relkind IN ('r', 'p') AND NOT c.relispartition";
+const TABLE_KINDS: &str = "c.relkind IN ('r', 'p') AND NOT COALESCE(c.relispartition, false)";
 
 pub(crate) async fn tables(
     conn: &dyn Connection,
@@ -281,14 +305,14 @@ pub(crate) async fn tables(
              JOIN pg_catalog.pg_class c ON c.oid = con.conrelid
              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
              LEFT JOIN LATERAL unnest(
-                 CASE WHEN con.contype = 'c' THEN NULL ELSE con.conkey END,
-                 con.confkey) WITH ORDINALITY AS k(attnum, fattnum, ord) ON true
+                 CASE WHEN con.contype = 'c' THEN NULL ELSE con.conkey END)
+                 WITH ORDINALITY AS k(attnum, ord) ON true
              LEFT JOIN pg_catalog.pg_attribute a
                     ON a.attrelid = con.conrelid AND a.attnum = k.attnum
              LEFT JOIN pg_catalog.pg_class fc ON fc.oid = con.confrelid
              LEFT JOIN pg_catalog.pg_namespace fn ON fn.oid = fc.relnamespace
              LEFT JOIN pg_catalog.pg_attribute fa
-                    ON fa.attrelid = con.confrelid AND fa.attnum = k.fattnum
+                    ON fa.attrelid = con.confrelid AND fa.attnum = con.confkey[k.ord]
              WHERE n.nspname = {s} AND {TABLE_KINDS}{filter}
                AND con.contype IN ('p', 'u', 'f', 'c')
              ORDER BY c.relname, con.conname, k.ord"
@@ -509,7 +533,7 @@ async fn triggers(conn: &dyn Connection, schema: &str) -> Result<Vec<Trigger>> {
              FROM pg_catalog.pg_trigger t
              JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-             WHERE n.nspname = {} AND NOT t.tgisinternal AND NOT c.relispartition",
+             WHERE n.nspname = {} AND NOT t.tgisinternal AND NOT COALESCE(c.relispartition, false)",
             lit(schema)
         ),
     )

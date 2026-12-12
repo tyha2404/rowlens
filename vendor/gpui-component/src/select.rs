@@ -509,18 +509,14 @@ where
                 .unwrap_or_else(|| t!("Select.placeholder").into()),
         );
 
-        let Some(selected_index) = self.selected_index(cx) else {
-            return default_title;
-        };
-
+        // Rowlens patch: the title shows the committed value, not the list
+        // cursor; the cursor moves while the user types a search query, and
+        // the field must not claim a pick that has not been made.
         let Some(title) = self
             .state
-            .list
-            .read(cx)
-            .delegate()
-            .delegate
-            .item(selected_index)
-            .map(|item| {
+            .selection
+            .first()
+            .map(|(_, item)| {
                 if let Some(el) = item.display_title() {
                     el
                 } else if let Some(prefix) = self.title_prefix.as_ref() {
@@ -565,7 +561,7 @@ where
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let searchable = self.searchable;
         let is_focused = self.state.focus_handle.is_focused(window);
-        let show_clean = self.state.cleanable && self.selected_index(cx).is_some();
+        let show_clean = self.state.cleanable && !self.state.selection.is_empty();
         let bounds = self.state.bounds;
         let menu_side = self.state.menu_side.clone();
         let allow_open = !(self.state.open || self.state.disabled);
@@ -627,6 +623,16 @@ where
                                 .items_center()
                                 .justify_between()
                                 .gap_1()
+                                // Rowlens patch: a given icon leads the title;
+                                // the caret always ends the box, so every
+                                // dropdown reads as one.
+                                .when_some(self.icon.clone(), |this, icon| {
+                                    this.child(
+                                        icon.small()
+                                            .flex_shrink_0()
+                                            .text_color(cx.theme().muted_foreground),
+                                    )
+                                })
                                 .child(
                                     div()
                                         .id("title")
@@ -647,17 +653,10 @@ where
                                     }))
                                 })
                                 .when(!show_clean, |this| {
-                                    let icon = match self.icon.clone() {
-                                        Some(icon) => icon
-                                            .xsmall()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .into_any_element(),
-                                        None => Caret::new(self.state.size)
-                                            .text_color(cx.theme().muted_foreground)
-                                            .into_any_element(),
-                                    };
-
-                                    this.child(icon)
+                                    this.child(
+                                        Caret::new(self.state.size)
+                                            .text_color(cx.theme().muted_foreground),
+                                    )
                                 }),
                         ),
                 )

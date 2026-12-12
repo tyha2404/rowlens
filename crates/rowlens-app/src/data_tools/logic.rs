@@ -399,6 +399,15 @@ impl Inferred {
                 Inferred::Timestamp => "DATETIME",
                 Inferred::Text => "TEXT",
             },
+            Dialect::SqlServer => match self {
+                Inferred::Boolean => "bit",
+                Inferred::Integer => "int",
+                Inferred::BigInt => "bigint",
+                Inferred::Double => "float",
+                Inferred::Date => "date",
+                Inferred::Timestamp => "datetime2",
+                Inferred::Text => "nvarchar(max)",
+            },
             Dialect::Sqlite => match self {
                 Inferred::Boolean | Inferred::Integer | Inferred::BigInt => "INTEGER",
                 Inferred::Double => "REAL",

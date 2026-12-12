@@ -249,6 +249,7 @@ fn dialect_name(d: Dialect) -> &'static str {
         Dialect::Postgres => "PostgreSQL",
         Dialect::MySql => "MySQL",
         Dialect::Sqlite => "SQLite",
+        Dialect::SqlServer => "SQL Server (T-SQL)",
         Dialect::Generic => "standard SQL",
     }
 }
@@ -470,7 +471,11 @@ pub async fn ask_with_history(
 
     // reqwest is built without its own provider: use ring, like the drivers.
     // Fails harmlessly when a provider is already installed.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    // rustls deprecated the ring provider (no post-quantum key exchange); it is
+    // still the one this app ships.
+    #[allow(deprecated)]
+    let provider = rustls::crypto::ring::default_provider();
+    let _ = provider.install_default();
     let client = reqwest::Client::new();
     let req = match cfg.provider {
         AiProvider::Anthropic => client

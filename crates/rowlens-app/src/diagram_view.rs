@@ -171,7 +171,7 @@ impl DiagramPanel {
 
     /// PostgreSQL with several databases: the toolbar picks one.
     fn picks_database(&self, cx: &App) -> bool {
-        self.ctx.kind() == DriverKind::Postgres && self.ctx.databases.read(cx).names().len() > 1
+        self.ctx.kind().per_database_sessions() && self.ctx.databases.read(cx).names().len() > 1
     }
 
     fn schema(&self, cx: &App) -> Option<String> {
@@ -197,6 +197,10 @@ impl DiagramPanel {
                 DriverKind::Postgres => current_value(&*conn, "SELECT current_schema()").await,
                 DriverKind::MySql => current_value(&*conn, "SELECT DATABASE()").await,
                 DriverKind::Sqlite => Some("main".to_string()),
+                DriverKind::SqlServer => current_value(&*conn, "SELECT SCHEMA_NAME()").await,
+                DriverKind::MongoDb | DriverKind::Redis => {
+                    conn.current_schema().await.ok().flatten()
+                }
             };
             Ok((schemas, current))
         });

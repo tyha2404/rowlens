@@ -124,6 +124,88 @@ impl SavedConsoles {
     }
 }
 
+/// SQL left in a console that was closed, kept per connection and database
+/// so the next console opened there shows it again (like DataGrip).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConsoleDrafts {
+    #[serde(default)]
+    pub drafts: Vec<ConsoleDraft>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConsoleDraft {
+    /// `ConnectionConfig::identity` of the connection.
+    pub connection: String,
+    /// Explicitly chosen database; `None` for the connection's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub database: Option<String>,
+    pub text: String,
+}
+
+impl ConsoleDrafts {
+    /// Drafts kept at most; the oldest are dropped first.
+    const MAX: usize = 200;
+
+    pub fn default_path() -> PathBuf {
+        crate::config_dir().join("console_drafts.toml")
+    }
+
+    /// A missing or damaged file is no drafts (a damaged one is backed up).
+    pub fn load(path: &std::path::Path) -> Self {
+        match fs::read_to_string(path) {
+            Ok(text) => toml::from_str(&text).unwrap_or_else(|e| {
+                tracing::warn!("ignoring {}: {e}", path.display());
+                crate::store::backup_damaged(path);
+                Self::default()
+            }),
+            Err(_) => Self::default(),
+        }
+    }
+
+    /// Remember `text` for the place; blank text forgets the draft.
+    pub fn put(&mut self, connection: &str, database: Option<&str>, text: &str) {
+        self.drafts
+            .retain(|d| !(d.connection == connection && d.database.as_deref() == database));
+        if text.trim().is_empty() {
+            return;
+        }
+        self.drafts.push(ConsoleDraft {
+            connection: connection.to_owned(),
+            database: database.map(str::to_owned),
+            text: text.to_owned(),
+        });
+        let extra = self.drafts.len().saturating_sub(Self::MAX);
+        self.drafts.drain(..extra);
+    }
+
+    /// Remove and return the draft of the place.
+    pub fn take(&mut self, connection: &str, database: Option<&str>) -> Option<String> {
+        let ix = self
+            .drafts
+            .iter()
+            .position(|d| d.connection == connection && d.database.as_deref() == database)?;
+        Some(self.drafts.remove(ix).text)
+    }
+
+    pub fn save(&self, path: &std::path::Path) -> Result<(), StoreError> {
+        let write_err = |source| StoreError::Write {
+            path: path.to_owned(),
+            source,
+        };
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir).map_err(write_err)?;
+        }
+        let text = toml::to_string_pretty(self).map_err(|e| StoreError::Parse {
+            path: path.to_owned(),
+            message: e.to_string(),
+        })?;
+        let tmp = path.with_extension("toml.tmp");
+        fs::write(&tmp, text).map_err(write_err)?;
+        crate::store::restrict_permissions(&tmp);
+        fs::rename(&tmp, path).map_err(write_err)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -236,5 +318,19 @@ mod tests {
             fs::read_to_string(dir.path().join("consoles.toml.bak")).unwrap(),
             "consoles = 3"
         );
+    }
+
+    #[test]
+    fn drafts_are_kept_per_place_and_taken_once() {
+        let mut d = ConsoleDrafts::default();
+        d.put("c1", Some("db"), "select 1");
+        d.put("c1", None, "select 2");
+        d.put("c1", Some("db"), "select 3"); // replaces
+        assert_eq!(d.drafts.len(), 2);
+        assert_eq!(d.take("c1", Some("db")).as_deref(), Some("select 3"));
+        assert_eq!(d.take("c1", Some("db")), None);
+        assert_eq!(d.take("c2", None), None);
+        d.put("c1", None, "  \n");
+        assert!(d.drafts.is_empty(), "blank text forgets the draft");
     }
 }

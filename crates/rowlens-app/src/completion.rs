@@ -75,6 +75,10 @@ impl CompletionProvider for SqlCompletion {
         };
         let (catalog, dialect) = {
             let meta = metadata.read(cx);
+            // SQL keywords and tables do not complete JSON or Redis commands.
+            if !meta.is_sql() {
+                return Task::ready(Ok(CompletionResponse::Array(Vec::new())));
+            }
             (meta.catalog(), meta.dialect())
         };
         let typed_text = text.to_string();

@@ -97,8 +97,10 @@ impl DumpPanel {
 
         let initial_schema = req.schema.clone().unwrap_or_else(|| match ctx.kind() {
             DriverKind::Postgres => "public".into(),
-            DriverKind::MySql => target_db.clone().unwrap_or_default(),
+            DriverKind::MySql | DriverKind::MongoDb => target_db.clone().unwrap_or_default(),
             DriverKind::Sqlite => "main".into(),
+            DriverKind::SqlServer => "dbo".into(),
+            DriverKind::Redis => "keys".into(),
         });
         let schema_choices = if initial_schema.is_empty() {
             Vec::new()
@@ -200,8 +202,14 @@ impl DumpPanel {
         let task = crate::runtime::run(async move {
             let conn = ctx.open(db.clone()).await?;
             let schemas = match ctx.kind() {
-                DriverKind::MySql => vec![db.unwrap_or_else(|| "mysql".into())],
+                DriverKind::MySql | DriverKind::MongoDb | DriverKind::Redis => {
+                    vec![db.unwrap_or_else(|| "mysql".into())]
+                }
                 DriverKind::Sqlite => vec!["main".into()],
+                DriverKind::SqlServer => {
+                    let s = conn.list_schemas().await?;
+                    if s.is_empty() { vec!["dbo".into()] } else { s }
+                }
                 DriverKind::Postgres => {
                     let s = conn.list_schemas().await?;
                     if s.is_empty() {
@@ -213,6 +221,8 @@ impl DumpPanel {
             };
             let active_schema = if schemas.iter().any(|s| s == "public") {
                 "public".to_string()
+            } else if schemas.iter().any(|s| s == "dbo") {
+                "dbo".to_string()
             } else {
                 schemas.first().cloned().unwrap_or_default()
             };
@@ -690,7 +700,7 @@ impl Render for DumpPanel {
                             .w(px(crate::pick::TOOLBAR_SELECT_WIDTH))
                             .child(crate::pick::select(&self.db_select)),
                     )
-                    .when(self.ctx.kind() == DriverKind::Postgres, |this| {
+                    .when(self.ctx.kind().per_database_sessions(), |this| {
                         this.child(
                             div()
                                 .w(px(crate::pick::TOOLBAR_SELECT_WIDTH))
