@@ -41,6 +41,18 @@ if [ "$UNIVERSAL" -eq 1 ]; then
   [ -x "$ARM_BIN" ] || { echo "missing $ARM_BIN" >&2; exit 1; }
   [ -x "$X64_BIN" ] || { echo "missing $X64_BIN" >&2; exit 1; }
   lipo -create "$ARM_BIN" "$X64_BIN" -output "$APP/MacOS/rowlens"
+  # Two full release builds (one per architecture) fill a hosted runner's disk,
+  # and `hdiutil create` below then fails with "No space left on device". Once
+  # the universal binary exists, the per-architecture intermediates are not
+  # needed any more. Only do this on CI so local incremental builds keep theirs.
+  if [ -n "${CI:-}" ]; then
+    for triple in aarch64-apple-darwin x86_64-apple-darwin; do
+      rm -rf "$ROOT/target/$triple/release/deps" \
+             "$ROOT/target/$triple/release/build" \
+             "$ROOT/target/$triple/release/incremental" \
+             "$ROOT/target/$triple/release/.fingerprint"
+    done
+  fi
 else
   HOST_ARCH=$(uname -m)
   case "$HOST_ARCH" in
