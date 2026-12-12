@@ -4,9 +4,9 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Rowlens — A fast, native database editor</title>
-  <meta name="description" content="A native database editor written 100% in Rust for PostgreSQL, MySQL/MariaDB and SQLite. Opens instantly, streams large results without freezing, and guards production." />
+  <meta name="description" content="A native database editor written 100% in Rust for PostgreSQL, MySQL/MariaDB, SQL Server, SQLite, MongoDB and Redis. Opens instantly, streams large results without freezing, and guards production." />
   <meta property="og:title" content="Rowlens — A fast, native database editor" />
-  <meta property="og:description" content="PostgreSQL, MySQL/MariaDB and SQLite in one native app. Written in Rust with GPUI. No Electron, no JVM." />
+  <meta property="og:description" content="PostgreSQL, MySQL/MariaDB, SQL Server, SQLite, MongoDB and Redis in one native app. Written in Rust with GPUI. No Electron, no JVM." />
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://tyha2404.github.io/rowlens/" />
   <meta property="og:image" content="https://tyha2404.github.io/rowlens/img/rowlens-app.png" />
@@ -70,7 +70,10 @@
       </a>
 
       <nav class="flex items-center gap-6 text-[14px] font-medium">
+        <a href="#databases" class="hidden lg:inline text-ink-soft hover:text-ink transition-colors">Databases</a>
         <a href="#features" class="hidden md:inline text-ink-soft hover:text-ink transition-colors">Features</a>
+        <a href="#gallery" class="hidden lg:inline text-ink-soft hover:text-ink transition-colors">Screenshots</a>
+        <a href="#why" class="hidden lg:inline text-ink-soft hover:text-ink transition-colors">Why Rowlens</a>
         <a href="#safety" class="hidden md:inline text-ink-soft hover:text-ink transition-colors">Safety</a>
         <a href="#docs" class="hidden sm:inline text-ink-soft hover:text-ink transition-colors">Docs &amp; Shortcuts</a>
         <a href="https://github.com/tyha2404/rowlens" class="hidden sm:inline text-ink-soft hover:text-ink transition-colors">GitHub</a>
@@ -88,9 +91,10 @@
 
       <div class="relative mx-auto max-w-6xl px-5 pt-16 pb-14 sm:pt-24 sm:pb-20">
         <div class="max-w-3xl">
+          <img src="img/logo.svg" width="72" height="72" alt="Rowlens app icon: a grid with a yellow bolt" class="size-[72px] mb-7 rounded-[18px] shadow-[0_12px_28px_-12px_rgba(9,9,11,0.45)]" />
           <div class="inline-flex items-center gap-2 rounded-full border border-line bg-surface px-3 py-1 text-[13px] font-medium text-ink-soft mb-6">
             <span class="size-2 rounded-full bg-bolt" aria-hidden="true"></span>
-            <span>v1.0.0 · 100% Rust &amp; GPUI · Apache-2.0 Open Source</span>
+            <span>v1.1.0 · 100% Rust &amp; GPUI · Apache-2.0 Open Source</span>
           </div>
 
           <h1 class="font-bold tracking-[-0.04em] leading-[1.02] text-[clamp(2.5rem,6.2vw,4.5rem)] text-ink">
@@ -98,7 +102,7 @@
           </h1>
 
           <p class="mt-6 text-lg sm:text-xl leading-relaxed text-ink-soft max-w-[54ch]">
-            Native desktop speed for PostgreSQL, MySQL, MariaDB, and SQLite. Built without Electron or JVM bloat, so it opens in milliseconds and streams millions of rows without freezing.
+            Native desktop speed for PostgreSQL, MySQL, MariaDB, SQL Server, SQLite, MongoDB, and Redis. Built without Electron or JVM bloat, so it opens in milliseconds and streams millions of rows without freezing.
           </p>
 
           <div class="mt-8 flex flex-wrap items-center gap-3">
@@ -129,6 +133,79 @@
             <span class="font-mono tabular-nums text-ink-soft">44,938 rows · 82 ms · Server paging</span>
           </figcaption>
         </figure>
+      </div>
+    </section>
+
+    <!-- Supported databases -->
+    <section id="databases" class="border-b border-line">
+      <div class="mx-auto max-w-6xl px-5 py-16 sm:py-20">
+        <div class="max-w-2xl">
+          <h2 class="font-bold tracking-[-0.03em] text-3xl sm:text-4xl text-ink">13 databases, one native app</h2>
+          <p class="mt-3 text-[17px] leading-relaxed text-ink-soft">
+            Relational, document and key-value stores side by side in the same explorer. PostgreSQL- and MySQL-compatible servers reuse the same drivers, so a new cloud database never means a new tool.
+          </p>
+        </div>
+        <ul class="mt-10 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-7 gap-px rounded-xl overflow-hidden border border-line bg-line">
+          <li class="flex flex-col items-center gap-2.5 bg-surface px-3 py-6 text-center">
+            <img src="img/db/postgres.svg" width="32" height="32" alt="" class="size-8" loading="lazy" />
+            <span class="text-[13.5px] font-medium text-ink">PostgreSQL</span>
+          </li>
+          <li class="flex flex-col items-center gap-2.5 bg-surface px-3 py-6 text-center">
+            <img src="img/db/mysql.svg" width="32" height="32" alt="" class="size-8" loading="lazy" />
+            <span class="text-[13.5px] font-medium text-ink">MySQL / MariaDB</span>
+          </li>
+          <li class="flex flex-col items-center gap-2.5 bg-surface px-3 py-6 text-center">
+            <img src="img/db/sqlserver.svg" width="32" height="32" alt="" class="size-8" loading="lazy" />
+            <span class="text-[13.5px] font-medium text-ink">SQL Server</span>
+          </li>
+          <li class="flex flex-col items-center gap-2.5 bg-surface px-3 py-6 text-center">
+            <img src="img/db/sqlite.svg" width="32" height="32" alt="" class="size-8" loading="lazy" />
+            <span class="text-[13.5px] font-medium text-ink">SQLite</span>
+          </li>
+          <li class="flex flex-col items-center gap-2.5 bg-surface px-3 py-6 text-center">
+            <img src="img/db/mongodb.svg" width="32" height="32" alt="" class="size-8" loading="lazy" />
+            <span class="text-[13.5px] font-medium text-ink">MongoDB</span>
+          </li>
+          <li class="flex flex-col items-center gap-2.5 bg-surface px-3 py-6 text-center">
+            <img src="img/db/redis.svg" width="32" height="32" alt="" class="size-8" loading="lazy" />
+            <span class="text-[13.5px] font-medium text-ink">Redis</span>
+          </li>
+          <li class="flex flex-col items-center gap-2.5 bg-surface px-3 py-6 text-center">
+            <img src="img/db/cockroachdb.svg" width="32" height="32" alt="" class="size-8" loading="lazy" />
+            <span class="text-[13.5px] font-medium text-ink">CockroachDB</span>
+          </li>
+          <li class="flex flex-col items-center gap-2.5 bg-surface px-3 py-6 text-center">
+            <img src="img/db/yugabytedb.svg" width="32" height="32" alt="" class="size-8" loading="lazy" />
+            <span class="text-[13.5px] font-medium text-ink">YugabyteDB</span>
+          </li>
+          <li class="flex flex-col items-center gap-2.5 bg-surface px-3 py-6 text-center">
+            <img src="img/db/timescaledb.svg" width="32" height="32" alt="" class="size-8" loading="lazy" />
+            <span class="text-[13.5px] font-medium text-ink">TimescaleDB</span>
+          </li>
+          <li class="flex flex-col items-center gap-2.5 bg-surface px-3 py-6 text-center">
+            <img src="img/db/supabase.svg" width="32" height="32" alt="" class="size-8" loading="lazy" />
+            <span class="text-[13.5px] font-medium text-ink">Supabase</span>
+          </li>
+          <li class="flex flex-col items-center gap-2.5 bg-surface px-3 py-6 text-center">
+            <img src="img/db/neon.svg" width="32" height="32" alt="" class="size-8" loading="lazy" />
+            <span class="text-[13.5px] font-medium text-ink">Neon</span>
+          </li>
+          <li class="flex flex-col items-center gap-2.5 bg-surface px-3 py-6 text-center">
+            <img src="img/db/tidb.svg" width="32" height="32" alt="" class="size-8" loading="lazy" />
+            <span class="text-[13.5px] font-medium text-ink">TiDB</span>
+          </li>
+          <li class="flex flex-col items-center gap-2.5 bg-surface px-3 py-6 text-center">
+            <img src="img/db/planetscale.svg" width="32" height="32" alt="" class="size-8" loading="lazy" />
+            <span class="text-[13.5px] font-medium text-ink">PlanetScale</span>
+          </li>
+          <li class="flex flex-col items-center justify-center gap-1 bg-surface-subtle px-3 py-6 text-center">
+            <span class="font-mono text-[12px] text-ink-mute">Next up</span>
+            <span class="text-[13.5px] font-medium text-ink-soft">DuckDB · ClickHouse</span>
+          </li>
+        </ul>
+        <p class="mt-4 text-[12.5px] text-ink-mute">
+          PostgreSQL · MySQL/MariaDB · SQL Server · SQLite · MongoDB · Redis, plus PostgreSQL-compatible (CockroachDB, YugabyteDB, TimescaleDB, Supabase, Neon) and MySQL-compatible (TiDB, PlanetScale) servers. Product names and logos belong to their respective owners and are used only to identify the databases Rowlens connects to.
+        </p>
       </div>
     </section>
 
@@ -170,7 +247,7 @@
           <div>
             <h3 class="font-semibold text-[17px] text-ink">Connect anywhere</h3>
             <p class="mt-2 text-[14.5px] leading-relaxed text-ink-soft">
-              PostgreSQL, MySQL, MariaDB, and SQLite with several connections open at once. Paste a connection URL to fill the form, or launch statelessly with <code class="font-mono text-[12.5px] text-ink bg-surface-subtle px-1.5 py-0.5 rounded border border-line">ROWLENS_DATABASE_URL</code>.
+              PostgreSQL, MySQL, MariaDB, SQL Server, SQLite, MongoDB, and Redis, plus CockroachDB, YugabyteDB, TimescaleDB, Supabase, Neon, TiDB, and PlanetScale, with several connections open at once. Each connection remembers the database you focused. Paste a connection URL to fill the form, or launch statelessly with <code class="font-mono text-[12.5px] text-ink bg-surface-subtle px-1.5 py-0.5 rounded border border-line">ROWLENS_DATABASE_URL</code>.
             </p>
           </div>
           <p class="font-mono text-[12px] text-ink-mute">Multi-connection · TLS · Pure-Rust SSH</p>
@@ -183,7 +260,7 @@
               Clause- and metadata-aware autocomplete for tables, columns, and aliases. Risky SQL and server errors are highlighted in place with quick fixes, plus DataGrip-style SQL formatting, rename refactoring, <code class="font-mono text-[12.5px] text-ink bg-surface-subtle px-1.5 py-0.5 rounded border border-line">EXPLAIN</code> trees, and per-database history.
             </p>
           </div>
-          <p class="font-mono text-[12px] text-ink-mute">Database-locked consoles · Format SQL · Bookmarks</p>
+          <p class="font-mono text-[12px] text-ink-mute">Database-locked consoles · Format SQL · Saved queries</p>
         </article>
 
         <article class="p-7 border-r border-b border-line flex flex-col justify-between gap-4">
@@ -226,6 +303,108 @@
           <p class="font-mono text-[12px] text-ink-mute">BYOK · Zero row data sent</p>
         </article>
       </div>
+    </section>
+
+    <!-- Real screenshots -->
+    <section id="gallery" class="border-y border-line bg-surface-subtle">
+      <div class="mx-auto max-w-6xl px-5 py-20 sm:py-24">
+        <div class="max-w-2xl">
+          <h2 class="font-bold tracking-[-0.03em] text-3xl sm:text-4xl text-ink">Real captures, not mockups</h2>
+          <p class="mt-3 text-[17px] leading-relaxed text-ink-soft">
+            Every image below is a screenshot of a running Rowlens build with PostgreSQL, MySQL, MongoDB and Redis connected at the same time.
+          </p>
+        </div>
+        <div class="mt-12 space-y-14">
+        <figure class="">
+          <div class="rounded-xl border border-line bg-surface p-1.5 sm:p-2 shadow-[0_24px_60px_-24px_rgba(9,9,11,0.18)]">
+            <img src="img/rowlens-focus.png" width="2560" height="1602" alt="Rowlens focus picker listing the databases of two connected servers, grouped by connection, with each server logo and a default marker" loading="lazy" class="w-full h-auto rounded-lg border border-line/70" />
+          </div>
+          <figcaption class="mt-4 px-1">
+            <h3 class="font-semibold text-[16.5px] text-ink">Focus one database per connection</h3>
+            <p class="mt-1.5 text-[14.5px] leading-relaxed text-ink-soft">The picker above the tree lists the databases of every connected server, grouped by connection, with the default marked. Each connection keeps its own focus and remembers it after a restart.</p>
+          </figcaption>
+        </figure>
+        <div class="space-y-14">
+        <figure class="">
+          <div class="rounded-xl border border-line bg-surface p-1.5 sm:p-2 shadow-[0_24px_60px_-24px_rgba(9,9,11,0.18)]">
+            <img src="img/rowlens-multi.png" width="2560" height="1602" alt="Rowlens showing a PostgreSQL orders table in the grid with paging and a foreign key arrow, next to MongoDB, MySQL and Redis in the explorer" loading="lazy" class="w-full h-auto rounded-lg border border-line/70" />
+          </div>
+          <figcaption class="mt-4 px-1">
+            <h3 class="font-semibold text-[16.5px] text-ink">Four engines, one explorer</h3>
+            <p class="mt-1.5 text-[14.5px] leading-relaxed text-ink-soft">Browse a PostgreSQL table with server-side paging and foreign-key links while MongoDB, MySQL and Redis sit in the same tree, each with a live state dot and its environment badge.</p>
+          </figcaption>
+        </figure>
+        <figure class="">
+          <div class="rounded-xl border border-line bg-surface p-1.5 sm:p-2 shadow-[0_24px_60px_-24px_rgba(9,9,11,0.18)]">
+            <img src="img/rowlens-mongo.png" width="2560" height="1602" alt="Rowlens running a MongoDB find command and showing the matching documents in the results grid" loading="lazy" class="w-full h-auto rounded-lg border border-line/70" />
+          </div>
+          <figcaption class="mt-4 px-1">
+            <h3 class="font-semibold text-[16.5px] text-ink">MongoDB and Redis, without pretending to be SQL</h3>
+            <p class="mt-1.5 text-[14.5px] leading-relaxed text-ink-soft">A statement is a JSON command document for MongoDB or a redis-cli command for Redis. Results stream into the same grid, and there is no fake rollback: every command applies at once.</p>
+          </figcaption>
+        </figure>
+        </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- What sets Rowlens apart -->
+    <section id="why" class="mx-auto max-w-6xl px-5 py-20 sm:py-24">
+      <div class="max-w-2xl">
+        <h2 class="font-bold tracking-[-0.03em] text-3xl sm:text-4xl text-ink">What sets Rowlens apart</h2>
+        <p class="mt-3 text-[17px] leading-relaxed text-ink-soft">
+          Plenty of editors can run a query. Rowlens is built around the parts that hurt when you work across several servers every day.
+        </p>
+      </div>
+
+      <div class="mt-12 grid sm:grid-cols-2 lg:grid-cols-3 border-t border-l border-line">
+          <article class="p-7 border-r border-b border-line">
+            <h3 class="font-semibold text-[17px] text-ink">One native binary</h3>
+            <p class="mt-2 text-[14.5px] leading-relaxed text-ink-soft">Written in Rust with GPUI, the GPU-accelerated UI framework behind Zed. No Electron shell, no JVM to warm up, and no browser engine to keep in memory.</p>
+          </article>
+          <article class="p-7 border-r border-b border-line">
+            <h3 class="font-semibold text-[17px] text-ink">Relational and NoSQL together</h3>
+            <p class="mt-2 text-[14.5px] leading-relaxed text-ink-soft">PostgreSQL, MySQL/MariaDB, SQL Server and SQLite alongside MongoDB and Redis, plus seven PostgreSQL/MySQL-compatible products with their own logos and defaults.</p>
+          </article>
+          <article class="p-7 border-r border-b border-line">
+            <h3 class="font-semibold text-[17px] text-ink">Multi-connection focus</h3>
+            <p class="mt-2 text-[14.5px] leading-relaxed text-ink-soft">Narrow each connection to the database you work in, switch it from the connection row, and keep another connection on a different database at the same time.</p>
+          </article>
+          <article class="p-7 border-r border-b border-line">
+            <h3 class="font-semibold text-[17px] text-ink">Production guardrails</h3>
+            <p class="mt-2 text-[14.5px] leading-relaxed text-ink-soft">Environment-tagged connections, confirmations before risky writes, read-only mode enforced at the client boundary, and a clear note when a command cannot be rolled back.</p>
+          </article>
+          <article class="p-7 border-r border-b border-line">
+            <h3 class="font-semibold text-[17px] text-ink">Every write is previewable</h3>
+            <p class="mt-2 text-[14.5px] leading-relaxed text-ink-soft">Edits generate SQL you can read first, run in one transaction where the database allows it, and land in a local change log with undo SQL.</p>
+          </article>
+          <article class="p-7 border-r border-b border-line">
+            <h3 class="font-semibold text-[17px] text-ink">Private by design</h3>
+            <p class="mt-2 text-[14.5px] leading-relaxed text-ink-soft">Secrets live in an encrypted file tied to your machine, never in plain text and never behind a keychain prompt. The AI assistant sees schema structure only, never your rows.</p>
+          </article>
+      </div>
+
+      <div class="mt-14 overflow-x-auto rounded-xl border border-line">
+        <table class="w-full min-w-[560px] text-left text-[14px]">
+          <caption class="sr-only">How the runtime of Rowlens differs from common categories of database tools</caption>
+          <thead class="bg-surface-subtle text-ink">
+            <tr>
+              <th scope="col" class="px-5 py-3.5 font-semibold"></th>
+              <th scope="col" class="px-5 py-3.5 font-semibold">Rowlens</th>
+              <th scope="col" class="px-5 py-3.5 font-semibold text-ink-soft">Electron-based editors</th>
+              <th scope="col" class="px-5 py-3.5 font-semibold text-ink-soft">JVM-based IDEs</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-line text-ink-soft">
+            <tr><th scope="row" class="px-5 py-3.5 font-medium text-ink">Runtime</th><td class="px-5 py-3.5 text-ink">Native Rust binary</td><td class="px-5 py-3.5">Chromium + Node.js</td><td class="px-5 py-3.5">Java virtual machine</td></tr>
+            <tr><th scope="row" class="px-5 py-3.5 font-medium text-ink">UI rendering</th><td class="px-5 py-3.5 text-ink">GPU-accelerated (GPUI)</td><td class="px-5 py-3.5">HTML/CSS in a browser engine</td><td class="px-5 py-3.5">Swing / JavaFX toolkit</td></tr>
+            <tr><th scope="row" class="px-5 py-3.5 font-medium text-ink">Licence</th><td class="px-5 py-3.5 text-ink">Apache-2.0, free</td><td class="px-5 py-3.5">Varies by product</td><td class="px-5 py-3.5">Varies by product</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="mt-3 text-[12.5px] text-ink-mute">
+        The table describes how each category is built, not the speed or features of any specific product. Try Rowlens on your own databases and judge for yourself.
+      </p>
     </section>
 
     <!-- Interactive Production Safety Showcase -->
@@ -311,7 +490,7 @@
             <li class="flex gap-3.5">
               <span class="font-mono text-[12px] font-semibold size-6 rounded-full border border-line bg-surface-subtle flex items-center justify-center shrink-0 mt-0.5 text-ink">1</span>
               <div class="text-[14.5px] text-ink-soft leading-relaxed">
-                <strong class="text-ink font-semibold">Open Connections.</strong> Pick PostgreSQL, MySQL/MariaDB, or SQLite—or paste a connection URL and click <strong class="text-ink font-medium">Fill form</strong>.
+                <strong class="text-ink font-semibold">Open Connections.</strong> Pick your database (PostgreSQL, MySQL/MariaDB, SQL Server, SQLite, MongoDB, Redis, and more)—or paste a connection URL and click <strong class="text-ink font-medium">Fill form</strong>.
               </div>
             </li>
             <li class="flex gap-3.5">
@@ -390,7 +569,7 @@
                   <dd><kbd class="kbd-mod font-mono text-[12px] bg-surface-subtle border border-line rounded px-2 py-0.5 text-ink" data-mac="Cmd+E / Shift+E" data-win="Ctrl+E / Shift+E">Cmd+E / Shift+E</kbd></dd>
                 </div>
                 <div class="flex items-center justify-between px-4 py-3 text-[13.5px]">
-                  <dt class="text-ink-soft">Bookmark statement</dt>
+                  <dt class="text-ink-soft">Save query</dt>
                   <dd><kbd class="kbd-mod font-mono text-[12px] bg-surface-subtle border border-line rounded px-2 py-0.5 text-ink" data-mac="Cmd+D" data-win="Ctrl+D">Cmd+D</kbd></dd>
                 </div>
                 <div class="flex items-center justify-between px-4 py-3 text-[13.5px]">
@@ -479,6 +658,7 @@
   <footer class="border-t border-line bg-surface">
     <div class="mx-auto max-w-6xl px-5 py-8 flex flex-wrap items-center justify-between gap-4 text-[13.5px] text-ink-mute">
       <div class="flex items-center gap-2.5">
+        <img src="img/logo.svg" width="22" height="22" alt="" class="size-[22px]" />
         <span class="font-semibold text-ink">Rowlens</span>
         <span>·</span>
         <span>Open source under Apache-2.0</span>

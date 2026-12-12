@@ -5,6 +5,7 @@ on:
     branches: [master]
     paths:
       - "docs/index.html"
+      - "docs/img/**"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
 
