@@ -20,6 +20,10 @@ env:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   linux:
     runs-on: ubuntu-22.04 # older glibc: the binary runs on more distributions
@@ -28,10 +32,12 @@ jobs:
       - name: Install GPUI system libraries and packaging tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+          sudo apt-get install -y --no-install-recommends libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
             libvulkan-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev \
             librsvg2-bin
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - run: scripts/package.sh
       - name: Smoke test the packages (unpacked binary and installed .deb start)
         run: |
@@ -50,7 +56,31 @@ jobs:
             dist/*.tar.gz
             dist/*.deb
 
+  # One job per architecture so the two ~10 minute release builds run in
+  # parallel (and each gets its own disk) instead of back to back.
+  macos-build:
+    runs-on: macos-latest
+    strategy:
+      fail-fast: true
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Add Rust target
+        run: rustup target add ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+          cache-on-failure: true
+      - run: cargo build --release --target ${{ matrix.target }} -p rowlens-app
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rowlens-bin-${{ matrix.target }}
+          path: target/${{ matrix.target }}/release/rowlens
+          if-no-files-found: error
+
   macos:
+    needs: macos-build
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
@@ -68,9 +98,18 @@ jobs:
           fi
       - name: Install icon rendering tool
         run: brew install librsvg
-      - name: Add Rust targets for Universal Binary
-        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
-      - uses: Swatinem/rust-cache@v2
+      - name: Download per-architecture binaries
+        uses: actions/download-artifact@v8
+        with:
+          pattern: rowlens-bin-*
+          path: bins
+      - name: Place binaries where the packaging script expects them
+        run: |
+          for t in aarch64-apple-darwin x86_64-apple-darwin; do
+            mkdir -p "target/$t/release"
+            cp "bins/rowlens-bin-$t/rowlens" "target/$t/release/rowlens"
+            chmod +x "target/$t/release/rowlens"
+          done
       - name: Import Apple signing certificate and notarization key
         if: steps.signing.outputs.enabled == 'true'
         env:
@@ -99,7 +138,7 @@ jobs:
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
           APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
-        run: scripts/package-macos.sh --universal
+        run: scripts/package-macos.sh --universal --no-build
       - name: Smoke test the package (unzipped app starts, both architectures)
         run: |
           set -eu
@@ -127,6 +166,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - name: Ensure Inno Setup is installed
         shell: pwsh
         run: |
@@ -160,6 +201,8 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
+          # Only the packages; not the intermediate rowlens-bin-* binaries.
+          pattern: "{linux,macos,windows}"
           path: dist
           merge-multiple: true
       - name: Generate checksums and package manager manifests
