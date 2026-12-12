@@ -1,5 +1,5 @@
 //! Bookmarks tool tab: saved queries with folder and tags, searchable;
-//! insert or run one in the active console. Ctrl+D saves the selection or the
+//! insert one into the active console. Ctrl+D saves the selection or the
 //! whole console script.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -116,12 +116,12 @@ impl Render for BookmarksPanel {
                         .into_any_element(),
                 );
             }
-            let (sql_insert, sql_run, id) = (b.sql.clone(), b.sql.clone(), b.id.clone());
+            let (sql_insert, id) = (b.sql.clone(), b.id.clone());
             let target = ConsoleTarget {
                 conn_id: b.connection_id.clone(),
                 database: b.database.clone(),
             };
-            let (target_insert, target_run) = (target.clone(), target);
+            let target_insert = target;
             let scope = match (&b.connection_name, &b.database) {
                 (Some(c), Some(d)) => Some(format!("{c} · {d}")),
                 (Some(c), None) => Some(c.clone()),
@@ -182,21 +182,6 @@ impl Render for BookmarksPanel {
                                     sql: sql_insert.clone(),
                                     run: false,
                                     target: Some(target_insert.clone()),
-                                })
-                            })),
-                    )
-                    .child(
-                        Button::new(("bm-run", i))
-                            .cursor_pointer()
-                            .small()
-                            .icon(crate::icons::RUN)
-                            .label("Run")
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(ToolEvent::OpenInConsole {
-                                    title: None,
-                                    sql: sql_run.clone(),
-                                    run: true,
-                                    target: Some(target_run.clone()),
                                 })
                             })),
                     )
