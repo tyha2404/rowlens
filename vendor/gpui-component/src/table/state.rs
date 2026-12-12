@@ -2224,7 +2224,12 @@ where
                 .is_some_and(|(rows, _)| rows.contains(&row_ix));
         div()
             .id(("row-header", row_ix))
-            .w(px(10. + 7. * digits as f32))
+            // Wide enough for the widest number: ~8px per digit at text_xs
+            // plus the right padding. The cell's own horizontal padding is
+            // dropped below so it cannot eat into this width (large row counts
+            // used to get their digits clipped).
+            .w(px(14. + 8. * digits as f32))
+            .min_w(px(14. + 8. * digits as f32))
             .h_full()
             .border_r_1()
             .border_color(cx.theme().table_row_border)
@@ -2232,6 +2237,8 @@ where
             .when(in_range, |this| this.bg(cx.theme().tokens.table_active))
             .flex_shrink_0()
             .table_cell_size(self.options.size)
+            .pl_0()
+            .pr_0()
             .text_xs()
             .text_color(cx.theme().muted_foreground)
             .when(is_head, |this| {
@@ -2247,7 +2254,8 @@ where
                         .flex()
                         .items_center()
                         .justify_end()
-                        .pr_1()
+                        .pr_1p5()
+                        .whitespace_nowrap()
                         .child((row_ix + 1).to_string()),
                 )
                 .when(self.row_selectable, |this| {

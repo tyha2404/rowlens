@@ -175,8 +175,10 @@ impl SearchableListItem for FocusChoice {
                         .flex_shrink_0(),
                 )
                 .child(
+                    // A long connection name shrinks (ellipsis) so the database
+                    // behind it always keeps room to show.
                     div()
-                        .flex_shrink_0()
+                        .min_w_0()
                         .max_w(px(110.))
                         .truncate()
                         .opacity(0.7)
@@ -190,7 +192,7 @@ impl SearchableListItem for FocusChoice {
                 )
                 .child(
                     div()
-                        .min_w_0()
+                        .min_w(px(64.))
                         .truncate()
                         .when(self.value.1.is_some(), |this| this.font_medium())
                         .when(self.value.1.is_none(), |this| this.opacity(0.7))
