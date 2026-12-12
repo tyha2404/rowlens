@@ -1,6 +1,8 @@
+<p align="center"><img src="docs/img/logo.svg" width="96" height="96" alt="Rowlens logo" /></p>
+
 # Rowlens
 
-**A fast, native database editor for PostgreSQL, MySQL / MariaDB and SQLite.**
+**A fast, native database editor for PostgreSQL, MySQL / MariaDB, SQL Server, SQLite, MongoDB and Redis.**
 
 Rowlens is a desktop SQL client written 100% in Rust. It has no Electron and no JVM, starts quickly, stays light on memory, and runs on macOS, Linux and Windows.
 
@@ -11,15 +13,19 @@ Rowlens is a desktop SQL client written 100% in Rust. It has no Electron and no 
 ## Features
 
 **Connect anywhere**
-- PostgreSQL, MySQL / MariaDB and SQLite
+- PostgreSQL, MySQL / MariaDB, SQL Server and SQLite
+- Servers that speak the PostgreSQL or MySQL protocol, through the same drivers: CockroachDB, YugabyteDB, TimescaleDB, Supabase and Neon (PostgreSQL); TiDB and PlanetScale (MySQL). Pick one in the connection's **Type** list and its port, user, TLS mode and URL scheme are filled in; the server's real version is shown once connected
+- MongoDB and Redis, without SQL: a statement is a MongoDB JSON command document (`{"find": "users", "filter": {"age": {"$gt": 30}}, "limit": 20}`, `"$db"` picks another database for one statement) or a Redis command in `redis-cli` style (`HGETALL user:1`). `VIEW <key> [limit]` reads a key whatever its type. Double-click a collection or key to open it in a console. Results stream into the same grid (MongoDB documents as JSON, Redis replies as rows). Every command applies at once: there is no rollback, Production connections still ask for confirmation, and read-only connections only run read commands. Not available for these two: schema editing, dump/transfer, EXPLAIN, completion (the SQL-only entries of the Tools menu are greyed out for them)
+- SQL Server and Azure SQL (TDS over TLS, SQL logins): `[bracket]` names, `GO` batch separators, `OFFSET … FETCH` paging, grid editing, schema browsing, and cancel that keeps the session. Not available yet on SQL Server: EXPLAIN plans, upsert import, Windows (integrated) authentication
 - TLS / SSL and built-in SSH tunnels (agent, password or key file)
 - Passwords and API keys never stored in plain text: they go to an encrypted file tied to your computer, so updates never ask for your keychain password
 - Several connections open at once, each with its environment badge (Development, Staging, **Production**)
 
 **Database explorer**
 - One tree for every saved connection (with live state dots): databases, schemas, tables, partitions (and sub-partitions), views, routines, sequences, triggers, keys and columns
-- Focus one database (its name stays on the connection row), show all databases, or hide the ones you don't use
+- Focus one database per connection: each open connection keeps its own focus. The picker above the tree lists the databases of every connected source, grouped by connection, and the `· db ▾` on a connection row switches that connection's database in place. The focus of each connection is remembered across restarts (and re-applied when it reconnects). You can also show all databases, or hide the ones you don't use
 - Type to search across connections; the explorer follows the active console
+- Small, quick animations (tab switches, new Output lines, rows appearing in the tree, connection state dots) that follow the system's reduced-motion setting
 - Partitioned tables (PostgreSQL, MySQL) list their partitions with short bounds, sub-partitions included; double-click one to see only its rows. View DDL writes the whole partition tree with row estimates and sizes
 - Right-click for New Console, View DDL, Edit / New table, ER Diagram, Query Builder, Import, Dump / Restore, Dashboard and more
 
@@ -29,7 +35,7 @@ Rowlens is a desktop SQL client written 100% in Rust. It has no Electron and no 
 - SQL formatter (the **Format** button in the console toolbar or `Ctrl+Alt+L`; formats the selection, or the whole editor; keyword case, indent and comma style are set in Settings → Editor), rename refactoring, query parameters, `EXPLAIN` / `EXPLAIN ANALYZE` plans as a tree
 - Every tab has its own session; tabs are restored when you reopen the app
 - Consoles opened on a database, a table or an object stay on that database; `Ctrl+T` opens a console with a database picker. SQL from tools and history always opens on its own connection and database
-- Query history per connection and database, plus bookmarks with folders and tags
+- Query history per connection and database, plus saved queries with folders and tags
 
 **Browse and edit data**
 - Fast results grid that streams large results without freezing, with paging always on
@@ -127,7 +133,7 @@ On macOS use `Cmd` instead of `Ctrl` (except `Ctrl+Space` / `Alt+Space`).
 | `Ctrl+Alt+L` | Format SQL (selection or whole editor) |
 | `Ctrl+E` / `Ctrl+Shift+E` | Explain plan / Explain analyze |
 | `Ctrl+T` / `Ctrl+W` | New / close tab (middle-click a tab to close it too) |
-| `Ctrl+D` | Bookmark the current statement |
+| `Ctrl+D` | Save the selection, or the whole console script, as a saved query |
 | `Ctrl+Alt+E` | Query history |
 | `Ctrl+I` | AI assistant |
 | `Ctrl+,` | Settings |
@@ -182,6 +188,14 @@ cargo test --workspace
 scripts/test-db.sh down
 ```
 
+Compatibility, SQL Server, MongoDB and Redis tests have their own containers (each test is skipped when its URL is not set):
+
+```sh
+eval "$(scripts/test-db.sh compat)"   # + CockroachDB and TiDB
+eval "$(scripts/test-db.sh mssql)"    # + SQL Server (Azure SQL Edge on Apple Silicon)
+eval "$(scripts/test-db.sh nosql)"    # + MongoDB 7 and Redis 7
+```
+
 The code is a Cargo workspace in `crates/`. Database drivers are in `rowlens-drivers`, SQL tooling in `rowlens-sql`, schema models in `rowlens-meta` / `rowlens-introspect`, feature crates for compare, transfer, export, diagrams, reports and AI next to them, and the desktop UI (built with [GPUI](https://www.gpui.rs)) in `rowlens-app`. See [CLAUDE.md](CLAUDE.md) for an architecture overview.
 
 ---
@@ -189,7 +203,7 @@ The code is a Cargo workspace in `crates/`. Database drivers are in `rowlens-dri
 ## Roadmap
 
 - SSH jump hosts
-- More databases: DuckDB, ClickHouse, Redis, MongoDB
+- More databases: DuckDB, ClickHouse; a dedicated document/key browser for MongoDB and Redis
 - Signed and notarized macOS builds
 
 ## License
