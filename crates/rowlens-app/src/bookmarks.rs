@@ -2,9 +2,11 @@
 //! insert one into the active console. Ctrl+D saves the selection or the
 //! whole console script.
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, StyledExt as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rowlens_config::{BookmarkStore, QueryBookmark};
@@ -76,6 +78,31 @@ impl BookmarksPanel {
         cx.notify();
     }
 
+    /// Deleting a saved query cannot be undone: ask first.
+    fn confirm_delete(
+        &mut self,
+        id: String,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let this = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let (this, id) = (this.clone(), id.clone());
+            alert
+                .ok_variant(ButtonVariant::Danger)
+                .title("Delete saved query?")
+                .description(format!("“{name}” will be removed. This cannot be undone."))
+                .show_cancel(true)
+                .ok_text("Delete")
+                .on_ok(move |_, _, cx| {
+                    let id = id.clone();
+                    this.update(cx, |p, cx| p.delete(&id, cx)).ok();
+                    true
+                })
+        });
+    }
+
     fn delete(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.error.is_some() {
             return; // never write over a file we could not read
@@ -116,7 +143,7 @@ impl Render for BookmarksPanel {
                         .into_any_element(),
                 );
             }
-            let (sql_insert, id) = (b.sql.clone(), b.id.clone());
+            let (sql_insert, id, name) = (b.sql.clone(), b.id.clone(), b.name.clone());
             let target = ConsoleTarget {
                 conn_id: b.connection_id.clone(),
                 database: b.database.clone(),
@@ -192,7 +219,9 @@ impl Render for BookmarksPanel {
                             .ghost()
                             .icon(crate::icons::DELETE)
                             .label("Delete")
-                            .on_click(cx.listener(move |this, _, _, cx| this.delete(&id, cx))),
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.confirm_delete(id.clone(), name.clone(), window, cx)
+                            })),
                     )
                     .into_any_element(),
             );

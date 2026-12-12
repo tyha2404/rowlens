@@ -279,7 +279,10 @@ impl HistoryPanel {
             .collect();
         sources.sort_by_cached_key(|s| s.to_lowercase());
         let choices = std::iter::once(Choice::new(String::new(), ALL_DATABASES))
-            .chain(sources.into_iter().map(|s| Choice::new(s.clone(), s)))
+            .chain(sources.into_iter().map(|s| match s.rsplit_once(" / ") {
+                Some((conn, db)) => Choice::scoped(s.clone(), conn.to_owned(), db.to_owned()),
+                None => Choice::new(s.clone(), s),
+            }))
             .collect::<Vec<_>>();
         self.scope.update(cx, |st, cx| {
             let keep = st.selected_value().cloned().unwrap_or_default();

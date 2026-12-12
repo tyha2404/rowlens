@@ -1,42 +1,35 @@
-//! Left panel: multi-connection and multi-database tree, modeled after
-//! DataGrip's Database Explorer with Rowlens environment badges and inline
-//! connection actions.
+//! Left panel: multi-connection and multi-database tree with Rowlens
+//! environment badges and inline connection actions.
 //!
 //! Top-level items are saved (and ad-hoc) connections, optionally grouped by
 //! `ConnectionConfig::group`. Connected entries expand lazily into
 //! `Database → Schema → Object group → Object → Columns`.
 //!
 //! A schema's objects are fetched the first time it is expanded (or when a
-//! focused database's default schema auto-opens). Only expanded nodes get real
+//! schema is revealed for the active console). Only expanded nodes get real
 //! children, so huge servers stay cheap to rebuild.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::IndexPath;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::list::ListItem;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::searchable_list::{
-    SearchableListDelegate, SearchableListItem, group_header,
-};
-use gpui_kit::component::select::{SearchableVec, SelectEvent, SelectGroup, SelectState};
 use gpui_kit::component::skeleton::Skeleton;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tree::{TreeEvent, TreeItem, TreeState, tree};
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, StyledExt as _,
+    h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use rowlens_core::{DriverKind, Environment};
+use rowlens_core::DriverKind;
 use rowlens_meta::Partitioning;
 use rowlens_sql::TableMeta;
 
 use crate::connections::{environment_color, environment_tag};
-use crate::databases::Databases;
-use crate::focus::FocusMap;
 use crate::icons;
 use crate::metadata::{MetaStatus, Metadata, ObjectsState};
 use crate::objects::{
@@ -72,8 +65,6 @@ pub enum ExplorerEvent {
         table: String,
         partition: String,
     },
-    /// The user picked a database to work in (the active console follows).
-    Focus { conn_id: String, database: String },
     /// A context-menu action on a database object.
     Object {
         conn_id: String,
@@ -106,191 +97,6 @@ const SYSTEM_SCHEMAS: [&str; 4] = [
 
 /// A schema to load after a rebuild (and whether to introspect it too).
 type Reload = (Entity<Metadata>, String, bool);
-
-type DatabaseSelect = SelectState<FocusItems>;
-
-/// The focus picker's list is wider than the explorer is narrow.
-const FOCUS_MENU_WIDTH: f32 = 280.;
-
-/// A row of the focus picker: one database (or "All databases") of one
-/// connection. Rows are grouped by connection.
-#[derive(Clone)]
-struct FocusChoice {
-    /// `(connection id, database)`; `None`: every database.
-    value: (String, Option<String>),
-    /// What the row shows.
-    label: SharedString,
-    connection: SharedString,
-    /// `connection · label`: what assistive technology reads, and what the
-    /// search matches (so typing a connection name finds its databases).
-    title: SharedString,
-    kind: DriverKind,
-    product: rowlens_core::Product,
-    environment: Environment,
-    /// The connection's default database.
-    is_default: bool,
-}
-
-impl FocusChoice {
-    fn new(slot: &ExplorerSlot, database: Option<&str>, default: Option<&str>) -> Self {
-        let connection = slot.config.display_name();
-        let label: SharedString = database.unwrap_or("All databases").to_owned().into();
-        Self {
-            value: (slot.id.clone(), database.map(str::to_owned)),
-            title: format!("{connection} · {label}").into(),
-            connection: connection.into(),
-            label,
-            kind: slot.config.kind,
-            product: slot.config.product(),
-            environment: slot.config.environment,
-            is_default: database.is_some() && database == default,
-        }
-    }
-
-    /// Databases are schemas on MySQL: the tree shows them as such.
-    fn database_icon(&self) -> Icon {
-        match self.kind {
-            DriverKind::MySql => Icon::new(icons::SCHEMA),
-            _ => Icon::new(icons::DATABASE),
-        }
-    }
-}
-
-impl SearchableListItem for FocusChoice {
-    type Value = (String, Option<String>);
-
-    fn title(&self) -> SharedString {
-        self.title.clone()
-    }
-
-    /// `[driver] connection › database` in the closed picker.
-    fn display_title(&self) -> Option<AnyElement> {
-        Some(
-            h_flex()
-                .min_w_0()
-                .gap_1p5()
-                .child(
-                    crate::assets::product_icon(self.product)
-                        .small()
-                        .flex_shrink_0(),
-                )
-                .child(
-                    // A long connection name shrinks (ellipsis) so the database
-                    // behind it always keeps room to show.
-                    div()
-                        .min_w_0()
-                        .max_w(px(110.))
-                        .truncate()
-                        .opacity(0.7)
-                        .child(self.connection.clone()),
-                )
-                .child(
-                    Icon::new(IconName::ChevronRight)
-                        .xsmall()
-                        .flex_shrink_0()
-                        .opacity(0.5),
-                )
-                .child(
-                    div()
-                        .min_w(px(64.))
-                        .truncate()
-                        .when(self.value.1.is_some(), |this| this.font_medium())
-                        .when(self.value.1.is_none(), |this| this.opacity(0.7))
-                        .child(self.label.clone()),
-                )
-                .into_any_element(),
-        )
-    }
-
-    fn render(&self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let muted = cx.theme().muted_foreground;
-        let icon = match self.value.1 {
-            None => Icon::new(icons::ALL_DATABASES).text_color(muted),
-            Some(_) => self
-                .database_icon()
-                .text_color(icons::Tint::Database.color(cx)),
-        };
-        h_flex()
-            .w_full()
-            .min_w_0()
-            .gap_2()
-            .child(icon.small().flex_shrink_0())
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child(self.label.clone()),
-            )
-            .when(self.is_default, |this| {
-                this.child(
-                    div()
-                        .flex_shrink_0()
-                        .text_xs()
-                        .text_color(muted)
-                        .child("default"),
-                )
-            })
-    }
-
-    fn value(&self) -> &Self::Value {
-        &self.value
-    }
-}
-
-/// The focus picker's rows, grouped by connection; each group is headed by
-/// the connection's driver icon, name and environment badge.
-struct FocusItems(SearchableVec<SelectGroup<FocusChoice>>);
-
-impl SearchableListDelegate for FocusItems {
-    type Item = FocusChoice;
-
-    fn sections_count(&self, cx: &App) -> usize {
-        self.0.sections_count(cx)
-    }
-
-    fn items_count(&self, section: usize) -> usize {
-        self.0.items_count(section)
-    }
-
-    fn item(&self, ix: IndexPath) -> Option<&FocusChoice> {
-        self.0.item(ix)
-    }
-
-    fn position<V>(&self, value: &V) -> Option<IndexPath>
-    where
-        FocusChoice: SearchableListItem<Value = V>,
-        V: PartialEq,
-    {
-        self.0.position(value)
-    }
-
-    fn perform_search(&mut self, query: &str, window: &mut Window, cx: &mut App) -> Task<()> {
-        self.0.perform_search(query, window, cx)
-    }
-
-    fn render_section_header(
-        &self,
-        section: usize,
-        _: &mut Window,
-        cx: &mut App,
-    ) -> Option<AnyElement> {
-        let first = self.0.item(IndexPath::default().section(section))?;
-        Some(
-            group_header(section, cx)
-                .child(crate::assets::product_icon(first.product).xsmall())
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .child(first.connection.clone()),
-                )
-                .children(environment_tag(first.environment, cx))
-                .into_any_element(),
-        )
-    }
-}
 
 pub(crate) fn is_system_schema(name: &str) -> bool {
     SYSTEM_SCHEMAS.contains(&name) || name.starts_with("pg_toast") || name.starts_with("pg_temp")
@@ -395,7 +201,7 @@ pub struct Explorer {
     expanded: HashSet<String>,
     /// Schemas opened at least once (their Tables group starts open).
     opened_schemas: HashSet<String>,
-    /// `(conn_id, key)` whose default schema was opened once after focusing.
+    /// `(conn_id, key)` whose default schema was opened once.
     auto_opened: HashSet<String>,
     /// Connections whose default database was expanded once after connecting.
     auto_expanded: HashSet<String>,
@@ -412,17 +218,12 @@ pub struct Explorer {
     /// `Databases` entities being observed, by `conn_id`.
     watched_dbs: HashMap<String, Subscription>,
     search: Entity<InputState>,
-    db_select: Entity<DatabaseSelect>,
     /// The database of the active console (`None`: the connection's default).
     active_db: Option<String>,
     /// `schema.table` of the active console, if any.
     active_table: Option<String>,
     /// Per-connection database visibility filter (absent = show all).
     visible_dbs: HashMap<String, HashSet<String>>,
-    /// The database each connection's tree is narrowed to.
-    focus: FocusMap,
-    /// The picker and the search placeholder need refreshing (done in `render`).
-    picker_dirty: bool,
     /// What Enter in the search box opens.
     hit: Option<Hit>,
     _subscriptions: Vec<Subscription>,
@@ -448,11 +249,8 @@ fn node_id(tag: char, parts: &[&str]) -> String {
 impl Explorer {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let tree = cx.new(|cx| TreeState::new(cx));
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search…"));
-        let db_select = cx.new(|cx| {
-            SelectState::new(FocusItems(SearchableVec::new(Vec::new())), None, window, cx)
-                .searchable(true)
-        });
+        let search =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search tables, databases…"));
         let subscriptions = vec![
             crate::live_input::on_text_change(&search, window, cx, |this, _, _, cx| {
                 this.rebuild(cx)
@@ -463,19 +261,6 @@ impl Explorer {
                 |this, _, event: &InputEvent, window, cx| {
                     if let InputEvent::PressEnter { .. } = event {
                         this.open_hit(window, cx)
-                    }
-                },
-            ),
-            cx.subscribe_in(
-                &db_select,
-                window,
-                |this, _, event: &SelectEvent<FocusItems>, window, cx| {
-                    let SelectEvent::Confirm(Some((conn_id, database))) = event else {
-                        return;
-                    };
-                    match database.clone() {
-                        Some(db) => this.pick(conn_id.clone(), db, window, cx),
-                        None => this.show_all_of(conn_id.clone(), cx),
                     }
                 },
             ),
@@ -504,16 +289,9 @@ impl Explorer {
             watched: HashMap::new(),
             watched_dbs: HashMap::new(),
             search,
-            db_select,
             active_db: None,
             active_table: None,
             visible_dbs: HashMap::new(),
-            focus: {
-                let mut focus = FocusMap::default();
-                focus.load(crate::settings::settings(cx).focus.clone());
-                focus
-            },
-            picker_dirty: true,
             hit: None,
             _subscriptions: subscriptions,
         }
@@ -531,7 +309,6 @@ impl Explorer {
             alive.insert(slot.id.clone());
             if !self.watched_dbs.contains_key(&slot.id) {
                 let sub = cx.observe(&slot.databases, |this, _, cx| {
-                    this.picker_dirty = true;
                     this.rebuild(cx);
                 });
                 self.watched_dbs.insert(slot.id.clone(), sub);
@@ -555,15 +332,10 @@ impl Explorer {
             }
         }
         self.dot_state.retain(|c, _| alive.contains(c));
-        // A connection that just connected goes back to the database it was on.
-        for slot in slots.iter().filter(|s| s.is_connected()) {
-            self.focus.restore(&slot.id);
-        }
         self.slots = slots;
         if self.active_conn != active_conn {
             self.active_conn = active_conn;
         }
-        self.picker_dirty = true;
         self.rebuild(cx);
     }
 
@@ -575,27 +347,7 @@ impl Explorer {
         self.auto_opened.retain(|k| !k.starts_with(conn_id));
         self.auto_expanded.remove(conn_id);
         self.watched.retain(|(c, _), _| c != conn_id);
-        self.focus.forget(conn_id);
-        self.picker_dirty = true;
         self.rebuild(cx);
-    }
-
-    /// Keep the remembered focus of saved connections in `settings.toml`.
-    fn persist_focus(&self, cx: &mut Context<Self>) {
-        let remembered: std::collections::BTreeMap<String, String> = self
-            .focus
-            .remembered()
-            .iter()
-            .filter(|(id, _)| !id.starts_with("adhoc:"))
-            .map(|(id, db)| (id.clone(), db.clone()))
-            .collect();
-        if crate::settings::settings(cx).focus == remembered {
-            return;
-        }
-        let mut current = crate::settings::settings(cx).clone();
-        current.focus = remembered;
-        cx.set_global(crate::settings::AppSettings(current));
-        crate::settings::save_in_background(cx);
     }
 
     /// A connection got a new id (an open, unsaved connection was saved):
@@ -635,9 +387,6 @@ impl Explorer {
         if self.active_conn.as_deref() == Some(old) {
             self.active_conn = Some(new.to_owned());
         }
-        self.focus.rename(old, new);
-        self.persist_focus(cx);
-        self.picker_dirty = true;
         self.rebuild(cx);
     }
 
@@ -652,14 +401,9 @@ impl Explorer {
         if conn_id == self.active_conn && database == self.active_db && table == self.active_table {
             return;
         }
-        if let Some(id) = &conn_id {
-            self.focus.follow(id, database.clone());
-            self.persist_focus(cx);
-        }
         self.active_conn = conn_id;
         self.active_db = database;
         self.active_table = table;
-        self.picker_dirty = true;
         if self.active_table.is_some() {
             self.locate_active(cx);
         } else {
@@ -795,29 +539,23 @@ impl Explorer {
             .or_else(|| self.slots.iter().find(|s| s.is_connected()))
     }
 
-    /// The database `conn_id`'s tree is narrowed to, if any. Every
-    /// connection has its own, whether or not it is the active one.
-    pub fn focus_for(&self, conn_id: &str, cx: &App) -> Option<String> {
-        let slot = self.slot(conn_id)?;
-        if !slot.is_connected() {
-            return None;
-        }
-        let d = slot.databases.read(cx);
-        if !d.switchable() {
-            return None;
-        }
-        self.focus.resolve(conn_id, d.names(), d.default_name())
+    /// The database the active console of `conn_id` works in (`None`: the
+    /// connection's default, or `conn_id` is not the active connection).
+    pub fn working_db(&self, conn_id: &str) -> Option<String> {
+        (self.active_conn.as_deref() == Some(conn_id))
+            .then(|| self.active_db.clone())
+            .flatten()
     }
 
-    /// Connected sources whose tree can be narrowed to one database.
-    fn focusable_slots<'a>(&'a self, cx: &'a App) -> impl Iterator<Item = &'a ExplorerSlot> + 'a {
-        self.slots
-            .iter()
-            .filter(move |s| s.is_connected() && s.databases.read(cx).switchable())
+    /// Move the keyboard to the search box (the shortcut from anywhere).
+    pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.update(cx, |s, cx| s.focus(window, cx));
     }
 
-    /// The user picked `database` on `conn_id`.
-    fn pick(
+    /// Show `database` of `conn_id` in the tree: expand its connection and
+    /// the database, list it even when the database filter hides it, clear
+    /// the search and scroll to its row.
+    fn reveal_database(
         &mut self,
         conn_id: String,
         database: String,
@@ -825,27 +563,29 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) {
         self.active_conn = Some(conn_id.clone());
-        self.focus.pick(&conn_id, database.clone());
-        self.persist_focus(cx);
-        self.picker_dirty = true;
-        self.search.update(cx, |s, cx| s.set_value("", window, cx));
-        cx.emit(ExplorerEvent::Focus { conn_id, database });
-        self.rebuild(cx);
-    }
-
-    /// The user asked to see every database of `conn_id` again.
-    fn show_all_of(&mut self, conn_id: String, cx: &mut Context<Self>) {
-        self.focus.show_all(&conn_id);
-        self.persist_focus(cx);
-        self.picker_dirty = true;
-        if self.active_conn.as_deref() != Some(conn_id.as_str()) {
-            self.active_conn = Some(conn_id.clone());
-            cx.emit(ExplorerEvent::SelectConnection(conn_id));
+        if let Some(keep) = self.visible_dbs.get_mut(&conn_id) {
+            keep.insert(database.clone());
         }
+        let multi = self
+            .slot(&conn_id)
+            .is_some_and(|s| s.databases.read(cx).multi());
+        let id = if multi {
+            node_id('d', &[&conn_id, &database])
+        } else {
+            node_id('s', &[&conn_id, "", &database])
+        };
+        self.expanded.insert(node_id('C', &[&conn_id]));
+        self.expanded.insert(id.clone());
+        self.search.update(cx, |s, cx| s.set_value("", window, cx));
         self.rebuild(cx);
+        self.tree.update(cx, |tree, _| {
+            if let Some(ix) = tree.index_of(&SharedString::from(id.clone())) {
+                tree.scroll_to_item(ix, gpui::ScrollStrategy::Center);
+            }
+        });
     }
 
-    /// Enter in the search box: open the first table found, focus a database,
+    /// Enter in the search box: open the first table found, reveal a database,
     /// or connect to a matching connection.
     fn open_hit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.hit.clone() {
@@ -855,7 +595,9 @@ impl Explorer {
                 schema,
                 table,
             }) => self.open_table(conn_id, database, schema, table, window, cx),
-            Some(Hit::Database { conn_id, database }) => self.pick(conn_id, database, window, cx),
+            Some(Hit::Database { conn_id, database }) => {
+                self.reveal_database(conn_id, database, window, cx)
+            }
             Some(Hit::Connection(conn_id)) => cx.emit(ExplorerEvent::Connect(conn_id)),
             None => {}
         }
@@ -867,66 +609,15 @@ impl Explorer {
         database: Option<String>,
         schema: String,
         table: String,
-        window: &mut Window,
+        _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let elsewhere = database.is_some() && database != self.focus_for(&conn_id, cx);
-        if elsewhere {
-            self.search.update(cx, |s, cx| s.set_value("", window, cx));
-            self.rebuild(cx);
-        }
         cx.emit(ExplorerEvent::OpenTable {
             conn_id,
             database,
             schema,
             table,
         });
-    }
-
-    /// Bring the picker's choices, its selection and the search placeholder up to date.
-    ///
-    /// The picker lists the databases of every connected source, grouped
-    /// by connection; it shows the active connection's focus.
-    fn sync_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.picker_dirty = false;
-        let groups: Vec<SelectGroup<FocusChoice>> = self
-            .focusable_slots(cx)
-            .map(|slot| {
-                let d = slot.databases.read(cx);
-                let default = d.default_name();
-                SelectGroup::new(slot.config.display_name())
-                    .item(FocusChoice::new(slot, None, default))
-                    .items(
-                        d.names()
-                            .iter()
-                            .map(|n| FocusChoice::new(slot, Some(n), default)),
-                    )
-            })
-            .collect();
-        let active = self.active_slot().cloned();
-        let (selected, placeholder) = match active {
-            Some(slot) if slot.is_connected() => {
-                let focus = self.focus_for(&slot.id, cx);
-                let d = slot.databases.read(cx);
-                let selected = d.switchable().then(|| (slot.id.clone(), focus.clone()));
-                let placeholder = match focus {
-                    Some(name) => format!("Search {name} or connections…"),
-                    None if !d.switchable() => "Search connections, schemas, tables…".to_owned(),
-                    None => "Search connections, databases, tables…".to_owned(),
-                };
-                (selected, placeholder)
-            }
-            _ => (None, "Search connections and tables…".to_owned()),
-        };
-        self.db_select.update(cx, |s, cx| {
-            s.set_items(FocusItems(SearchableVec::new(groups)), window, cx);
-            match &selected {
-                Some(value) => s.set_selected_value(value, window, cx),
-                None => s.set_selected_index(None, window, cx),
-            }
-        });
-        self.search
-            .update(cx, |s, cx| s.set_placeholder(placeholder, window, cx));
     }
 
     /// The cache of `db` ("" = default) on `conn_id`, opening its session if needed.
@@ -988,16 +679,6 @@ impl Explorer {
             ));
         }
         self.expanded.insert(id);
-    }
-
-    /// Open `schema` of `db` the first time `key` is focused.
-    fn auto_open(&mut self, conn_id: &str, key: &str, db: &str, schema: Option<String>) {
-        if let Some(schema) = schema {
-            let dedup = format!("{conn_id}{SEP}{key}");
-            if self.auto_opened.insert(dedup) {
-                self.open_schema(conn_id, db, &schema);
-            }
-        }
     }
 
     /// Animation key of row `id` while it is new, `None` otherwise.
@@ -1140,68 +821,11 @@ impl Explorer {
         let Some(driver) = kind else {
             return Vec::new();
         };
-        let focus = self.focus_for(conn_id, cx);
         let mut items = Vec::new();
 
-        match (multi, focus) {
-            // Focused PostgreSQL database: database node at the top with its schemas.
-            (true, Some(db)) => {
-                if let Some(meta) = self.metadata(conn_id, &db, cx) {
-                    let default_schema = meta.read(cx).catalog().default_schema.clone();
-                    self.auto_open(conn_id, &db, &db, default_schema);
-                    let id = node_id('d', &[conn_id, &db]);
-                    if self.auto_opened.insert(format!("db-focus:{conn_id}:{db}")) {
-                        self.expanded.insert(id.clone());
-                    }
-                    let open = searching || self.expanded.contains(&id);
-                    let label = if Some(&db) == default.as_ref() {
-                        format!("{db}  (default)")
-                    } else {
-                        db.clone()
-                    };
-                    let schemas =
-                        self.schema_nodes(conn_id, driver, &db, &meta, None, m, true, reload, cx);
-                    if !schemas.is_empty() || !searching || m.container(&db) {
-                        items.push(TreeItem::new(id, label).expanded(open).children(schemas));
-                    }
-                    if searching {
-                        let others = self.other_databases(
-                            conn_id,
-                            driver,
-                            &slot.databases,
-                            &db,
-                            &names,
-                            m,
-                            cx,
-                        );
-                        items.extend(others);
-                    }
-                }
-            }
-            // Focused MySQL database (a schema of the shared catalog).
-            (false, Some(schema)) => {
-                let meta = slot.databases.read(cx).default_metadata();
-                self.watch(conn_id, "", &meta, cx);
-                self.auto_open(conn_id, &schema, "", Some(schema.clone()));
-                items = self.schema_nodes(
-                    conn_id,
-                    driver,
-                    "",
-                    &meta,
-                    Some(&schema),
-                    m,
-                    true,
-                    reload,
-                    cx,
-                );
-                if searching {
-                    let others =
-                        self.other_schemas(conn_id, &slot.databases, &meta, &schema, m, cx);
-                    items.extend(others);
-                }
-            }
+        match multi {
             // Every database of a PostgreSQL server.
-            (true, None) => {
+            true => {
                 if names.is_empty() {
                     return vec![
                         TreeItem::new(node_id('l', &[conn_id]), "Loading databases…")
@@ -1248,98 +872,25 @@ impl Explorer {
                     };
                     items.push(TreeItem::new(id, label).expanded(open).children(children));
                 }
+                let hidden = names
+                    .iter()
+                    .filter(|n| !self.is_db_visible(conn_id, n))
+                    .count();
+                if hidden > 0 && !searching {
+                    items.push(TreeItem::new(
+                        node_id('H', &[conn_id]),
+                        format!("{hidden} hidden — Show all"),
+                    ));
+                }
             }
             // One database (its schemas), or every MySQL database.
-            (false, None) => {
+            false => {
                 let meta = slot.databases.read(cx).default_metadata();
                 self.watch(conn_id, "", &meta, cx);
                 items = self.schema_nodes(conn_id, driver, "", &meta, None, m, single, reload, cx);
             }
         }
         items
-    }
-
-    fn others_header(conn_id: &str, text: &str) -> TreeItem {
-        TreeItem::new(node_id('h', &[conn_id, "others"]), text.to_owned()).disabled(true)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn other_databases(
-        &self,
-        conn_id: &str,
-        driver: DriverKind,
-        databases: &Entity<Databases>,
-        focus: &str,
-        names: &[String],
-        m: &Matcher,
-        cx: &App,
-    ) -> Vec<TreeItem> {
-        let mut found = Vec::new();
-        let mut unused = Vec::new();
-        for name in names.iter().filter(|n| n.as_str() != focus) {
-            let tables = match databases.read(cx).existing(Some(name)) {
-                Some(meta) => self.schema_nodes(
-                    conn_id,
-                    driver,
-                    name,
-                    &meta,
-                    None,
-                    m,
-                    false,
-                    &mut unused,
-                    cx,
-                ),
-                None => Vec::new(),
-            };
-            if !tables.is_empty() {
-                found.push(
-                    TreeItem::new(node_id('d', &[conn_id, name]), name.clone())
-                        .expanded(true)
-                        .children(tables),
-                );
-            } else if m.container(name) {
-                found.push(TreeItem::new(node_id('x', &[conn_id, name]), name.clone()));
-            }
-        }
-        if !found.is_empty() {
-            found.insert(0, Self::others_header(conn_id, "In other databases"));
-        }
-        found
-    }
-
-    fn other_schemas(
-        &self,
-        conn_id: &str,
-        databases: &Entity<Databases>,
-        meta: &Entity<Metadata>,
-        focus: &str,
-        m: &Matcher,
-        cx: &App,
-    ) -> Vec<TreeItem> {
-        let names: HashSet<String> = databases.read(cx).names().iter().cloned().collect();
-        let catalog = meta.read(cx).catalog();
-        let mut found = Vec::new();
-        for schema in &catalog.schemas {
-            let s = schema.name.as_str();
-            if s == focus || !names.contains(s) {
-                continue;
-            }
-            let tables =
-                self.table_nodes(conn_id, "", s, schema.tables.as_deref().unwrap_or(&[]), m);
-            if !tables.is_empty() {
-                found.push(
-                    TreeItem::new(node_id('s', &[conn_id, "", s]), s.to_owned())
-                        .expanded(true)
-                        .children(tables),
-                );
-            } else if m.container(s) {
-                found.push(TreeItem::new(node_id('X', &[conn_id, s]), s.to_owned()));
-            }
-        }
-        if !found.is_empty() {
-            found.insert(0, Self::others_header(conn_id, "In other databases"));
-        }
-        found
     }
 
     fn table_nodes(
@@ -1856,37 +1407,8 @@ fn connection_menu(
                 db_names.iter().filter(|n| s.contains(*n)).count()
             });
             let title = format!("Databases ({shown}/{})", db_names.len());
-            menu = menu.submenu(title, window, cx, move |mut sub, _, _| {
-                let exp_all = exp.clone();
-                let cid_all = cid.clone();
-                sub = sub
-                    .item(
-                        PopupMenuItem::new("Show all databases")
-                            .checked(visible_set.is_none())
-                            .on_click(move |_, _, cx| {
-                                exp_all
-                                    .update(cx, |e, cx| e.show_all_dbs(&cid_all, cx))
-                                    .ok();
-                            }),
-                    )
-                    .separator();
-                for name in &db_names {
-                    let is_shown = visible_set.as_ref().is_none_or(|s| s.contains(name));
-                    let exp_db = exp.clone();
-                    let cid_db = cid.clone();
-                    let db_name = name.clone();
-                    let all = db_names.clone();
-                    sub = sub.item(PopupMenuItem::new(name.clone()).checked(is_shown).on_click(
-                        move |_, _, cx| {
-                            exp_db
-                                .update(cx, |e, cx| {
-                                    e.toggle_db_visible(&cid_db, &db_name, &all, cx)
-                                })
-                                .ok();
-                        },
-                    ));
-                }
-                sub
+            menu = menu.submenu(title, window, cx, move |sub, _, _| {
+                database_filter_menu(sub, exp.clone(), &cid, &db_names, visible_set.as_ref())
             });
         }
         let exp = explorer.clone();
@@ -2067,14 +1589,21 @@ fn object_menu(
     match (tag, kind) {
         ("d", _) => {
             let target_db = (!db.is_empty()).then(|| db.clone());
-            let all_dbs = explorer
+            let (all_dbs, shown_dbs) = explorer
                 .read_with(cx, |e, cx| {
-                    e.slot(&conn_id)
+                    let names = e
+                        .slot(&conn_id)
                         .map(|s| s.databases.read(cx).names().to_vec())
-                        .unwrap_or_default()
+                        .unwrap_or_default();
+                    let shown = names
+                        .iter()
+                        .filter(|n| e.is_db_visible(&conn_id, n))
+                        .count();
+                    (names, shown)
                 })
                 .unwrap_or_default();
-            let can_hide = all_dbs.len() > 1 && target_db.is_some();
+            // The last listed database cannot be hidden.
+            let can_hide = shown_dbs > 1 && target_db.is_some();
             menu = menu
                 .item(
                     PopupMenuItem::new("New Console")
@@ -2256,18 +1785,141 @@ fn object_menu(
     }
 }
 
+impl Explorer {
+    /// The explorer toolbar: Refresh, Collapse All and the Database filter
+    /// of the active connection.
+    fn render_toolbar(&self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let muted = cx.theme().muted_foreground;
+        let explorer = cx.entity().downgrade();
+        let connected_count = self.slots.iter().filter(|s| s.is_connected()).count();
+        let active = self.active_slot().filter(|s| s.is_connected()).cloned();
+        // Databases the filter can hide: a multi-database server with a choice.
+        let filter = active.as_ref().and_then(|slot| {
+            let d = slot.databases.read(cx);
+            (d.multi() && d.names().len() > 1).then(|| {
+                let visible = self.visible_dbs.get(&slot.id).cloned();
+                (slot.id.clone(), d.names().to_vec(), visible)
+            })
+        });
+        let filtered = filter.as_ref().is_some_and(|(_, _, v)| v.is_some());
+
+        h_flex()
+            .pl_3()
+            .pr_1()
+            .py_1()
+            .gap_0p5()
+            .text_xs()
+            .font_semibold()
+            .text_color(muted)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child("DATABASE EXPLORER"),
+            )
+            .child(
+                Button::new("refresh-metadata")
+                    .cursor_pointer()
+                    .xsmall()
+                    .ghost()
+                    .icon(IconName::RefreshCw)
+                    .tooltip("Reload metadata for connected sources")
+                    .disabled(connected_count == 0)
+                    .pointer_if(connected_count > 0)
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh_all(cx))),
+            )
+            .child(
+                Button::new("explorer-collapse")
+                    .cursor_pointer()
+                    .xsmall()
+                    .ghost()
+                    .icon(IconName::ChevronsDownUp)
+                    .tooltip("Collapse all")
+                    .pointer_if(true)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.expanded.clear();
+                        this.rebuild(cx);
+                    })),
+            )
+            .when_some(filter, |this, (conn_id, names, visible)| {
+                this.child(
+                    Button::new("explorer-db-filter")
+                        .cursor_pointer()
+                        .xsmall()
+                        .ghost()
+                        .icon(IconName::ListFilter)
+                        .selected(filtered)
+                        .tooltip("Databases shown in the tree")
+                        .dropdown_menu(move |menu, _, _| {
+                            database_filter_menu(
+                                menu,
+                                explorer.clone(),
+                                &conn_id,
+                                &names,
+                                visible.as_ref(),
+                            )
+                        }),
+                )
+            })
+    }
+}
+
+/// The checkbox list of the toolbar's database filter: which databases of
+/// `conn_id` the tree lists (everything when `visible` is `None`).
+fn database_filter_menu(
+    mut menu: PopupMenu,
+    explorer: WeakEntity<Explorer>,
+    conn_id: &str,
+    names: &[String],
+    visible: Option<&HashSet<String>>,
+) -> PopupMenu {
+    let exp_all = explorer.clone();
+    let cid_all = conn_id.to_owned();
+    menu = menu
+        .item(
+            PopupMenuItem::new("Show all databases")
+                .checked(visible.is_none())
+                .on_click(move |_, _, cx| {
+                    exp_all
+                        .update(cx, |e, cx| e.show_all_dbs(&cid_all, cx))
+                        .ok();
+                }),
+        )
+        .separator();
+    let shown_count = visible.map_or(names.len(), |s| {
+        names.iter().filter(|n| s.contains(*n)).count()
+    });
+    for name in names {
+        let shown = visible.is_none_or(|s| s.contains(name));
+        // At least one database stays listed: the last one cannot be unticked.
+        let last = shown && shown_count <= 1;
+        let (exp, cid, db, all) = (
+            explorer.clone(),
+            conn_id.to_owned(),
+            name.clone(),
+            names.to_vec(),
+        );
+        menu = menu.item(
+            PopupMenuItem::new(name.clone())
+                .checked(shown)
+                .disabled(last)
+                .on_click(move |_, _, cx| {
+                    exp.update(cx, |e, cx| e.toggle_db_visible(&cid, &db, &all, cx))
+                        .ok();
+                }),
+        );
+    }
+    menu
+}
+
 impl Render for Explorer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.picker_dirty {
-            self.sync_picker(window, cx);
-        }
         let explorer = cx.entity().downgrade();
         let tree_menu_explorer = explorer.clone();
         let muted = cx.theme().muted_foreground;
-        let connected_count = self.slots.iter().filter(|s| s.is_connected()).count();
-        let switchable = self.focusable_slots(cx).next().is_some();
         let empty_msg: Option<SharedString> = if self.slots.is_empty() {
-            Some("No saved connections. Click Connections to add one.".into())
+            Some("No saved connections. Click Connections above to add one.".into())
         } else {
             None
         };
@@ -2275,47 +1927,28 @@ impl Render for Explorer {
         v_flex()
             .size_full()
             .min_w_0()
-            .child(
-                h_flex()
-                    .pl_3()
-                    .pr_1()
-                    .py_1()
-                    .text_xs()
-                    .font_semibold()
-                    .text_color(muted)
-                    .child(div().flex_1().child("DATABASE EXPLORER"))
-                    .child(
-                        Button::new("refresh-metadata")
-                            .cursor_pointer()
-                            .xsmall()
-                            .ghost()
-                            .icon(IconName::RefreshCw)
-                            .tooltip("Reload metadata for connected sources")
-                            .disabled(connected_count == 0)
-                            .pointer_if(connected_count > 0)
-                            .on_click(cx.listener(|this, _, _, cx| this.refresh_all(cx))),
-                    ),
-            )
-            // What the tree is narrowed to: `[driver] connection › database`,
-            // a picker over every connected source's databases.
-            .when(switchable, |this| {
-                this.child(
-                    div().px_2().pb_1().min_w_0().child(
-                        crate::pick::select(&self.db_select)
-                            .menu_width(px(FOCUS_MENU_WIDTH))
-                            .placeholder("Focus a database…")
-                            .search_placeholder("Find a connection or database…"),
-                    ),
-                )
-            })
+            .child(self.render_toolbar(window, cx))
+            // Always there once a connection exists: no extra click to search.
             .when(!self.slots.is_empty(), |this| {
                 this.child(
-                    div().px_2().pb_1().child(
-                        Input::new(&self.search)
-                            .small()
-                            .cleanable(true)
-                            .prefix(Icon::new(IconName::Search).small().text_color(muted)),
-                    ),
+                    // Esc empties the box (and shows the whole tree again).
+                    div()
+                        .px_2()
+                        .pb_1()
+                        .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
+                            if ev.keystroke.key == "escape"
+                                && !this.search.read(cx).value().is_empty()
+                            {
+                                this.search.update(cx, |s, cx| s.set_value("", window, cx));
+                                cx.stop_propagation();
+                            }
+                        }))
+                        .child(
+                            Input::new(&self.search)
+                                .small()
+                                .cleanable(true)
+                                .prefix(Icon::new(IconName::Search).small().text_color(muted)),
+                        ),
                 )
             })
             .when_some(empty_msg, |this, msg| {
@@ -2398,25 +2031,17 @@ impl Render for Explorer {
                             }
                             _ => None,
                         };
-                        let focus_target = match parts.as_slice() {
-                            ["d", conn_id, db] => {
-                                let show_focus = explorer
-                                    .read_with(cx, |e, cx| {
-                                        e.slot(conn_id)
-                                            .is_some_and(|s| s.databases.read(cx).switchable())
-                                            && e.focus_for(conn_id, cx).is_none()
-                                    })
-                                    .unwrap_or(false);
-                                show_focus.then(|| ((*conn_id).to_string(), (*db).to_string()))
-                            }
-                            _ => None,
-                        };
                         let is_active = explorer
                             .read_with(cx, |e, _| e.is_active_node(tag, &parts))
                             .unwrap_or(false);
                         let explorer = explorer.clone();
-                        let focus_explorer = explorer.clone();
                         let header = tag == "h";
+                        // "N hidden — Show all" under a connection with a database filter.
+                        let show_hidden = match parts.as_slice() {
+                            ["H", conn_id] => Some((*conn_id).to_string()),
+                            _ => None,
+                        };
+                        let hidden_explorer = explorer.clone();
 
                         // Table-like rows: an arrow (only) unfolds them. A
                         // partition partitioned again unfolds the same way.
@@ -2450,6 +2075,9 @@ impl Render for Explorer {
                                         this.font_semibold().text_color(cx.theme().foreground)
                                     })
                                     .when(header, |this| this.mt_2().text_xs().font_semibold())
+                                    .when(show_hidden.is_some(), |this| {
+                                        this.text_xs().text_color(cx.theme().primary)
+                                    })
                                     .when(relation, |this| {
                                         this.child(
                                             div()
@@ -2547,35 +2175,7 @@ impl Render for Explorer {
                                             div()
                                                 .text_xs()
                                                 .text_color(cx.theme().muted_foreground)
-                                                .child("Focus"),
-                                        )
-                                    })
-                                    .when_some(focus_target, |this, (cid, db)| {
-                                        this.child(
-                                            div()
-                                                .invisible()
-                                                .group_hover("explorer-row", |s| s.visible())
-                                                .child(
-                                                    Button::new(("focus-db", ix))
-                                                        .cursor_pointer()
-                                                        .xsmall()
-                                                        .ghost()
-                                                        .icon(IconName::Crosshair)
-                                                        .tooltip("Work in this database only")
-                                                        .on_click(move |_, window, cx| {
-                                                            cx.stop_propagation();
-                                                            focus_explorer
-                                                                .update(cx, |e, cx| {
-                                                                    e.pick(
-                                                                        cid.clone(),
-                                                                        db.clone(),
-                                                                        window,
-                                                                        cx,
-                                                                    )
-                                                                })
-                                                                .ok();
-                                                        }),
-                                                ),
+                                                .child("Show"),
                                         )
                                     }),
                             ))
@@ -2628,11 +2228,24 @@ impl Render for Explorer {
                                     })
                                 },
                             )
+                            .when_some(show_hidden, |this, conn_id| {
+                                this.cursor_pointer().on_click(move |_, _, cx| {
+                                    let cid = conn_id.clone();
+                                    hidden_explorer
+                                        .update(cx, |e, cx| e.show_all_dbs(&cid, cx))
+                                        .ok();
+                                })
+                            })
                             .when_some(jump, |this, (conn_id, name)| {
                                 this.cursor_pointer().on_click(move |_, window, cx| {
                                     select_explorer
                                         .update(cx, |e, cx| {
-                                            e.pick(conn_id.clone(), name.clone(), window, cx)
+                                            e.reveal_database(
+                                                conn_id.clone(),
+                                                name.clone(),
+                                                window,
+                                                cx,
+                                            )
                                         })
                                         .ok();
                                 })
@@ -2653,75 +2266,7 @@ impl Render for Explorer {
     }
 }
 
-/// The `db ▾` pill on a connection row: this connection's focused database,
-/// and a menu to switch it (or list every database) without leaving the row.
-fn focus_switcher(
-    ix: usize,
-    conn_id: &str,
-    focused: String,
-    names: Vec<String>,
-    explorer: WeakEntity<Explorer>,
-    cx: &App,
-) -> impl IntoElement {
-    let theme = cx.theme();
-    let conn_id = conn_id.to_owned();
-    // The frame is drawn here: a ghost button paints no background of its
-    // own, and the pill must stand out on a selected (grey) row too.
-    div()
-        .ml_1p5()
-        .min_w_0()
-        .flex_shrink(1.)
-        .rounded_full()
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.background)
-        // The row's own click (select the connection) must not fire too.
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(
-            Button::new(("conn-focus", ix))
-                .cursor_pointer()
-                .xsmall()
-                .ghost()
-                .compact()
-                .h(px(16.))
-                .px_1p5()
-                .rounded_full()
-                .font_normal()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .label(focused.clone())
-                .dropdown_caret(true)
-                .tooltip("Focus another database of this connection")
-                .dropdown_menu(move |mut menu, _, _| {
-                    let focused_all = !names.contains(&focused);
-                    let all = {
-                        let (exp, cid) = (explorer.clone(), conn_id.clone());
-                        // No icon: in a menu the left slot holds the check,
-                        // which must stay on the left for every row.
-                        PopupMenuItem::new("All databases")
-                            .checked(focused_all)
-                            .on_click(move |_, _, cx| {
-                                let cid = cid.clone();
-                                exp.update(cx, |e, cx| e.show_all_of(cid, cx)).ok();
-                            })
-                    };
-                    menu = menu.item(all).separator().label("Databases");
-                    for name in &names {
-                        let (exp, cid, db) = (explorer.clone(), conn_id.clone(), name.clone());
-                        menu = menu.item(
-                            PopupMenuItem::new(name.clone())
-                                .checked(*name == focused)
-                                .on_click(move |_, window, cx| {
-                                    let (cid, db) = (cid.clone(), db.clone());
-                                    exp.update(cx, |e, cx| e.pick(cid, db, window, cx)).ok();
-                                }),
-                        );
-                    }
-                    menu
-                }),
-        )
-}
-
+/// A connection row: driver icon, state dot, name, badges and hover actions.
 fn render_connection_row(
     ix: usize,
     slot: &ExplorerSlot,
@@ -2769,26 +2314,12 @@ fn render_connection_row(
         ExplorerSlotState::Failed(_) => Some(("!".into(), theme.danger)),
     };
 
-    let focused_db = if connected {
-        explorer
-            .read_with(cx, |e, cx| e.focus_for(&conn_id, cx))
-            .ok()
-            .flatten()
-    } else {
-        None
-    };
-
-    let focus_names = slot.databases.read(cx).names().to_vec();
-    let cid_focus = conn_id.clone();
-    let exp_focus = explorer.clone();
     let cid_dbl = conn_id.clone();
     let exp_dbl = explorer.clone();
     let cid_disc = conn_id.clone();
     let exp_disc = explorer.clone();
-    let cid_conn = conn_id.clone();
-    let exp_conn = explorer.clone();
-    let cid_console = conn_id;
-    let exp_console = explorer;
+    let cid_conn = conn_id;
+    let exp_conn = explorer;
 
     ListItem::new(ix)
         .group("explorer-row")
@@ -2841,40 +2372,28 @@ fn render_connection_row(
                         .size_4()
                         .flex_shrink_0(),
                 )
-                .child(
-                    h_flex()
-                        .flex_1()
+                .child(h_flex().flex_1().min_w_0().truncate().child({
+                    // Hover shows where it points (the full file path for SQLite).
+                    let mut target = slot.config.display_target();
+                    if !connected && !connecting {
+                        if !target.is_empty() {
+                            target.push('\n');
+                        }
+                        target.push_str("Double-click to connect");
+                    }
+                    let target: SharedString = target.into();
+                    div()
+                        .id(SharedString::from(format!("conn-name-{}", slot.config.id)))
                         .min_w_0()
                         .truncate()
-                        .child({
-                            // Hover shows where it points (the full file path for SQLite).
-                            let target: SharedString = slot.config.display_target().into();
-                            div()
-                                .id(SharedString::from(format!("conn-name-{}", slot.config.id)))
-                                .min_w_0()
-                                .truncate()
-                                .when(!target.is_empty(), |this| {
-                                    this.tooltip(move |window, cx| {
-                                        gpui_kit::component::tooltip::Tooltip::new(target.clone())
-                                            .build(window, cx)
-                                    })
-                                })
-                                .child(slot.config.display_name())
+                        .when(!target.is_empty(), |this| {
+                            this.tooltip(move |window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(target.clone())
+                                    .build(window, cx)
+                            })
                         })
-                        // Keep the focused database visible: the tree below
-                        // starts at its schemas, so its name is nowhere else.
-                        // A click switches this connection's database in place.
-                        .when_some(focused_db, |this, db| {
-                            this.child(focus_switcher(
-                                ix,
-                                &cid_focus,
-                                db,
-                                focus_names,
-                                exp_focus,
-                                cx,
-                            ))
-                        }),
-                )
+                        .child(slot.config.display_name())
+                }))
                 .when(slot.config.read_only, |this| {
                     this.child(
                         div()
@@ -2899,26 +2418,6 @@ fn render_connection_row(
                             .gap_0p5()
                             .invisible()
                             .group_hover("explorer-row", |s| s.visible())
-                            .child(
-                                Button::new(("conn-console", ix))
-                                    .cursor_pointer()
-                                    .xsmall()
-                                    .ghost()
-                                    .icon(IconName::Plus)
-                                    .tooltip("New Console on this connection")
-                                    .on_click(move |_, _, cx| {
-                                        cx.stop_propagation();
-                                        let cid = cid_console.clone();
-                                        exp_console
-                                            .update(cx, |_, cx| {
-                                                cx.emit(ExplorerEvent::NewConsole {
-                                                    conn_id: cid,
-                                                    database: None,
-                                                })
-                                            })
-                                            .ok();
-                                    }),
-                            )
                             .child(
                                 Button::new(("conn-disconnect", ix))
                                     .cursor_pointer()
@@ -2977,7 +2476,6 @@ fn render_connection_row(
                         e.active_conn = Some(cid.clone());
                         e.active_db = None;
                         e.active_table = None;
-                        e.picker_dirty = true;
                         cx.emit(ExplorerEvent::SelectConnection(cid));
                         e.rebuild(cx);
                     })

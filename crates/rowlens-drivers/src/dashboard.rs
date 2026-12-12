@@ -1,6 +1,6 @@
 //! Server Dashboard data models, SQL builders, and time-series rate tracking.
 //!
-//! Models the PGAdmin4 Server Dashboard across PostgreSQL, MySQL/MariaDB, and
+//! Server dashboard metrics across PostgreSQL, MySQL/MariaDB, and
 //! SQLite:
 //! - Real-time metrics snapshots & per-second rate history (Sessions,
 //!   Transactions/s, Tuples In/Out, Block I/O, Cache Hit Ratio).

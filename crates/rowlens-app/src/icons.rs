@@ -82,7 +82,6 @@ pub const TABLE: IconName = IconName::Table;
 pub const VIEW: IconName = IconName::ScanEye;
 pub const MATERIALIZED_VIEW: IconName = IconName::Layers;
 /// "All databases" in the focus pickers: every database of a connection.
-pub const ALL_DATABASES: IconName = IconName::Layers;
 pub const ROUTINE: IconName = IconName::SquareFunction;
 pub const SEQUENCE: IconName = IconName::Hash;
 pub const TRIGGER: IconName = IconName::Zap;

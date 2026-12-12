@@ -74,7 +74,7 @@ pub fn apply_appearance(window: &mut Window, cx: &mut App) {
         theme.font_size = px(appearance.ui_font_size);
         theme.mono_font_size = px(appearance.editor_font_size);
         theme.mono_font_family = if appearance.editor_font_family.is_empty() {
-            // Bundled, like DataGrip's default editor font.
+            // Bundled editor font.
             crate::assets::APP_FONT.into()
         } else {
             appearance.editor_font_family.clone().into()

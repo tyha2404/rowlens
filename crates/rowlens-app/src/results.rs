@@ -1342,7 +1342,7 @@ impl ResultsPanel {
         let data = &table.delegate().data;
         let fetched = data.visible_len();
         let text = match table.selected_range() {
-            // Several cells (drag, shift-click, Ctrl+A): a block as TSV, like DataGrip.
+            // Several cells (drag, shift-click, Ctrl+A): a block as TSV.
             Some((rows, cols)) => {
                 let (columns, block) = range_block(data, rows, cols);
                 if block.is_empty() {
