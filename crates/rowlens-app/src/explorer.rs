@@ -252,8 +252,11 @@ impl Explorer {
         let search =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search tables, databases…"));
         let subscriptions = vec![
-            crate::live_input::on_text_change(&search, window, cx, |this, _, _, cx| {
-                this.rebuild(cx)
+            crate::live_input::on_text_change(&search, window, cx, |this, input, _, cx| {
+                this.rebuild(cx);
+                if input.read(cx).value().trim().is_empty() {
+                    this.scroll_to_active_db(cx);
+                }
             }),
             cx.subscribe_in(
                 &search,
@@ -508,8 +511,14 @@ impl Explorer {
             return false;
         };
         match (tag, parts) {
-            ("d", ["d", conn_id, db]) => {
+            ("d" | "x", ["d" | "x", conn_id, db]) => {
                 *conn_id == active_conn && self.active_db.as_deref() == Some(*db)
+            }
+            // A MySQL database is a schema node of the default session.
+            ("s", ["s", conn_id, "", name]) | ("X", ["X", conn_id, name]) => {
+                *conn_id == active_conn
+                    && self.active_table.is_none()
+                    && self.active_db.as_deref() == Some(*name)
             }
             ("t" | "v" | "m", ["t" | "v" | "m", conn_id, db, schema, table]) => {
                 if *conn_id != active_conn {
@@ -552,34 +561,52 @@ impl Explorer {
         self.search.update(cx, |s, cx| s.focus(window, cx));
     }
 
-    /// Show `database` of `conn_id` in the tree: expand its connection and
-    /// the database, list it even when the database filter hides it, clear
-    /// the search and scroll to its row.
-    fn reveal_database(
-        &mut self,
-        conn_id: String,
-        database: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// Make `database` of `conn_id` the active one, like a table: expand it,
+    /// list it even when the database filter hides it and highlight it. The
+    /// search text stays, and the database stays active once it is cleared.
+    fn reveal_database(&mut self, conn_id: String, database: String, cx: &mut Context<Self>) {
         self.active_conn = Some(conn_id.clone());
+        self.active_db = Some(database.clone());
+        self.active_table = None;
         if let Some(keep) = self.visible_dbs.get_mut(&conn_id) {
             keep.insert(database.clone());
         }
         let multi = self
             .slot(&conn_id)
             .is_some_and(|s| s.databases.read(cx).multi());
-        let id = if multi {
-            node_id('d', &[&conn_id, &database])
-        } else {
-            node_id('s', &[&conn_id, "", &database])
-        };
         self.expanded.insert(node_id('C', &[&conn_id]));
-        self.expanded.insert(id.clone());
-        self.search.update(cx, |s, cx| s.set_value("", window, cx));
+        if multi {
+            self.expanded.insert(node_id('d', &[&conn_id, &database]));
+            self.metadata(&conn_id, &database, cx);
+        } else {
+            self.expanded
+                .insert(node_id('s', &[&conn_id, "", &database]));
+        }
+        cx.emit(ExplorerEvent::SelectConnection(conn_id));
         self.rebuild(cx);
+        // With a search the tree is redrawn when it is cleared, and scrolls
+        // then; without one the database may be off-screen now.
+        if self.search.read(cx).value().trim().is_empty() {
+            self.scroll_to_active_db(cx);
+        }
+    }
+
+    /// Scroll the tree to the active database (after the search is cleared,
+    /// or once it is revealed).
+    fn scroll_to_active_db(&mut self, cx: &mut Context<Self>) {
+        let (Some(conn_id), Some(db)) = (self.active_conn.clone(), self.active_db.clone()) else {
+            return;
+        };
+        let multi = self
+            .slot(&conn_id)
+            .is_some_and(|s| s.databases.read(cx).multi());
+        let id = if multi {
+            node_id('d', &[&conn_id, &db])
+        } else {
+            node_id('s', &[&conn_id, "", &db])
+        };
         self.tree.update(cx, |tree, _| {
-            if let Some(ix) = tree.index_of(&SharedString::from(id.clone())) {
+            if let Some(ix) = tree.index_of(&SharedString::from(id)) {
                 tree.scroll_to_item(ix, gpui::ScrollStrategy::Center);
             }
         });
@@ -596,7 +623,7 @@ impl Explorer {
                 table,
             }) => self.open_table(conn_id, database, schema, table, window, cx),
             Some(Hit::Database { conn_id, database }) => {
-                self.reveal_database(conn_id, database, window, cx)
+                self.reveal_database(conn_id, database, cx)
             }
             Some(Hit::Connection(conn_id)) => cx.emit(ExplorerEvent::Connect(conn_id)),
             None => {}
@@ -2031,6 +2058,18 @@ impl Render for Explorer {
                             }
                             _ => None,
                         };
+                        // A database that already lists its matches: a click
+                        // while searching makes it the active one too.
+                        let searching = explorer
+                            .read_with(cx, |e, cx| !e.search.read(cx).value().trim().is_empty())
+                            .unwrap_or(false);
+                        let db_select = match parts.as_slice() {
+                            ["d", conn_id, name] | ["s", conn_id, "", name] if searching => {
+                                Some(((*conn_id).to_string(), (*name).to_string()))
+                            }
+                            _ => None,
+                        };
+                        let db_explorer = explorer.clone();
                         let is_active = explorer
                             .read_with(cx, |e, _| e.is_active_node(tag, &parts))
                             .unwrap_or(false);
@@ -2236,16 +2275,22 @@ impl Render for Explorer {
                                         .ok();
                                 })
                             })
+                            .when_some(db_select, |this, (conn_id, name)| {
+                                this.cursor_pointer().on_click(move |event, _, cx| {
+                                    if event.click_count() == 1 {
+                                        db_explorer
+                                            .update(cx, |e, cx| {
+                                                e.reveal_database(conn_id.clone(), name.clone(), cx)
+                                            })
+                                            .ok();
+                                    }
+                                })
+                            })
                             .when_some(jump, |this, (conn_id, name)| {
-                                this.cursor_pointer().on_click(move |_, window, cx| {
+                                this.cursor_pointer().on_click(move |_, _, cx| {
                                     select_explorer
                                         .update(cx, |e, cx| {
-                                            e.reveal_database(
-                                                conn_id.clone(),
-                                                name.clone(),
-                                                window,
-                                                cx,
-                                            )
+                                            e.reveal_database(conn_id.clone(), name.clone(), cx)
                                         })
                                         .ok();
                                 })

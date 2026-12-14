@@ -146,6 +146,60 @@ impl Metadata {
             .collect()
     }
 
+    /// Comments, defaults, indexes and CHECK rules of the introspected
+    /// schemas, for the AI schema context.
+    pub fn ai_table_details(&self) -> Vec<rowlens_sql::AiTableDetail> {
+        use rowlens_meta::ConstraintKind;
+        let mut out = Vec::new();
+        for (schema, state) in &self.objects {
+            let ObjectsState::Ready(objects) = state else {
+                continue;
+            };
+            for t in &objects.tables {
+                let first_of_index = |col: &str| {
+                    t.indexes
+                        .iter()
+                        .any(|i| !i.unique && i.columns.first().is_some_and(|c| c == col))
+                };
+                let unique = |col: &str| {
+                    t.indexes
+                        .iter()
+                        .any(|i| i.unique && i.columns.len() == 1 && i.columns[0] == col)
+                        || t.constraints.iter().any(|c| {
+                            matches!(&c.kind, ConstraintKind::Unique { columns }
+                                if columns.len() == 1 && columns[0] == col)
+                        })
+                };
+                out.push(rowlens_sql::AiTableDetail {
+                    schema: schema.clone(),
+                    table: t.name.clone(),
+                    comment: t.comment.clone(),
+                    columns: t
+                        .columns
+                        .iter()
+                        .map(|c| rowlens_sql::AiColumnDetail {
+                            name: c.name.clone(),
+                            comment: c.comment.clone(),
+                            default: c.default.clone(),
+                            unique: unique(&c.name),
+                            indexed: first_of_index(&c.name),
+                            auto_increment: c.auto_increment,
+                        })
+                        .collect(),
+                    checks: t
+                        .constraints
+                        .iter()
+                        .filter_map(|c| match &c.kind {
+                            ConstraintKind::Check { expression } => Some(expression.clone()),
+                            _ => None,
+                        })
+                        .collect(),
+                });
+            }
+        }
+        out
+    }
+
     pub fn connection(&self) -> Option<Arc<dyn Connection>> {
         self.conn.clone()
     }

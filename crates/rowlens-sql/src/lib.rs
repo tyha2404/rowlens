@@ -21,8 +21,9 @@ mod split;
 mod write_target;
 
 pub use ai::{
-    AiForeignKey, AiSqlValidation, SchemaContext, build_focused_schema_context,
-    build_schema_context, validate_generated_sql,
+    AiColumnDetail, AiForeignKey, AiSqlValidation, AiTableDetail, SchemaContext,
+    build_detailed_schema_context, build_focused_schema_context, build_schema_context,
+    unknown_references, validate_generated_sql,
 };
 pub use analyze::{Analysis, StatementKind, TxControl, analyze, editable_source, source_table};
 pub use commands::{

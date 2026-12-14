@@ -5,8 +5,9 @@
 //! its own conversation, so follow-up questions keep their context and
 //! switching database switches conversation. Before a question is sent the
 //! schemas of that database are loaded; only metadata (tables, columns,
-//! keys) is sent, never row data, and the tables most relevant to the
-//! conversation are picked when the database is large.
+//! keys) and the console's statement are sent, never query results, and
+//! the tables most relevant to the conversation are picked when the
+//! database is large.
 //!
 //! Answers stream in. Generated SQL is shown with its safety check and only
 //! is only offered with a Copy button: the user pastes it into a console
@@ -15,37 +16,49 @@
 use crate::pointer::PointerExt as _;
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use futures::channel::mpsc;
 use futures::{FutureExt as _, StreamExt as _};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::select::{SearchableVec, SelectState};
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, IndexPath, Sizable as _, StyledExt as _,
-    WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, IndexPath, Selectable as _, Sizable as _,
+    StyledExt as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rowlens_ai::{AiConfig, AiContext, AiError, AiProvider, Answer, Exchange, Task as AiTask};
-use rowlens_config::{AiProviderChoice, shared_secret_store};
+use rowlens_config::{
+    AiChatStore, AiProviderChoice, SavedChat, SavedTurn, new_id, shared_secret_store,
+};
 use rowlens_core::{DriverKind, Environment, Error};
-use rowlens_sql::{AiSqlValidation, Catalog, Dialect, SchemaContext};
+use rowlens_sql::{AiForeignKey, AiSqlValidation, AiTableDetail, Catalog, Dialect, SchemaContext};
 
 use crate::connection_manager::Choice;
+use crate::console::ConsoleTab;
 use crate::explorer::is_system_schema;
 use crate::metadata::MetaStatus;
 use crate::settings::settings;
 use crate::tools::ToolContext;
 
 /// Tables sent with a question at most.
-const MAX_CONTEXT_TABLES: usize = 150;
+const MAX_CONTEXT_TABLES: usize = 300;
+/// Size of the schema text sent with a question (about 7k tokens).
+const MAX_CONTEXT_CHARS: usize = 30_000;
+/// How long a question waits for comments, indexes and CHECK rules once the
+/// columns are known (they are optional).
+const DETAIL_WAIT: Duration = Duration::from_secs(6);
 /// How long a question waits for the database's schemas to load.
 const SCHEMA_WAIT: Duration = Duration::from_secs(15);
+/// Schemas whose details (comments, indexes, CHECK rules) a question loads
+/// at most: each one is a full introspection on the server.
+const MAX_DETAIL_SCHEMAS: usize = 4;
 /// Earlier text that steers the choice of tables (question and SQL of the
 /// last turns).
 const HINT_TURNS: usize = 3;
@@ -127,6 +140,27 @@ impl AiMode {
         AiMode::ToSqlite,
     ];
 
+    /// Stable name stored with a saved conversation.
+    fn key(self) -> &'static str {
+        match self {
+            AiMode::Generate => "generate",
+            AiMode::Explain => "explain",
+            AiMode::Fix => "fix",
+            AiMode::Optimize => "optimize",
+            AiMode::ReviewSafety => "review",
+            AiMode::ToPostgres => "to_postgres",
+            AiMode::ToMySql => "to_mysql",
+            AiMode::ToSqlite => "to_sqlite",
+        }
+    }
+
+    fn from_key(key: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|m| m.key() == key)
+            .unwrap_or(AiMode::Generate)
+    }
+
     fn label(self) -> &'static str {
         match self {
             AiMode::Generate => "Ask / write SQL",
@@ -195,6 +229,10 @@ struct Turn {
     answer: String,
     sql: Option<String>,
     validation: Option<AiSqlValidation>,
+    /// Tables and columns of the SQL that the database does not have.
+    unknown: Vec<String>,
+    /// `unknown` was computed against a loaded catalog.
+    catalog_checked: bool,
     model: Option<String>,
     /// Why the answer failed.
     failed: Option<String>,
@@ -203,12 +241,91 @@ struct Turn {
     tables: (usize, usize),
 }
 
-#[derive(Default)]
+/// A chat about one database of one connection, kept on disk.
 struct Conversation {
+    id: String,
+    title: String,
+    /// Connection + database (see [`AiChat::key`]).
+    scope: String,
+    created: i64,
+    updated: i64,
+    pinned: bool,
     turns: Vec<Turn>,
 }
 
+const SCOPE_SEP: char = '\u{1f}';
+
+fn now_ms() -> i64 {
+    rowlens_config::HistoryEntry::now_ms()
+}
+
 impl Conversation {
+    fn from_saved(c: SavedChat) -> Self {
+        Self {
+            scope: format!("{}{SCOPE_SEP}{}", c.connection_id, c.database),
+            id: c.id,
+            title: c.title,
+            created: c.created,
+            updated: c.updated,
+            pinned: c.pinned,
+            turns: c
+                .turns
+                .into_iter()
+                .map(|t| Turn {
+                    mode: AiMode::from_key(&t.mode),
+                    question: t.question,
+                    error_text: t.error_text,
+                    sent: t.sent,
+                    answer: t.answer,
+                    sql: t.sql,
+                    validation: None,
+                    unknown: Vec::new(),
+                    catalog_checked: false,
+                    model: t.model,
+                    failed: t.failed,
+                    running: false,
+                    tables: (t.tables_sent, t.tables_total),
+                })
+                .collect(),
+        }
+    }
+
+    /// What is stored: finished turns only (an answer still streaming is not).
+    fn to_saved(&self) -> SavedChat {
+        let (connection_id, database) = self
+            .scope
+            .split_once(SCOPE_SEP)
+            .map_or((String::new(), String::new()), |(a, b)| {
+                (a.to_owned(), b.to_owned())
+            });
+        SavedChat {
+            id: self.id.clone(),
+            title: self.title.clone(),
+            connection_id,
+            database,
+            created: self.created,
+            updated: self.updated,
+            pinned: self.pinned,
+            turns: self
+                .turns
+                .iter()
+                .filter(|t| !t.running)
+                .map(|t| SavedTurn {
+                    mode: t.mode.key().to_owned(),
+                    question: t.question.clone(),
+                    error_text: t.error_text.clone(),
+                    sent: t.sent.clone(),
+                    answer: t.answer.clone(),
+                    sql: t.sql.clone(),
+                    model: t.model.clone(),
+                    failed: t.failed.clone(),
+                    tables_sent: t.tables.0,
+                    tables_total: t.tables.1,
+                })
+                .collect(),
+        }
+    }
+
     /// Finished turns, for the next request.
     fn history(&self) -> Vec<Exchange> {
         self.turns
@@ -238,7 +355,8 @@ impl Conversation {
 
 /// The running request: which conversation and turn it fills.
 struct Running {
-    key: String,
+    /// Id of the conversation.
+    chat: String,
     turn: usize,
     _task: Task<()>,
 }
@@ -247,7 +365,24 @@ pub struct AiChat {
     ctx: Option<ToolContext>,
     /// Database the active console works in (`None`: the default).
     database: Option<String>,
-    conversations: HashMap<String, Conversation>,
+    /// The console the assistant was opened from: its statement is what
+    /// "this query" means.
+    console: Option<Entity<ConsoleTab>>,
+    conversations: Vec<Conversation>,
+    /// The conversation shown for each scope (`None`: a new one is started
+    /// with the next question). A scope that is absent shows its latest.
+    active: HashMap<String, Option<String>>,
+    store: AiChatStore,
+    /// Number of the newest snapshot handed to a writer: only that one is
+    /// written (older writes still waiting are skipped).
+    save_generation: Arc<AtomicU64>,
+    /// One write of `ai_chats.json` at a time (they share its `.tmp` file).
+    save_lock: Arc<std::sync::Mutex<()>>,
+    /// The list of earlier conversations is open instead of the chat.
+    list_open: bool,
+    filter: Entity<InputState>,
+    /// "Delete all" was clicked once and waits for its confirmation.
+    confirm_delete_all: bool,
     mode: Entity<SelectState<SearchableVec<Choice<AiMode>>>>,
     input: Entity<TextareaState>,
     error: Entity<TextareaState>,
@@ -272,6 +407,7 @@ impl AiChat {
                 .submit_on_enter(true)
                 .auto_grow(2, 10)
         });
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Search chats…"));
         let error = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(1, 4)
@@ -284,11 +420,32 @@ impl AiChat {
                 }
             }),
             cx.observe(&mode, |_, _, cx| cx.notify()),
+            crate::live_input::on_text_change(&filter, window, cx, |_, _, _, cx| cx.notify()),
         ];
+        // A damaged file stays untouched (`.bak` copy): chats of this run
+        // are then kept in memory only.
+        let store = AiChatStore::load_default().unwrap_or_else(|e| {
+            tracing::warn!("AI chats not loaded: {e}");
+            AiChatStore::in_memory()
+        });
+        let conversations = store
+            .list()
+            .into_iter()
+            .cloned()
+            .map(Conversation::from_saved)
+            .collect();
         Self {
             ctx: None,
             database: None,
-            conversations: HashMap::new(),
+            console: None,
+            conversations,
+            active: HashMap::new(),
+            store,
+            save_generation: Arc::new(AtomicU64::new(0)),
+            save_lock: Arc::new(std::sync::Mutex::new(())),
+            list_open: false,
+            filter,
+            confirm_delete_all: false,
             mode,
             input,
             error,
@@ -304,6 +461,7 @@ impl AiChat {
         &mut self,
         ctx: Option<ToolContext>,
         database: Option<String>,
+        console: Option<Entity<ConsoleTab>>,
         cx: &mut Context<Self>,
     ) {
         let same_source = match (&self.ctx, &ctx) {
@@ -314,13 +472,16 @@ impl AiChat {
         if !same_source {
             // A request for the old connection is dropped with it.
             self.running = None;
-            self.conversations.retain(|_, c| {
-                c.turns.iter_mut().for_each(|t| t.running = false);
-                true
-            });
+            for t in self.conversations.iter_mut().flat_map(|c| &mut c.turns) {
+                t.running = false;
+            }
         }
         self.ctx = ctx;
         self.database = database;
+        self.console = console;
+        self.list_open = false;
+        self.confirm_delete_all = false;
+        self.revalidate(cx);
         cx.notify();
     }
 
@@ -434,10 +595,10 @@ impl AiChat {
         if self.running.is_some() {
             return;
         }
-        let Some(key) = self.key(cx) else {
+        let Some(id) = self.active_id(cx) else {
             return;
         };
-        let Some(conversation) = self.conversations.get_mut(&key) else {
+        let Some(conversation) = self.chat_mut(&id) else {
             return;
         };
         if turn >= conversation.turns.len() {
@@ -469,6 +630,7 @@ impl AiChat {
             database: None,
             schema: String::new(),
             production,
+            editor_sql: None,
         };
         if let Err(e) = rowlens_ai::check_allowed(
             &AiConfig {
@@ -481,8 +643,13 @@ impl AiChat {
             return false;
         }
 
+        let task_text = text.clone();
         let task = mode.task(text.clone(), error_text.clone());
-        let conversation = self.conversations.entry(key.clone()).or_default();
+        let chat_id = self.chat_for_question(&key, &text, cx);
+        let Some(conversation) = self.chat_mut(&chat_id) else {
+            return false;
+        };
+        conversation.updated = now_ms();
         let history = conversation.history();
         let hints = conversation.hints(&text);
         conversation.turns.push(Turn {
@@ -493,6 +660,8 @@ impl AiChat {
             answer: String::new(),
             sql: None,
             validation: None,
+            unknown: Vec::new(),
+            catalog_checked: false,
             model: None,
             failed: None,
             running: true,
@@ -502,11 +671,21 @@ impl AiChat {
         self.scroll.scroll_to_bottom();
         cx.notify();
 
+        let send_schema = settings(cx).ai.send_schema;
+        // The statement in the editor, unless it is what is being asked
+        // about. It may hold literal values, so it goes with the schema
+        // context and is not sent when that is turned off.
+        let editor_sql = send_schema
+            .then_some(self.console.as_ref())
+            .flatten()
+            .and_then(|c| c.read(cx).current_statement(cx))
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty() && *s != task_text.trim())
+            .map(|s| s.chars().take(4000).collect::<String>());
         let database = self.database.clone();
         let database_name = self.database_name(cx);
         let kind = ctx.kind();
-        let send_schema = settings(cx).ai.send_schema;
-        let task_key = key.clone();
+        let task_key = chat_id.clone();
         let job = cx.spawn_in(window, async move |this, cx| {
             // 1. The database's schemas, loaded if needed.
             let schema = if send_schema {
@@ -519,6 +698,7 @@ impl AiChat {
                 database: Some(database_name),
                 schema: schema.text.clone(),
                 production,
+                editor_sql,
             };
             let sent = rowlens_ai::build_prompt(&task, &ai_ctx, &history).user;
             this.update(cx, |this, cx| {
@@ -561,15 +741,229 @@ impl AiChat {
                 .ok();
         });
         self.running = Some(Running {
-            key,
+            chat: chat_id,
             turn,
             _task: job,
         });
         true
     }
 
-    fn turn_mut(&mut self, key: &str, turn: usize) -> Option<&mut Turn> {
-        self.conversations.get_mut(key)?.turns.get_mut(turn)
+    fn chat_mut(&mut self, id: &str) -> Option<&mut Conversation> {
+        self.conversations.iter_mut().find(|c| c.id == id)
+    }
+
+    fn turn_mut(&mut self, chat: &str, turn: usize) -> Option<&mut Turn> {
+        self.chat_mut(chat)?.turns.get_mut(turn)
+    }
+
+    /// The id of the conversation shown for the current scope: the one
+    /// picked, else the latest of the scope (`None`: a new chat).
+    fn active_id(&self, cx: &App) -> Option<String> {
+        let key = self.key(cx)?;
+        match self.active.get(&key) {
+            Some(choice) => choice.clone(),
+            None => self
+                .conversations
+                .iter()
+                .filter(|c| c.scope == key)
+                .max_by_key(|c| c.updated)
+                .map(|c| c.id.clone()),
+        }
+    }
+
+    /// The conversation a question is added to; a new one when none is
+    /// active.
+    fn chat_for_question(&mut self, key: &str, text: &str, cx: &App) -> String {
+        if let Some(id) = self.active_id(cx)
+            && self.conversations.iter().any(|c| c.id == id)
+        {
+            return id;
+        }
+        let now = now_ms();
+        let id = new_id();
+        self.conversations.push(Conversation {
+            id: id.clone(),
+            title: SavedChat::title_from(text),
+            scope: key.to_owned(),
+            created: now,
+            updated: now,
+            pinned: false,
+            turns: Vec::new(),
+        });
+        self.active.insert(key.to_owned(), Some(id.clone()));
+        id
+    }
+
+    /// Check the SQL of answers: read-only or not, and whether it names
+    /// tables or columns the database does not have.
+    /// Only the current scope's chats: the others belong to another
+    /// connection or database, with another dialect and catalog.
+    fn revalidate(&mut self, cx: &App) {
+        let Some(key) = self.key(cx) else { return };
+        let Some(ctx) = &self.ctx else { return };
+        let dialect = ctx.dialect();
+        let catalog = ctx
+            .databases
+            .read(cx)
+            .existing(self.database.as_deref())
+            .map(|m| m.read(cx).catalog())
+            .filter(|c| c.schemas.iter().any(|s| s.tables.is_some()));
+        let turns = self
+            .conversations
+            .iter_mut()
+            .filter(|c| c.scope == key)
+            .flat_map(|c| &mut c.turns);
+        for t in turns {
+            if t.running {
+                continue;
+            }
+            let Some(sql) = &t.sql else { continue };
+            if t.validation.is_none() {
+                t.validation = Some(rowlens_sql::validate_generated_sql(sql, dialect));
+            }
+            // Checked again once the catalog has loaded.
+            if !t.catalog_checked
+                && let Some(catalog) = &catalog
+            {
+                t.unknown = rowlens_sql::unknown_references(sql, dialect, catalog);
+                t.catalog_checked = true;
+            }
+        }
+    }
+
+    /// Write the conversation to disk (when saving is on) after a change.
+    /// With saving off nothing new is written, not even to a chat saved
+    /// earlier; only removals still reach the disk.
+    fn persist(&mut self, id: &str, cx: &mut Context<Self>) {
+        let save = settings(cx).ai.save_chats;
+        match self.conversations.iter().find(|c| c.id == id) {
+            Some(c) if !c.turns.is_empty() => {
+                if !save {
+                    return;
+                }
+                self.store.upsert(c.to_saved());
+            }
+            _ => {
+                self.store.remove(id);
+            }
+        }
+        self.write_store(cx);
+    }
+
+    fn write_store(&self, cx: &mut Context<Self>) {
+        let store = self.store.clone();
+        let generation = self.save_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let latest = self.save_generation.clone();
+        let lock = self.save_lock.clone();
+        cx.background_spawn(async move {
+            let save = move || {
+                let _one_at_a_time = lock.lock().unwrap_or_else(|e| e.into_inner());
+                // A newer snapshot is on its way: it is the one to write.
+                if latest.load(Ordering::SeqCst) != generation {
+                    return Ok(());
+                }
+                store.save()
+            };
+            match crate::runtime::blocking(save).await {
+                Ok(Err(e)) => tracing::warn!("AI chats not saved: {e}"),
+                Err(e) => tracing::warn!("AI chats not saved: {e}"),
+                Ok(Ok(())) => {}
+            }
+        })
+        .detach();
+    }
+
+    /// Start a new chat for the current scope (saved with its first question).
+    fn new_chat(&mut self, cx: &mut Context<Self>) {
+        if let Some(key) = self.key(cx) {
+            self.active.insert(key, None);
+        }
+        self.list_open = false;
+        cx.notify();
+    }
+
+    fn open_chat(&mut self, id: String, cx: &mut Context<Self>) {
+        if let Some(key) = self.key(cx) {
+            self.active.insert(key, Some(id));
+        }
+        self.list_open = false;
+        self.scroll.scroll_to_bottom();
+        cx.notify();
+    }
+
+    fn toggle_list(&mut self, cx: &mut Context<Self>) {
+        self.list_open = !self.list_open;
+        self.confirm_delete_all = false;
+        cx.notify();
+    }
+
+    fn delete_chat(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.forget_chat(id);
+        self.write_store(cx);
+        cx.notify();
+    }
+
+    /// Drop a conversation from memory and from the store, without writing.
+    fn forget_chat(&mut self, id: &str) {
+        if self.running.as_ref().is_some_and(|r| r.chat == id) {
+            self.running = None;
+        }
+        self.conversations.retain(|c| c.id != id);
+        self.store.remove(id);
+    }
+
+    /// Every conversation of the current database.
+    fn delete_all(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = self.key(cx) else { return };
+        let ids: Vec<String> = self
+            .conversations
+            .iter()
+            .filter(|c| c.scope == key)
+            .map(|c| c.id.clone())
+            .collect();
+        for id in &ids {
+            self.forget_chat(id);
+        }
+        // One write for all of them.
+        self.write_store(cx);
+        self.active.insert(key, None);
+        self.confirm_delete_all = false;
+        cx.notify();
+    }
+
+    fn delete_turn(&mut self, id: &str, turn: usize, cx: &mut Context<Self>) {
+        // The running request fills its turn by index: removing an earlier
+        // turn would move it.
+        if self.running.as_ref().is_some_and(|r| r.chat == id) {
+            return;
+        }
+        let Some(c) = self.chat_mut(id) else { return };
+        if turn >= c.turns.len() || c.turns[turn].running {
+            return;
+        }
+        c.turns.remove(turn);
+        let empty = c.turns.is_empty();
+        if empty {
+            self.delete_chat(id, cx);
+        } else {
+            self.persist(id, cx);
+        }
+        cx.notify();
+    }
+
+    fn toggle_pin(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(c) = self.chat_mut(id) {
+            c.pinned = !c.pinned;
+            self.persist(id, cx);
+        }
+        cx.notify();
+    }
+
+    fn copy_chat(&self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(c) = self.conversations.iter().find(|c| c.id == id) {
+            cx.write_to_clipboard(ClipboardItem::new_string(c.to_saved().to_markdown()));
+            window.push_notification(Notification::info("Conversation copied as Markdown"), cx);
+        }
     }
 
     fn append(&mut self, key: &str, turn: usize, text: &str, cx: &mut Context<Self>) {
@@ -593,7 +987,10 @@ impl AiChat {
                 Ok(answer) => {
                     t.answer = answer.text;
                     t.sql = answer.sql;
-                    t.validation = answer.validation;
+                    // Checked again by `revalidate` (it also compares the
+                    // names with the schema).
+                    t.validation = None;
+                    t.catalog_checked = false;
                     t.model = answer.model;
                 }
                 Err(e) => {
@@ -603,28 +1000,21 @@ impl AiChat {
             }
         }
         self.running = None;
+        self.revalidate(cx);
+        self.persist(key, cx);
         self.scroll.scroll_to_bottom();
         cx.notify();
     }
 
     fn stop(&mut self, cx: &mut Context<Self>) {
         if let Some(running) = self.running.take()
-            && let Some(t) = self.turn_mut(&running.key, running.turn)
+            && let Some(t) = self.turn_mut(&running.chat, running.turn)
         {
             t.running = false;
             if t.answer.is_empty() {
                 t.failed = Some("Stopped.".into());
             }
-        }
-        cx.notify();
-    }
-
-    fn clear(&mut self, cx: &mut Context<Self>) {
-        if let Some(key) = self.key(cx) {
-            if self.running.as_ref().is_some_and(|r| r.key == key) {
-                self.running = None;
-            }
-            self.conversations.remove(&key);
+            self.persist(&running.chat.clone(), cx);
         }
         cx.notify();
     }
@@ -681,31 +1071,76 @@ async fn load_schema_context(
             (!pending).then(|| (catalog, scope, m.ai_foreign_keys()))
         });
         if let Some((catalog, scope, fks)) = ready {
-            let scope: Vec<&str> = scope.iter().map(String::as_str).collect();
-            return rowlens_sql::build_focused_schema_context(
-                &catalog,
-                &scope,
-                &fks,
-                hints,
-                MAX_CONTEXT_TABLES,
-            );
+            // A first pass without details tells which schemas the chosen
+            // tables are in: only those have their details loaded.
+            let first = build_context(&catalog, &scope, &fks, Vec::new(), hints, cx).await;
+            let wanted: Vec<String> = first.schemas.into_iter().take(MAX_DETAIL_SCHEMAS).collect();
+            // Comments, defaults, indexes and CHECK rules, when they arrive
+            // in time.
+            let detail_deadline = Instant::now() + DETAIL_WAIT;
+            let details = loop {
+                let done = meta.update(cx, |m, cx| {
+                    let mut pending = false;
+                    for s in &wanted {
+                        match m.objects(s) {
+                            None => {
+                                m.ensure_objects(s, cx);
+                                pending = true;
+                            }
+                            Some(crate::metadata::ObjectsState::Loading(_)) => pending = true,
+                            _ => {}
+                        }
+                    }
+                    !pending
+                });
+                if done || Instant::now() >= detail_deadline {
+                    break meta.read_with(cx, |m, _| m.ai_table_details());
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(150))
+                    .await;
+            };
+            return build_context(&catalog, &scope, &fks, details, hints, cx).await;
         }
         if Instant::now() >= deadline {
             // Send what is loaded so far rather than nothing.
             let (catalog, fks) = meta.read_with(cx, |m, _| (m.catalog(), m.ai_foreign_keys()));
-            let scope: Vec<&str> = only.as_deref().into_iter().collect();
-            return rowlens_sql::build_focused_schema_context(
-                &catalog,
-                &scope,
-                &fks,
-                hints,
-                MAX_CONTEXT_TABLES,
-            );
+            let scope: Vec<String> = only.clone().into_iter().collect();
+            return build_context(&catalog, &scope, &fks, Vec::new(), hints, cx).await;
         }
         cx.background_executor()
             .timer(Duration::from_millis(150))
             .await;
     }
+}
+
+/// [`rowlens_sql::build_detailed_schema_context`] off the UI thread: on a
+/// large catalog it takes a while.
+async fn build_context(
+    catalog: &Arc<Catalog>,
+    scope: &[String],
+    fks: &[AiForeignKey],
+    details: Vec<AiTableDetail>,
+    hints: &str,
+    cx: &mut AsyncWindowContext,
+) -> SchemaContext {
+    let catalog = catalog.clone();
+    let scope = scope.to_vec();
+    let fks = fks.to_vec();
+    let hints = hints.to_owned();
+    cx.background_spawn(async move {
+        let scope: Vec<&str> = scope.iter().map(String::as_str).collect();
+        rowlens_sql::build_detailed_schema_context(
+            &catalog,
+            &scope,
+            &fks,
+            &details,
+            &hints,
+            MAX_CONTEXT_TABLES,
+            MAX_CONTEXT_CHARS,
+        )
+    })
+    .await
 }
 
 /// A sentence the user can act on, from a raw request error.
@@ -727,14 +1162,18 @@ fn friendly_error(raw: &str) -> String {
 
 impl Render for AiChat {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Names are compared with the schema once it has loaded.
+        self.revalidate(cx);
         let theme = cx.theme().clone();
         let enabled = settings(cx).ai.enabled;
         let connected = self.ctx.is_some();
         let database = self.database_name(cx);
         let mode = self.mode(cx);
         let running = self.running.is_some();
-        let key = self.key(cx);
-        let conversation = key.as_ref().and_then(|k| self.conversations.get(k));
+        let active_id = self.active_id(cx);
+        let conversation = active_id
+            .as_ref()
+            .and_then(|id| self.conversations.iter().find(|c| &c.id == id));
         let has_turns = conversation.is_some_and(|c| !c.turns.is_empty());
         let can_send = enabled && connected && !running;
 
@@ -748,11 +1187,11 @@ impl Render for AiChat {
         // Header: what the assistant talks about.
         let context_line: SharedString = match conversation.and_then(|c| c.turns.last()) {
             Some(t) if t.tables.1 > 0 => format!(
-                "{} of {} tables sent · schema only, never row data",
+                "{} of {} tables sent · schema only, never query results",
                 t.tables.0, t.tables.1
             )
             .into(),
-            _ => "Only schema metadata is sent, never row data".into(),
+            _ => "Only schema metadata is sent, never query results".into(),
         };
         let header = v_flex()
             .px_3()
@@ -773,15 +1212,46 @@ impl Render for AiChat {
                     )
                     .child(div().flex_1())
                     .child(
+                        Button::new("ai-new")
+                            .cursor_pointer()
+                            .xsmall()
+                            .ghost()
+                            .icon(IconName::Plus)
+                            .tooltip("New chat")
+                            .disabled(!connected)
+                            .pointer_if(connected)
+                            .on_click(cx.listener(|this, _, _, cx| this.new_chat(cx))),
+                    )
+                    .child(
+                        Button::new("ai-history")
+                            .cursor_pointer()
+                            .xsmall()
+                            .ghost()
+                            .icon(IconName::Clock)
+                            .tooltip("Earlier chats")
+                            .selected(self.list_open)
+                            .disabled(!connected)
+                            .pointer_if(connected)
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_list(cx))),
+                    )
+                    .child(
                         Button::new("ai-clear")
                             .cursor_pointer()
                             .xsmall()
                             .ghost()
-                            .icon(IconName::Delete)
-                            .tooltip("Clear this conversation")
+                            .icon(crate::icons::DELETE)
+                            .tooltip("Delete this chat")
                             .disabled(!has_turns)
                             .pointer_if(has_turns)
-                            .on_click(cx.listener(|this, _, _, cx| this.clear(cx))),
+                            .on_click({
+                                let id = active_id.clone();
+                                cx.listener(move |this, _, _, cx| {
+                                    if let Some(id) = &id {
+                                        this.delete_chat(id, cx);
+                                        this.new_chat(cx);
+                                    }
+                                })
+                            }),
                     )
                     .child(
                         Button::new("ai-close")
@@ -832,12 +1302,15 @@ impl Render for AiChat {
                 &theme,
                 cx,
             )
+        } else if self.list_open {
+            self.render_list(active_id.as_deref(), &theme, cx)
         } else if let Some(conversation) = conversation.filter(|c| !c.turns.is_empty()) {
+            let chat_id = conversation.id.clone();
             let turns: Vec<AnyElement> = conversation
                 .turns
                 .iter()
                 .enumerate()
-                .map(|(ix, t)| render_turn(ix, t, running, &theme, cx))
+                .map(|(ix, t)| render_turn(ix, &chat_id, t, running, &theme, cx))
                 .collect();
             div()
                 .id("ai-turns")
@@ -920,6 +1393,193 @@ impl Render for AiChat {
     }
 }
 
+impl AiChat {
+    /// The earlier chats of the current database: search, open, pin, copy,
+    /// delete.
+    fn render_list(
+        &self,
+        active: Option<&str>,
+        theme: &gpui_kit::component::theme::Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let key = self.key(cx).unwrap_or_default();
+        let needle = self.filter.read(cx).value().trim().to_lowercase();
+        let mut chats: Vec<&Conversation> = self
+            .conversations
+            .iter()
+            .filter(|c| c.scope == key && !c.turns.is_empty() && to_saved_contains(c, &needle))
+            .collect();
+        chats.sort_by_key(|c| (std::cmp::Reverse(c.pinned), std::cmp::Reverse(c.updated)));
+        let total = self.conversations.iter().filter(|c| c.scope == key).count();
+
+        let rows: Vec<AnyElement> = chats
+            .iter()
+            .enumerate()
+            .map(|(ix, c)| {
+                let id = c.id.clone();
+                let (open_id, pin_id, copy_id, del_id) =
+                    (id.clone(), id.clone(), id.clone(), id.clone());
+                let is_active = active == Some(c.id.as_str());
+                h_flex()
+                    .id(("ai-chat-row", ix))
+                    .gap_1()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .when(is_active, |el| el.bg(theme.secondary))
+                    .hover(|el| el.bg(theme.secondary))
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.open_chat(open_id.clone(), cx)),
+                    )
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().truncate().text_sm().child(c.title.clone()))
+                            .child(div().text_xs().text_color(theme.muted_foreground).child(
+                                format!(
+                                    "{} · {}",
+                                    crate::results::plural(c.turns.len(), "message"),
+                                    ago(c.updated)
+                                ),
+                            )),
+                    )
+                    .child(
+                        Button::new(("ai-pin", ix))
+                            .cursor_pointer()
+                            .xsmall()
+                            .ghost()
+                            .icon(if c.pinned {
+                                IconName::StarOff
+                            } else {
+                                IconName::Star
+                            })
+                            .tooltip(if c.pinned { "Unpin" } else { "Pin to the top" })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.toggle_pin(&pin_id, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new(("ai-copy-chat", ix))
+                            .cursor_pointer()
+                            .xsmall()
+                            .ghost()
+                            .icon(IconName::Copy)
+                            .tooltip("Copy the chat as Markdown")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.copy_chat(&copy_id, window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new(("ai-del-chat", ix))
+                            .cursor_pointer()
+                            .xsmall()
+                            .ghost()
+                            .icon(crate::icons::DELETE)
+                            .tooltip("Delete this chat")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.delete_chat(&del_id, cx)
+                            })),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+
+        let empty = rows.is_empty();
+        let confirm = self.confirm_delete_all;
+        v_flex()
+            .size_full()
+            .p_2()
+            .gap_2()
+            .child(Input::new(&self.filter).small())
+            .child(
+                div()
+                    .id("ai-chat-list")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(v_flex().gap_1().children(rows))
+                    .when(empty, |el| {
+                        el.child(
+                            div()
+                                .p_2()
+                                .text_sm()
+                                .text_color(theme.muted_foreground)
+                                .child(if total == 0 {
+                                    "No saved chats for this database yet."
+                                } else {
+                                    "No chat matches."
+                                }),
+                        )
+                    }),
+            )
+            .when(total > 0, |el| {
+                el.child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            Button::new("ai-delete-all")
+                                .cursor_pointer()
+                                .small()
+                                .ghost()
+                                .icon(crate::icons::DELETE)
+                                .label(if confirm {
+                                    "Click again to delete all"
+                                } else {
+                                    "Delete all chats"
+                                })
+                                .when(confirm, |b| b.danger())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if this.confirm_delete_all {
+                                        this.delete_all(cx);
+                                    } else {
+                                        this.confirm_delete_all = true;
+                                        cx.notify();
+                                    }
+                                })),
+                        )
+                        .when(confirm, |el| {
+                            el.child(
+                                Button::new("ai-delete-cancel")
+                                    .cursor_pointer()
+                                    .small()
+                                    .ghost()
+                                    .label("Cancel")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.confirm_delete_all = false;
+                                        cx.notify();
+                                    })),
+                            )
+                        }),
+                )
+            })
+            .into_any_element()
+    }
+}
+
+fn to_saved_contains(c: &Conversation, needle: &str) -> bool {
+    needle.is_empty()
+        || c.title.to_lowercase().contains(needle)
+        || c.turns.iter().any(|t| {
+            t.question.to_lowercase().contains(needle) || t.answer.to_lowercase().contains(needle)
+        })
+}
+
+/// "5 min ago", "3 h ago", "2 d ago".
+fn ago(ms: i64) -> String {
+    let secs = ((now_ms() - ms) / 1000).max(0);
+    match secs {
+        0..=59 => "just now".into(),
+        60..=3599 => format!("{} min ago", secs / 60),
+        3600..=86399 => format!("{} h ago", secs / 3600),
+        _ => format!("{} d ago", secs / 86400),
+    }
+}
+
 /// A centered message with an optional action, for the empty states.
 fn notice(
     text: &'static str,
@@ -943,6 +1603,7 @@ fn notice(
 
 fn render_turn(
     ix: usize,
+    chat_id: &str,
     t: &Turn,
     busy: bool,
     theme: &gpui_kit::component::theme::Theme,
@@ -997,7 +1658,15 @@ fn render_turn(
     };
 
     let verdict = t.validation.as_ref().map(|v| {
-        if !v.syntax_errors.is_empty() {
+        if !t.unknown.is_empty() {
+            (
+                format!(
+                    "⚠ not in this database: {}. The query may fail: check the names.",
+                    t.unknown.join(", ")
+                ),
+                theme.warning,
+            )
+        } else if !v.syntax_errors.is_empty() {
             (format!("⚠ {}", v.syntax_errors.join("; ")), theme.danger)
         } else if v.is_safe_to_preview {
             ("✓ read-only".to_string(), theme.success)
@@ -1059,12 +1728,32 @@ fn render_turn(
         .when(!(t.answer.is_empty() && !t.running), |el| el.child(answer))
         .children(actions)
         .children(failure)
-        .when_some(t.model.clone().filter(|_| !t.running), |el, model| {
+        .when(!t.running, |el| {
+            let id = chat_id.to_owned();
             el.child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(model),
+                h_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(t.model.clone().unwrap_or_default()),
+                    )
+                    .child(
+                        Button::new(("ai-del-turn", ix))
+                            .cursor_pointer()
+                            .xsmall()
+                            .ghost()
+                            .icon(crate::icons::DELETE)
+                            .tooltip("Delete this question and answer")
+                            .disabled(busy)
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.delete_turn(&id, ix, cx)),
+                            ),
+                    ),
             )
         })
         .into_any_element()

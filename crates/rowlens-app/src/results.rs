@@ -499,7 +499,7 @@ fn grid_menu(
 ) -> PopupMenu {
     let one = row.map_or(Target::Selection, Target::Row);
     let one_label = if row.is_some() {
-        "Copy row as"
+        "Copy row(s) as"
     } else {
         "Copy selection as"
     };
@@ -578,13 +578,18 @@ fn edit_menu(
     .item(item("Paste rows from clipboard", |p, s, _, w, cx| {
         p.paste_rows(s, w, cx)
     }))
-    .item(item("Duplicate row", |p, s, r, _, cx| {
-        p.duplicate_row(s, r, cx)
+    .item(item("Duplicate row(s)", |p, s, r, _, cx| {
+        let rows = p.target_rows(s, Some(r), cx);
+        p.duplicate_rows(s, rows, cx)
     }))
-    .item(item("Delete / restore row", |p, s, r, _, cx| {
-        p.toggle_delete_row(s, r, cx)
+    .item(item("Delete / restore row(s)", |p, s, r, _, cx| {
+        let rows = p.target_rows(s, Some(r), cx);
+        p.toggle_delete_rows(s, rows, cx)
     }))
-    .item(item("Revert row", |p, s, r, _, cx| p.revert_row(s, r, cx)))
+    .item(item("Revert row(s)", |p, s, r, _, cx| {
+        let rows = p.target_rows(s, Some(r), cx);
+        p.revert_rows(s, rows, cx)
+    }))
 }
 
 // ----- log --------------------------------------------------------------------
@@ -1395,6 +1400,11 @@ impl ResultsPanel {
         let options = self.export_options(set_ix, cx);
         let table = self.sets[set_ix].table.read(cx);
         let data = &table.delegate().data;
+        // A menu opened inside the selected block acts on the whole block.
+        let target = match (target, table.selected_range()) {
+            (Target::Row(r), Some((rows, _))) if rows.contains(&r) => Target::Selection,
+            (t, _) => t,
+        };
         if matches!(target, Target::Selection)
             && let Some((rows, cols)) = table.selected_range()
         {
@@ -1455,11 +1465,25 @@ impl ResultsPanel {
         &mut self,
         set_ix: usize,
         format: Format,
+        selected_only: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let options = self.export_options(set_ix, cx);
-        let snapshot = self.sets[set_ix].table.read(cx).delegate().data.snapshot();
+        let (columns, rows) = {
+            let data = &self.sets[set_ix].table.read(cx).delegate().data;
+            if selected_only {
+                let rows = self.target_rows(set_ix, None, cx);
+                let (Some(first), Some(last)) = (rows.first(), rows.last()) else {
+                    window.push_notification(Notification::warning("Select some rows first."), cx);
+                    return;
+                };
+                range_block(data, *first..*last + 1, 0..data.columns.len())
+            } else {
+                let snapshot = data.snapshot();
+                (snapshot.columns.clone(), snapshot.rows().cloned().collect())
+            }
+        };
         let base = self.sets[set_ix]
             .source_table
             .as_deref()
@@ -1488,13 +1512,7 @@ impl ResultsPanel {
                 .background_spawn(async move {
                     let file = std::fs::File::create(&target)?;
                     let mut out = std::io::BufWriter::new(file);
-                    let n = rowlens_export::write(
-                        &mut out,
-                        format,
-                        &snapshot.columns,
-                        snapshot.rows(),
-                        &options,
-                    )?;
+                    let n = rowlens_export::write(&mut out, format, &columns, &rows, &options)?;
                     out.flush()?;
                     Ok::<_, std::io::Error>(n)
                 })
@@ -2080,6 +2098,21 @@ impl ResultsPanel {
         }
     }
 
+    /// The rows an action applies to: every row of the selected block when
+    /// `row` (the one a menu was opened on) is part of it, else just `row`.
+    /// Without `row`, the selected block or the selected row. Ascending.
+    fn target_rows(&self, set_ix: usize, row: Option<usize>, cx: &App) -> Vec<usize> {
+        let table = self.sets[set_ix].table.read(cx);
+        if let Some((rows, _)) = table.selected_range()
+            && row.is_none_or(|r| rows.contains(&r))
+        {
+            return rows.collect();
+        }
+        row.or_else(|| self.selected_row(set_ix, cx))
+            .into_iter()
+            .collect()
+    }
+
     fn selected_row(&self, set_ix: usize, cx: &App) -> Option<usize> {
         match self.sets[set_ix].table.read(cx).selection() {
             TableSelection::Cell(r, _) | TableSelection::Row(r) => Some(r),
@@ -2126,6 +2159,12 @@ impl ResultsPanel {
             row
         });
         self.start_edit(set_ix, row, 0, window, cx);
+    }
+
+    fn duplicate_rows(&mut self, set_ix: usize, rows: Vec<usize>, cx: &mut Context<Self>) {
+        for row in rows {
+            self.duplicate_row(set_ix, row, cx);
+        }
     }
 
     fn duplicate_row(&mut self, set_ix: usize, row: usize, cx: &mut Context<Self>) {
@@ -2244,20 +2283,38 @@ impl ResultsPanel {
         cx.notify();
     }
 
-    fn toggle_delete_row(&mut self, set_ix: usize, row: usize, cx: &mut Context<Self>) {
-        if !self.can_edit(set_ix) {
+    /// Delete the rows (or restore them when all are already staged for
+    /// deletion). Staged new rows are simply dropped.
+    fn toggle_delete_rows(&mut self, set_ix: usize, rows: Vec<usize>, cx: &mut Context<Self>) {
+        if !self.can_edit(set_ix) || rows.is_empty() {
             return;
         }
         self.sets[set_ix].table.update(cx, |t, cx| {
             let d = t.delegate_mut();
             d.editing = None;
-            match d.row_ref(row) {
-                RowRef::Data(ix) => d.pending.toggle_delete(ix),
-                RowRef::New(i) if i < d.pending.inserts.len() => {
-                    d.pending.inserts.remove(i);
-                    t.refresh(cx);
+            let staged = |d: &ResultDelegate, row| match d.row_ref(row) {
+                RowRef::Data(ix) => Some(d.pending.deletes.contains(&ix)),
+                RowRef::New(_) => None,
+            };
+            let delete = rows.iter().any(|r| staged(d, *r) == Some(false));
+            let mut dropped = false;
+            // Last to first: dropping a new row shifts the ones after it.
+            for row in rows.into_iter().rev() {
+                match d.row_ref(row) {
+                    RowRef::Data(ix) => {
+                        if d.pending.deletes.contains(&ix) != delete {
+                            d.pending.toggle_delete(ix);
+                        }
+                    }
+                    RowRef::New(i) if i < d.pending.inserts.len() => {
+                        d.pending.inserts.remove(i);
+                        dropped = true;
+                    }
+                    RowRef::New(_) => {}
                 }
-                RowRef::New(_) => {}
+            }
+            if dropped {
+                t.refresh(cx);
             }
             cx.notify();
         });
@@ -2265,22 +2322,28 @@ impl ResultsPanel {
     }
 
     fn delete_selected(&mut self, set_ix: usize, cx: &mut Context<Self>) {
-        if let Some(row) = self.selected_row(set_ix, cx) {
-            self.toggle_delete_row(set_ix, row, cx);
-        }
+        let rows = self.target_rows(set_ix, None, cx);
+        self.toggle_delete_rows(set_ix, rows, cx);
     }
 
-    fn revert_row(&mut self, set_ix: usize, row: usize, cx: &mut Context<Self>) {
+    fn revert_rows(&mut self, set_ix: usize, rows: Vec<usize>, cx: &mut Context<Self>) {
         self.sets[set_ix].table.update(cx, |t, cx| {
             let d = t.delegate_mut();
             d.editing = None;
-            match d.row_ref(row) {
-                RowRef::Data(ix) => d.pending.revert_row(ix),
-                RowRef::New(i) if i < d.pending.inserts.len() => {
-                    d.pending.inserts.remove(i);
-                    t.refresh(cx);
+            let mut dropped = false;
+            // Last to first: dropping a new row shifts the ones after it.
+            for row in rows.into_iter().rev() {
+                match d.row_ref(row) {
+                    RowRef::Data(ix) => d.pending.revert_row(ix),
+                    RowRef::New(i) if i < d.pending.inserts.len() => {
+                        d.pending.inserts.remove(i);
+                        dropped = true;
+                    }
+                    RowRef::New(_) => {}
                 }
-                RowRef::New(_) => {}
+            }
+            if dropped {
+                t.refresh(cx);
             }
             cx.notify();
         });
@@ -3059,13 +3122,19 @@ impl ResultsPanel {
                                     }),
                             )
                             .separator();
-                        let panel = export_panel.clone();
-                        let formats = export_formats.clone();
-                        menu = menu.submenu(
-                            "Save loaded rows as",
-                            window,
-                            cx,
-                            move |mut sub, _, _| {
+                        let has_selection = export_panel
+                            .read_with(cx, |p, cx| !p.target_rows(set_ix, None, cx).is_empty())
+                            .unwrap_or(false);
+                        for (label, selected_only) in [
+                            ("Save selected rows as", true),
+                            ("Save loaded rows as", false),
+                        ] {
+                            if selected_only && !has_selection {
+                                continue;
+                            }
+                            let panel = export_panel.clone();
+                            let formats = export_formats.clone();
+                            menu = menu.submenu(label, window, cx, move |mut sub, _, _| {
                                 for f in formats.clone() {
                                     let panel = panel.clone();
                                     sub = sub.item(
@@ -3073,15 +3142,21 @@ impl ResultsPanel {
                                             .on_click(move |_, window, cx| {
                                                 panel
                                                     .update(cx, |p, cx| {
-                                                        p.export(set_ix, f, window, cx)
+                                                        p.export(
+                                                            set_ix,
+                                                            f,
+                                                            selected_only,
+                                                            window,
+                                                            cx,
+                                                        )
                                                     })
                                                     .ok();
                                             }),
                                     );
                                 }
                                 sub
-                            },
-                        );
+                            });
+                        }
                         let panel = export_panel.clone();
                         menu.submenu("Report", window, cx, move |mut sub, _, _| {
                             for (pdf, label) in [(true, "PDF…"), (false, "HTML, printable…")] {
@@ -3462,7 +3537,7 @@ impl ResultsPanel {
                             .small()
                             .ghost()
                             .icon(IconName::Trash)
-                            .tooltip("Delete / restore the selected row")
+                            .tooltip("Delete / restore the selected rows")
                             .disabled(busy)
                             .pointer_if(!busy)
                             .on_click(
