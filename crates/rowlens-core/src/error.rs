@@ -76,11 +76,22 @@ impl Error {
     pub fn user_message(&self) -> String {
         match self {
             Error::Query(q) => {
-                let plain = friendly_query_message(&q.message);
-                match &q.hint {
-                    Some(hint) => format!("{plain} {hint}"),
-                    None => plain,
+                // SQL Server's REFERENCE conflicts never say "foreign key",
+                // so the summary is tried first.
+                let mut text = foreign_key_summary(&q.message, q.detail.as_deref())
+                    .unwrap_or_else(|| friendly_query_message(&q.message));
+                // A plain sentence is not enough to fix a problem: keep what
+                // the server said (constraint, table, key) under it.
+                if text != q.message {
+                    text.push_str(&format!("\nServer: {}", q.message));
                 }
+                if let Some(detail) = &q.detail {
+                    text.push_str(&format!("\nDetail: {detail}"));
+                }
+                if let Some(hint) = &q.hint {
+                    text.push_str(&format!("\nHint: {hint}"));
+                }
+                text
             }
             Error::Connect(msg) => format!("Cannot reach the database server: {msg}"),
             Error::Cancelled => "The statement was cancelled.".into(),
@@ -89,6 +100,85 @@ impl Error {
             Error::Unsupported(msg) => format!("This database does not support that: {msg}"),
         }
     }
+}
+
+/// The text between `open` and `close` after the first `after` in `text`.
+fn quoted(text: &str, after: &str, open: char, close: char) -> Option<String> {
+    let rest = &text[text.find(after)? + after.len()..];
+    let rest = &rest[rest.find(open)? + open.len_utf8()..];
+    Some(rest[..rest.find(close)?].to_owned())
+}
+
+/// A foreign-key failure said with the tables involved (PostgreSQL, MySQL /
+/// MariaDB and SQL Server name them; SQLite does not).
+fn foreign_key_summary(message: &str, detail: Option<&str>) -> Option<String> {
+    let lower = message.to_ascii_lowercase();
+    if lower.contains("violates foreign key constraint") {
+        let constraint = quoted(message, "foreign key constraint", '"', '"')?;
+        let table = quoted(message, "on table", '"', '"')?;
+        let detail = detail.unwrap_or_default();
+        return Some(if lower.starts_with("update or delete") {
+            let child = quoted(message, &format!("\"{constraint}\" on table"), '"', '"')
+                .or_else(|| quoted(detail, "from table", '"', '"'))?;
+            format!(
+                "Cannot delete or change a row of \"{table}\": rows of \"{child}\" still \
+                 reference it (foreign key \"{constraint}\"). Delete or update those rows \
+                 first."
+            )
+        } else {
+            let parent = quoted(detail, "in table", '"', '"');
+            let parent = parent.map_or_else(String::new, |p| format!(" \"{p}\""));
+            format!(
+                "Cannot save a row of \"{table}\": it points to a row that does not exist in \
+                 the referenced table{parent} (foreign key \"{constraint}\")."
+            )
+        });
+    }
+    if lower.contains("foreign key constraint fails") {
+        let inner = &message[lower.find("foreign key constraint fails")?..];
+        let child = quoted(inner, "(", '`', '`')
+            .and_then(|db| {
+                quoted(inner, &format!("`{db}`."), '`', '`').map(|t| format!("{db}.{t}"))
+            })
+            .or_else(|| quoted(inner, "(", '`', '`'))?;
+        let constraint = quoted(inner, "CONSTRAINT", '`', '`').unwrap_or_default();
+        let parent = quoted(inner, "REFERENCES", '`', '`').unwrap_or_default();
+        let columns = quoted(inner, "FOREIGN KEY", '(', ')').unwrap_or_default();
+        let columns = columns.replace('`', "");
+        return Some(if lower.contains("delete or update a parent") {
+            format!(
+                "Cannot delete or change a row of \"{parent}\": rows of \"{child}\" still \
+                 reference it (foreign key `{constraint}` on {columns}). Delete or update \
+                 those rows first."
+            )
+        } else {
+            format!(
+                "Cannot save a row of \"{child}\": column(s) {columns} point to a row that does \
+                 not exist in \"{parent}\" (foreign key `{constraint}`)."
+            )
+        });
+    }
+    // Only REFERENCE / FOREIGN KEY conflicts: a CHECK conflict is not one.
+    if lower.contains("conflicted with the")
+        && (lower.contains("reference constraint") || lower.contains("foreign key constraint"))
+    {
+        let constraint = quoted(message, "constraint", '"', '"')?;
+        let table = quoted(message, "table", '"', '"')?;
+        let column = quoted(message, "column", '\'', '\'').unwrap_or_default();
+        return Some(if lower.contains("reference constraint") {
+            format!(
+                "Cannot delete or change this row: table \"{table}\" still references it \
+                 through column {column} (foreign key \"{constraint}\"). Delete or update \
+                 those rows first."
+            )
+        } else {
+            format!(
+                "Cannot save this row: column {column} must match an existing row of \
+                 \"{table}\" (foreign key \"{constraint}\")."
+            )
+        });
+    }
+    None
 }
 
 /// Plain-language version of a server message about a common failure;
@@ -128,7 +218,7 @@ fn friendly_query_message(message: &str) -> String {
         )
     } else if lower.contains("foreign key") {
         "The change points to a row that does not exist, or removes a row others \
-         still point to (foreign key)."
+         still point to (foreign key). The database did not say which table."
             .into()
     } else if lower.contains("database is locked") || lower.contains("lock wait timeout") {
         "The database is busy: another connection holds a lock. Try again in a moment.".into()
@@ -161,7 +251,8 @@ mod user_message_tests {
         );
         assert_eq!(
             e.user_message(),
-            "A value breaks a CHECK rule of the table (status IN ('new','paid','shipped'))."
+            "A value breaks a CHECK rule of the table (status IN ('new','paid','shipped')).\n\
+             Server: CHECK constraint failed: status IN ('new','paid','shipped')"
         );
         assert!(e.to_string().starts_with("[275]"));
         let e = query(
@@ -182,6 +273,59 @@ mod user_message_tests {
         assert_eq!(
             Error::Cancelled.user_message(),
             "The statement was cancelled."
+        );
+    }
+
+    #[test]
+    fn foreign_key_errors_name_the_tables() {
+        let mut q = QueryError::new(
+            "update or delete on table \"users\" violates foreign key constraint \
+             \"orders_user_fk\" on table \"orders\"",
+        );
+        q.detail = Some("Key (id)=(3) is still referenced from table \"orders\".".into());
+        let m = Error::Query(q).user_message();
+        assert!(
+            m.contains("\"users\"") && m.contains("\"orders\"") && m.contains("orders_user_fk")
+        );
+        assert!(m.contains("Detail: Key (id)=(3)"));
+
+        let mut q = QueryError::new(
+            "insert or update on table \"orders\" violates foreign key constraint \"orders_user_fk\"",
+        );
+        q.detail = Some("Key (user_id)=(9) is not present in table \"users\".".into());
+        let m = Error::Query(q).user_message();
+        assert!(m.contains("\"orders\"") && m.contains("\"users\""));
+
+        let e = query(
+            "1451",
+            "Cannot delete or update a parent row: a foreign key constraint fails \
+             (`shop`.`orders`, CONSTRAINT `fk_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`))",
+        );
+        let m = e.user_message();
+        assert!(m.contains("\"users\"") && m.contains("shop.orders") && m.contains("fk_user"));
+        assert!(m.contains("(foreign key `fk_user` on user_id)"), "{m}");
+
+        let e = query(
+            "547",
+            "The DELETE statement conflicted with the REFERENCE constraint \"FK_o_u\". The conflict \
+             occurred in database \"shop\", table \"dbo.orders\", column 'user_id'.",
+        );
+        let m = e.user_message();
+        assert!(m.contains("dbo.orders") && m.contains("FK_o_u") && m.contains("user_id"));
+
+        let e = query(
+            "547",
+            "The INSERT statement conflicted with the CHECK constraint \"CK_qty\". The conflict \
+             occurred in database \"shop\", table \"dbo.orders\", column 'qty'.",
+        );
+        assert!(e.user_message().starts_with("A value breaks a CHECK rule"));
+        // The summary itself names them, not only the server line.
+        assert!(
+            m.starts_with(
+                "Cannot delete or change this row: table \"dbo.orders\" still \
+                 references it through column user_id (foreign key \"FK_o_u\")"
+            ),
+            "{m}"
         );
     }
 }

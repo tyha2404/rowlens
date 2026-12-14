@@ -3,13 +3,14 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Rowlens — A fast, native database client</title>
-  <meta name="description" content="A native database client written in Rust for PostgreSQL, MySQL/MariaDB, SQL Server, SQLite, MongoDB and Redis. Starts instantly, streams large results without freezing, and asks before it writes to production." />
-  <meta property="og:title" content="Rowlens — A fast, native database client" />
-  <meta property="og:description" content="PostgreSQL, MySQL/MariaDB, SQL Server, SQLite, MongoDB and Redis in one native app. Written in Rust. No Electron, no JVM." />
+  <title>Rowlens — The open-source, native database IDE</title>
+  <meta name="description" content="Rowlens is a free, open-source database IDE written in Rust. One native app for PostgreSQL, MySQL/MariaDB, SQL Server, SQLite, MongoDB and Redis: SQL editor, data grid, schema tools and an optional AI assistant. No Electron, no JVM." />
+  <meta property="og:title" content="Rowlens — The open-source, native database IDE" />
+  <meta property="og:description" content="PostgreSQL, MySQL/MariaDB, SQL Server, SQLite, MongoDB and Redis in one native app. Written in Rust. Free under Apache-2.0." />
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://tyha2404.github.io/rowlens/" />
   <meta property="og:image" content="https://tyha2404.github.io/rowlens/img/rowlens-app.png" />
+  <meta name="twitter:card" content="summary_large_image" />
   <link rel="icon" type="image/svg+xml" href="img/logo.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -29,10 +30,26 @@
       --font-mono: "JetBrains Mono", Menlo, Consolas, ui-monospace, monospace;
     }
 
-    html { scroll-behavior: smooth; }
+    html { scroll-behavior: smooth; scroll-padding-top: 4.5rem; }
     body { -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }
     :focus-visible { outline: 2px solid var(--color-select); outline-offset: 2px; }
     .tabular { font-variant-numeric: tabular-nums; }
+
+    /* Hero backdrop: a faint grid that fades out, like a table's gridlines. */
+    .hero-bg {
+      background-image:
+        linear-gradient(to right, rgba(21,24,30,0.045) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(21,24,30,0.045) 1px, transparent 1px);
+      background-size: 44px 44px;
+      -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 55%, transparent 100%);
+      mask-image: linear-gradient(to bottom, #000 0%, #000 55%, transparent 100%);
+    }
+    .window { box-shadow: 0 1px 0 rgba(21,24,30,.04), 0 30px 60px -25px rgba(21,24,30,.35), 0 12px 24px -12px rgba(21,24,30,.18); }
+    .ico { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+    details > summary { list-style: none; cursor: pointer; }
+    details > summary::-webkit-details-marker { display: none; }
+    details[open] .chev { transform: rotate(45deg); }
+    .chev { transition: transform .15s; }
 
     /* The sample grid: a row-number gutter that widens as the count grows. */
     .grid-row {
@@ -65,70 +82,165 @@
   </style>
 </head>
 <body class="bg-paper text-ink font-sans selection:bg-edit/60">
+  <svg width="0" height="0" class="absolute" aria-hidden="true">
+    <symbol id="i-terminal" viewBox="0 0 24 24"><path d="M4 17l6-6-6-6M12 19h8"/></symbol>
+    <symbol id="i-table" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18M9 3v18"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></symbol>
+    <symbol id="i-tree" viewBox="0 0 24 24"><rect x="3" y="3" width="6" height="6" rx="1"/><rect x="15" y="9" width="6" height="6" rx="1"/><rect x="15" y="17" width="6" height="4" rx="1"/><path d="M6 9v10h9M6 12h9"/></symbol>
+    <symbol id="i-wrench" viewBox="0 0 24 24"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.4-.6-.6-2.4z"/></symbol>
+    <symbol id="i-spark" viewBox="0 0 24 24"><path d="M11 3l1.8 5.2L18 10l-5.2 1.8L11 17l-1.8-5.2L4 10l5.2-1.8z"/><path d="M19 15v6M16 18h6"/></symbol>
+    <symbol id="i-github" viewBox="0 0 24 24"><path d="M9 19c-4.3 1.4-4.3-2.5-6-3m12 5v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.2 4.2 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12 12 0 0 0-6.2 0C6.5 2.8 5.4 3.1 5.4 3.1a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 4 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V21"/></symbol>
+    <symbol id="i-star" viewBox="0 0 24 24"><path d="M12 2l3.1 6.3 6.9 1-5 4.9 1.2 6.8-6.2-3.3-6.2 3.3L8 14.2 3 9.3l6.9-1z"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12l5 5 9-10"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  </svg>
+
   <a href="#main" class="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 bg-surface text-ink font-medium px-3 py-2 rounded border border-rule">Skip to content</a>
 
-  <header class="border-b border-rule bg-paper">
+  <header class="sticky top-0 z-40 border-b border-rule bg-paper/90 backdrop-blur">
     <div class="mx-auto max-w-6xl px-5 h-14 flex items-center justify-between gap-4">
       <a href="#" class="flex items-center gap-2.5 font-mono font-bold text-[16px] tracking-tight">
         <img src="img/logo.svg" width="26" height="26" alt="" class="size-[26px] rounded-[7px]" />
         <span>Rowlens</span>
       </a>
       <nav class="flex items-center gap-5 text-[14.5px]" aria-label="Main">
-        <a href="#databases" class="hidden sm:inline text-ink-soft hover:text-ink">Databases</a>
-        <a href="#features" class="hidden sm:inline text-ink-soft hover:text-ink">Features</a>
-        <a href="#start" class="hidden md:inline text-ink-soft hover:text-ink">Get started</a>
-        <a href="#shortcuts" class="hidden md:inline text-ink-soft hover:text-ink">Shortcuts</a>
+        <a href="#features" class="hidden md:inline text-ink-soft hover:text-ink">Features</a>
+        <a href="#databases" class="hidden md:inline text-ink-soft hover:text-ink">Databases</a>
+        <a href="#why" class="hidden lg:inline text-ink-soft hover:text-ink">Why Rowlens</a>
+        <a href="#faq" class="hidden lg:inline text-ink-soft hover:text-ink">FAQ</a>
         <a href="https://github.com/tyha2404/rowlens#readme" class="hidden sm:inline text-ink-soft hover:text-ink">Docs</a>
-        <a href="https://github.com/tyha2404/rowlens" class="hidden sm:inline text-ink-soft hover:text-ink">GitHub</a>
+        <a href="https://github.com/tyha2404/rowlens" class="hidden sm:inline-flex items-center gap-1.5 rounded-md border border-rule bg-surface px-2.5 py-1 font-medium hover:border-ink-mute">
+          <svg class="ico size-4" style="width:16px;height:16px"><use href="#i-github"/></svg>
+          <span>GitHub</span><span id="stars" class="text-ink-mute tabular" hidden></span>
+        </a>
         <a href="#install" class="rounded-md bg-ink text-white font-medium px-3.5 py-1.5 hover:bg-black">Download</a>
       </nav>
     </div>
   </header>
 
   <main id="main">
-    <!-- Hero: the headline, then the grid itself -->
-    <section class="mx-auto max-w-6xl px-5 pt-14 pb-12 sm:pt-20 sm:pb-16">
-      <h1 class="font-mono font-bold tracking-[-0.035em] leading-[1.04] text-[clamp(2.2rem,6vw,4.25rem)] max-w-[18ch]">
-        Your databases, without the wait.
-      </h1>
-      <p class="mt-6 text-[18px] sm:text-[19px] leading-relaxed text-ink-soft max-w-[56ch]">
-        Rowlens is a native client for PostgreSQL, MySQL, SQL Server, SQLite, MongoDB and Redis. It starts instantly and streams a million rows without freezing.
-      </p>
-      <div class="mt-8 flex flex-wrap items-center gap-3">
-        <a href="#install" class="rounded-md bg-ink text-white font-medium px-5 py-2.5 text-[15px] hover:bg-black">Download Rowlens</a>
-        <a href="https://github.com/tyha2404/rowlens" class="rounded-md border border-rule bg-surface font-medium px-5 py-2.5 text-[15px] hover:border-ink-mute">View source</a>
-        <span class="text-[14px] text-ink-mute sm:pl-2">macOS, Linux and Windows. Free, Apache-2.0.</span>
-      </div>
-
-      <figure class="mt-12">
-        <div class="rounded-lg border border-rule bg-surface overflow-hidden shadow-[0_1px_0_rgba(21,24,30,0.04)]">
-          <div class="flex items-center justify-between gap-3 px-4 py-2.5 border-b border-rule bg-paper text-[13.5px]">
-            <span class="font-mono font-medium truncate">public.big_events</span>
-            <button id="replay" type="button" class="shrink-0 rounded border border-rule bg-surface px-2.5 py-1 text-[13px] font-medium hover:border-ink-mute cursor-pointer">Replay</button>
-          </div>
-          <div role="img" aria-label="A sample results grid whose row count climbs to 1,250,000 while the row-number column widens to fit." class="font-mono text-[13.5px] leading-5 tabular select-none">
-            <div class="grid-row font-medium text-ink-soft bg-paper" aria-hidden="true">
-              <div class="rn">#</div><div>user_id</div><div class="hide-sm">event</div><div>amount</div><div class="hide-sm">created_at</div>
-            </div>
-            <div id="rows" aria-hidden="true"></div>
-          </div>
-          <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-4 py-2.5 border-t border-rule bg-paper text-[13.5px] text-ink-mute">
-            <span><span id="count" class="font-mono tabular text-ink font-medium">0</span> rows streamed</span>
-            <span>Sample data, generated in your browser. Click a cell to select it.</span>
-          </div>
+    <!-- Hero -->
+    <section class="relative overflow-hidden">
+      <div class="hero-bg absolute inset-0 -z-0" aria-hidden="true"></div>
+      <div class="relative mx-auto max-w-6xl px-5 pt-14 sm:pt-20 text-center">
+        <p class="inline-flex flex-wrap items-center justify-center gap-x-3 gap-y-1 rounded-full border border-rule bg-surface px-3.5 py-1 text-[13px] text-ink-soft">
+          <span class="inline-flex items-center gap-1.5"><span class="size-1.5 rounded-full bg-emerald-500"></span>Open source</span>
+          <span aria-hidden="true" class="text-rule">|</span><span>Apache-2.0</span>
+          <span aria-hidden="true" class="text-rule">|</span><span>Written in Rust</span>
+          <span aria-hidden="true" class="text-rule">|</span><a id="release" href="https://github.com/tyha2404/rowlens/releases/latest" class="font-mono text-ink hover:underline">latest release</a>
+        </p>
+        <h1 class="mt-6 mx-auto font-mono font-bold tracking-[-0.035em] leading-[1.04] text-[clamp(2.2rem,6vw,4.25rem)] max-w-[20ch]">
+          The native, open-source database IDE.
+        </h1>
+        <p class="mt-6 mx-auto text-[18px] sm:text-[19px] leading-relaxed text-ink-soft max-w-[60ch]">
+          One fast app for PostgreSQL, MySQL, SQL Server, SQLite, MongoDB and Redis. Write SQL, browse and edit data, design schemas and ask an AI about your tables. No Electron, no JVM.
+        </p>
+        <div class="mt-8 flex flex-wrap items-center justify-center gap-3">
+          <a id="dl-main" href="https://github.com/tyha2404/rowlens/releases/latest" class="rounded-md bg-ink text-white font-medium px-5 py-2.5 text-[15px] hover:bg-black">Download Rowlens</a>
+          <a href="https://github.com/tyha2404/rowlens" class="inline-flex items-center gap-2 rounded-md border border-rule bg-surface font-medium px-5 py-2.5 text-[15px] hover:border-ink-mute">
+            <svg class="ico" style="width:18px;height:18px"><use href="#i-star"/></svg>Star on GitHub
+          </a>
         </div>
-      </figure>
+        <p class="mt-3 text-[13.5px] text-ink-mute">macOS, Linux and Windows. Free forever, no account needed.</p>
+
+        <figure class="mt-12 mx-auto max-w-5xl">
+          <div class="window rounded-xl border border-rule bg-surface overflow-hidden text-left">
+            <img src="img/rowlens-app.png" width="2560" height="1740" alt="Rowlens showing a SQL console with a JOIN query above a results grid of 44,938 rows, and the schema explorer on the left" class="block w-full h-auto" fetchpriority="high" />
+          </div>
+        </figure>
+      </div>
+    </section>
+
+    <!-- At a glance -->
+    <section class="border-y border-rule bg-surface">
+      <dl class="mx-auto max-w-6xl px-5 py-8 grid grid-cols-2 md:grid-cols-4 gap-y-6 gap-x-6 text-center">
+        <div><dt class="text-[13.5px] text-ink-mute">Databases</dt><dd class="mt-1 font-mono font-bold text-[28px] tabular">13</dd></div>
+        <div><dt class="text-[13.5px] text-ink-mute">Runtime</dt><dd class="mt-1 font-mono font-bold text-[28px]">100% Rust</dd></div>
+        <div><dt class="text-[13.5px] text-ink-mute">Platforms</dt><dd class="mt-1 font-mono font-bold text-[28px]">3</dd></div>
+        <div><dt class="text-[13.5px] text-ink-mute">License</dt><dd class="mt-1 font-mono font-bold text-[28px]">Apache-2.0</dd></div>
+      </dl>
+    </section>
+
+    <!-- Features -->
+    <section id="features" class="mx-auto max-w-6xl px-5 py-16 sm:py-20">
+      <div class="max-w-[60ch]">
+        <h2 class="font-mono font-bold tracking-[-0.03em] text-[28px] sm:text-[34px] leading-tight">Everything you reach for, in one window</h2>
+        <p class="mt-3 text-[17px] leading-relaxed text-ink-soft">The tools a database IDE should have, built natively so they stay fast on big schemas and big tables.</p>
+      </div>
+      <div class="mt-10 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+        <article class="rounded-xl border border-rule bg-surface p-6">
+          <svg class="ico text-select"><use href="#i-terminal"/></svg>
+          <h3 class="mt-4 font-medium text-[17px]">SQL editor with context</h3>
+          <p class="mt-2 text-[15px] leading-relaxed text-ink-soft">Autocomplete that knows your schema, risky statements underlined as you type, quick fixes, rename refactoring, formatting, <code class="font-mono text-[13px] text-ink">EXPLAIN</code> plans as a tree, history and saved queries.</p>
+        </article>
+        <article class="rounded-xl border border-rule bg-surface p-6">
+          <svg class="ico text-select"><use href="#i-table"/></svg>
+          <h3 class="mt-4 font-medium text-[17px]">A grid that does not freeze</h3>
+          <p class="mt-2 text-[15px] leading-relaxed text-ink-soft">Results stream in while you work. Filtering, sorting and paging run on the server. Select many rows and delete, copy or export them together. JSON and arrays open as a tree.</p>
+        </article>
+        <article class="rounded-xl border border-rule bg-surface p-6">
+          <svg class="ico text-select"><use href="#i-shield"/></svg>
+          <h3 class="mt-4 font-medium text-[17px]">Safe by design</h3>
+          <p class="mt-2 text-[15px] leading-relaxed text-ink-soft">Preview the SQL of every edit and commit in one transaction. Production connections ask before each write, read-only mode is a switch, and every committed change has undo SQL. Errors name the constraint and tables.</p>
+        </article>
+        <article class="rounded-xl border border-rule bg-surface p-6">
+          <svg class="ico text-select"><use href="#i-tree"/></svg>
+          <h3 class="mt-4 font-medium text-[17px]">One explorer for every server</h3>
+          <p class="mt-2 text-[15px] leading-relaxed text-ink-soft">Each connection is a root of one tree, with an environment badge (Development, Staging, Production). Search across servers, filter databases, and hover any long name to read it in full.</p>
+        </article>
+        <article class="rounded-xl border border-rule bg-surface p-6">
+          <svg class="ico text-select"><use href="#i-wrench"/></svg>
+          <h3 class="mt-4 font-medium text-[17px]">Schema and data tools</h3>
+          <p class="mt-2 text-[15px] leading-relaxed text-ink-soft">Table designer, ER diagrams, a visual query builder, schema and data compare with migration scripts, CSV / Excel / JSON import, export to eight formats, dump and restore, and a live server dashboard.</p>
+        </article>
+        <article class="rounded-xl border border-rule bg-surface p-6">
+          <svg class="ico text-select"><use href="#i-spark"/></svg>
+          <h3 class="mt-4 font-medium text-[17px]">An AI that reads your schema</h3>
+          <p class="mt-2 text-[15px] leading-relaxed text-ink-soft">Bring your own Claude, Gemini or OpenAI-compatible key. It sees table and column names, keys and comments, never your rows, and flags SQL that names a table you do not have. Chats stay on your machine.</p>
+        </article>
+      </div>
+    </section>
+
+    <!-- Live grid demo -->
+    <section class="border-y border-rule bg-surface">
+      <div class="mx-auto max-w-6xl px-5 py-16 sm:py-20 grid gap-10 lg:grid-cols-[1fr_1.4fr] lg:items-center">
+        <div>
+          <h2 class="font-mono font-bold tracking-[-0.03em] text-[28px] sm:text-[34px] leading-tight">Built for big tables</h2>
+          <p class="mt-3 text-[17px] leading-relaxed text-ink-soft max-w-[48ch]">Rows are streamed in batches and drawn on the GPU, so a million-row result scrolls like a small one. The row-number column even widens to fit the count.</p>
+          <ul class="mt-5 space-y-2 text-[15px] text-ink-soft">
+            <li class="flex gap-2"><svg class="ico text-emerald-600 shrink-0" style="width:18px;height:18px;margin-top:3px"><use href="#i-check"/></svg>Server-side filtering, sorting and paging</li>
+            <li class="flex gap-2"><svg class="ico text-emerald-600 shrink-0" style="width:18px;height:18px;margin-top:3px"><use href="#i-check"/></svg>Drag, Shift-click or click the corner to select rows</li>
+            <li class="flex gap-2"><svg class="ico text-emerald-600 shrink-0" style="width:18px;height:18px;margin-top:3px"><use href="#i-check"/></svg>Edit in place, preview the SQL, then save</li>
+          </ul>
+        </div>
+        <figure>
+          <div class="rounded-lg border border-rule bg-surface overflow-hidden shadow-[0_1px_0_rgba(21,24,30,0.04)]">
+            <div class="flex items-center justify-between gap-3 px-4 py-2.5 border-b border-rule bg-paper text-[13.5px]">
+              <span class="font-mono font-medium truncate">public.big_events</span>
+              <button id="replay" type="button" class="shrink-0 rounded border border-rule bg-surface px-2.5 py-1 text-[13px] font-medium hover:border-ink-mute cursor-pointer">Replay</button>
+            </div>
+            <div role="img" aria-label="A sample results grid whose row count climbs to 1,250,000 while the row-number column widens to fit." class="font-mono text-[13.5px] leading-5 tabular select-none">
+              <div class="grid-row font-medium text-ink-soft bg-paper" aria-hidden="true">
+                <div class="rn">#</div><div>user_id</div><div class="hide-sm">event</div><div>amount</div><div class="hide-sm">created_at</div>
+              </div>
+              <div id="rows" aria-hidden="true"></div>
+            </div>
+            <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-4 py-2.5 border-t border-rule bg-paper text-[13.5px] text-ink-mute">
+              <span><span id="count" class="font-mono tabular text-ink font-medium">0</span> rows streamed</span>
+              <span>Sample data, generated in your browser.</span>
+            </div>
+          </div>
+        </figure>
+      </div>
     </section>
 
     <!-- Databases -->
-    <section id="databases" class="border-y border-rule bg-surface">
-      <div class="mx-auto max-w-6xl px-5 py-14 sm:py-16">
-        <h2 class="font-mono font-bold tracking-[-0.03em] text-[28px] sm:text-[34px] leading-tight">Thirteen databases, one app</h2>
-        <p class="mt-3 text-[17px] leading-relaxed text-ink-soft max-w-[60ch]">
-          Relational, document and key-value stores sit side by side in one explorer. Compatible servers reuse the same drivers, so a new cloud database does not need a new tool.
-        </p>
-
-        <dl class="mt-9 border-t border-rule">
+    <section id="databases" class="mx-auto max-w-6xl px-5 py-16 sm:py-20">
+      <h2 class="font-mono font-bold tracking-[-0.03em] text-[28px] sm:text-[34px] leading-tight">Thirteen databases, one app</h2>
+      <p class="mt-3 text-[17px] leading-relaxed text-ink-soft max-w-[60ch]">
+        Relational, document and key-value stores sit side by side in one explorer. Compatible servers reuse the same drivers, so a new cloud database does not need a new tool.
+      </p>
+      <dl class="mt-9 border-t border-rule">
           <div class="grid sm:grid-cols-[11rem_1fr] gap-x-8 gap-y-3 py-5 border-b border-rule">
             <dt class="font-medium">Native drivers</dt>
             <dd>
@@ -157,46 +269,36 @@
             </dd>
           </div>
         </dl>
-        <p class="mt-4 text-[13px] text-ink-mute">Product names and logos belong to their respective owners and are used only to identify the databases Rowlens connects to.</p>
+      <p class="mt-4 text-[13px] text-ink-mute">Product names and logos belong to their respective owners and are used only to identify the databases Rowlens connects to.</p>
+    </section>
+
+    <!-- Why -->
+    <section id="why" class="border-y border-rule bg-surface">
+      <div class="mx-auto max-w-6xl px-5 py-16 sm:py-20">
+        <h2 class="font-mono font-bold tracking-[-0.03em] text-[28px] sm:text-[34px] leading-tight">Why a native IDE</h2>
+        <p class="mt-3 text-[17px] leading-relaxed text-ink-soft max-w-[60ch]">Most database clients bring a browser engine or a virtual machine with them. Rowlens does not.</p>
+        <div class="mt-9 overflow-x-auto rounded-xl border border-rule">
+          <table class="w-full min-w-[34rem] text-left text-[15px]">
+            <thead class="bg-paper text-[13.5px] text-ink-mute">
+              <tr><th scope="col" class="px-5 py-3 font-medium"></th><th scope="col" class="px-5 py-3 font-medium text-ink">Rowlens</th><th scope="col" class="px-5 py-3 font-medium">Typical Electron or JVM client</th></tr>
+            </thead>
+            <tbody class="divide-y divide-rule">
+              <tr><th scope="row" class="px-5 py-3.5 font-medium">Runtime</th><td class="px-5 py-3.5">Native Rust, GPU-drawn UI (GPUI)</td><td class="px-5 py-3.5 text-ink-soft">Bundled browser engine or JVM</td></tr>
+              <tr><th scope="row" class="px-5 py-3.5 font-medium">Large results</th><td class="px-5 py-3.5">Streamed in batches, paged and filtered on the server</td><td class="px-5 py-3.5 text-ink-soft">Often loaded whole into memory</td></tr>
+              <tr><th scope="row" class="px-5 py-3.5 font-medium">Production safety</th><td class="px-5 py-3.5">Environment badges, confirmation on every write, undo SQL log</td><td class="px-5 py-3.5 text-ink-soft">Varies by tool</td></tr>
+              <tr><th scope="row" class="px-5 py-3.5 font-medium">Secrets</th><td class="px-5 py-3.5">AES-GCM encrypted file tied to your machine, never plain text</td><td class="px-5 py-3.5 text-ink-soft">Varies by tool</td></tr>
+              <tr><th scope="row" class="px-5 py-3.5 font-medium">AI</th><td class="px-5 py-3.5">Optional, your own key, schema only, chats kept locally</td><td class="px-5 py-3.5 text-ink-soft">Often a hosted service or paid add-on</td></tr>
+              <tr><th scope="row" class="px-5 py-3.5 font-medium">Price and source</th><td class="px-5 py-3.5">Free, Apache-2.0, all features</td><td class="px-5 py-3.5 text-ink-soft">Varies by tool</td></tr>
+            </tbody>
+          </table>
+        </div>
       </div>
     </section>
 
-    <!-- Features -->
-    <section id="features" class="mx-auto max-w-6xl px-5 py-14 sm:py-16">
-      <h2 class="font-mono font-bold tracking-[-0.03em] text-[28px] sm:text-[34px] leading-tight">One window for the whole job</h2>
-      <dl class="mt-9 border-t border-rule">
-        <div class="grid sm:grid-cols-[11rem_1fr] gap-x-8 gap-y-1 py-5 border-b border-rule">
-          <dt class="font-medium">Fast and light</dt>
-          <dd class="text-ink-soft leading-relaxed max-w-[62ch]">Built in Rust on GPUI, with no Electron and no JVM. Filtering, sorting and paging run on the server, so big tables stay smooth.</dd>
-        </div>
-        <div class="grid sm:grid-cols-[11rem_1fr] gap-x-8 gap-y-1 py-5 border-b border-rule">
-          <dt class="font-medium">SQL with context</dt>
-          <dd class="text-ink-soft leading-relaxed max-w-[62ch]">Autocomplete that knows your schema, quick fixes for risky SQL, formatting, <code class="font-mono text-[13px] text-ink">EXPLAIN</code> plans, history and saved queries.</dd>
-        </div>
-        <div class="grid sm:grid-cols-[11rem_1fr] gap-x-8 gap-y-1 py-5 border-b border-rule">
-          <dt class="font-medium">Safe editing</dt>
-          <dd class="text-ink-soft leading-relaxed max-w-[62ch]">Edit cells in place, preview the generated SQL and commit in one transaction. Production connections ask before every write.</dd>
-        </div>
-        <div class="grid sm:grid-cols-[11rem_1fr] gap-x-8 gap-y-1 py-5 border-b border-rule">
-          <dt class="font-medium">One explorer</dt>
-          <dd class="text-ink-soft leading-relaxed max-w-[62ch]">Every connection is a root in one tree. Filter databases, search across servers, and hover any long name to read it in full.</dd>
-        </div>
-        <div class="grid sm:grid-cols-[11rem_1fr] gap-x-8 gap-y-1 py-5 border-b border-rule">
-          <dt class="font-medium">Schema and data</dt>
-          <dd class="text-ink-soft leading-relaxed max-w-[62ch]">Table designer, ER diagrams, schema and data compare, import and export, dump and restore, and a live server dashboard.</dd>
-        </div>
-        <div class="grid sm:grid-cols-[11rem_1fr] gap-x-8 gap-y-1 py-5 border-b border-rule">
-          <dt class="font-medium">Private by design</dt>
-          <dd class="text-ink-soft leading-relaxed max-w-[62ch]">Passwords stay in an encrypted file on your machine. TLS and SSH tunnels are built in. The optional AI assistant sees your schema, never your rows.</dd>
-        </div>
-      </dl>
-    </section>
-
     <!-- Get started -->
-    <section id="start" class="border-y border-rule bg-surface">
-      <div class="mx-auto max-w-6xl px-5 py-14 sm:py-16">
-        <h2 class="font-mono font-bold tracking-[-0.03em] text-[28px] sm:text-[34px] leading-tight">Get started in four steps</h2>
-        <ol class="mt-9 grid gap-x-8 gap-y-7 sm:grid-cols-2 lg:grid-cols-4">
+    <section id="start" class="mx-auto max-w-6xl px-5 py-16 sm:py-20">
+      <h2 class="font-mono font-bold tracking-[-0.03em] text-[28px] sm:text-[34px] leading-tight">Get started in four steps</h2>
+      <ol class="mt-9 grid gap-x-8 gap-y-7 sm:grid-cols-2 lg:grid-cols-4">
           <li class="border-t-2 border-ink pt-4">
             <p class="font-mono text-[13px] text-ink-mute tabular">Step 1</p>
             <h3 class="mt-1 font-medium">Open Connections</h3>
@@ -218,10 +320,9 @@
             <p class="mt-1.5 text-[15px] leading-relaxed text-ink-soft">Double-click a table in the explorer, or type SQL in a console and press <kbd><span class="mod"></span>+Enter</kbd>.</p>
           </li>
         </ol>
-        <p class="mt-8 text-[15px] leading-relaxed text-ink-soft max-w-[70ch]">
-          To connect without saving anything, start Rowlens with <code class="font-mono text-[13px] text-ink">ROWLENS_DATABASE_URL=postgres://user:pass@host/db</code>.
-        </p>
-      </div>
+      <p class="mt-8 text-[15px] leading-relaxed text-ink-soft max-w-[70ch]">
+        To connect without saving anything, start Rowlens with <code class="font-mono text-[13px] text-ink">ROWLENS_DATABASE_URL=postgres://user:pass@host/db</code>.
+      </p>
     </section>
 
     <!-- Shortcuts -->
@@ -263,6 +364,8 @@
           <dl class="border-t border-rule">
           <div class="sc-row"><dt><kbd>F2</kbd></dt><dd>Edit the cell</dd></div>
           <div class="sc-row"><dt><kbd>Esc</kbd></dt><dd>Cancel the cell edit</dd></div>
+          <div class="sc-row"><dt><kbd><span class="mod"></span>+A</kbd></dt><dd>Select all rows and columns (or click the row-number header)</dd></div>
+          <div class="sc-row"><dt><kbd>Shift</kbd>+arrows</dt><dd>Extend the selection (drag or Shift-click also work)</dd></div>
           <div class="sc-row"><dt><kbd><span class="mod"></span>+C</kbd> / <kbd><span class="mod"></span>+V</kbd></dt><dd>Copy the selection / paste rows</dd></div>
           <div class="sc-row"><dt><kbd><span class="mod"></span>+S</kbd></dt><dd>Save grid edits</dd></div>
           </dl>
@@ -319,21 +422,88 @@
         </p>
       </div>
     </section>
+
+    <!-- FAQ -->
+    <section id="faq" class="mx-auto max-w-4xl px-5 py-16 sm:py-20">
+      <h2 class="font-mono font-bold tracking-[-0.03em] text-[28px] sm:text-[34px] leading-tight">Questions</h2>
+      <div class="mt-8 border-t border-rule">
+        <details class="border-b border-rule py-4">
+          <summary class="flex items-center justify-between gap-4 font-medium text-[16.5px]">Is Rowlens really free?<span class="chev text-[22px] leading-none text-ink-mute" aria-hidden="true">+</span></summary>
+          <p class="mt-3 text-[15.5px] leading-relaxed text-ink-soft max-w-[68ch]">Yes. It is open source under Apache-2.0, with no paid tier and no account. Every feature on this page is in the download.</p>
+        </details>
+        <details class="border-b border-rule py-4">
+          <summary class="flex items-center justify-between gap-4 font-medium text-[16.5px]">Does the AI assistant see my data?<span class="chev text-[22px] leading-none text-ink-mute" aria-hidden="true">+</span></summary>
+          <p class="mt-3 text-[15.5px] leading-relaxed text-ink-soft max-w-[68ch]">It is off until you turn it on and add your own API key. When it is on, it sends table and column names, keys and comments, plus the statement open in your console, never query results or row data. You can turn the schema off in Settings, and you can delete saved chats at any time.</p>
+        </details>
+        <details class="border-b border-rule py-4">
+          <summary class="flex items-center justify-between gap-4 font-medium text-[16.5px]">Where are my passwords stored?<span class="chev text-[22px] leading-none text-ink-mute" aria-hidden="true">+</span></summary>
+          <p class="mt-3 text-[15.5px] leading-relaxed text-ink-soft max-w-[68ch]">In an AES-GCM encrypted file in your config folder, with a key tied to your computer. Passwords, SSH passphrases and API keys never go to plain-text files or logs. Rowlens does not use the OS keychain.</p>
+        </details>
+        <details class="border-b border-rule py-4">
+          <summary class="flex items-center justify-between gap-4 font-medium text-[16.5px]">Does it send anything over the network on its own?<span class="chev text-[22px] leading-none text-ink-mute" aria-hidden="true">+</span></summary>
+          <p class="mt-3 text-[15.5px] leading-relaxed text-ink-soft max-w-[68ch]">Only one request on startup to check GitHub Releases for a newer version, which you can turn off in Settings. There is no telemetry.</p>
+        </details>
+        <details class="border-b border-rule py-4">
+          <summary class="flex items-center justify-between gap-4 font-medium text-[16.5px]">What is not supported yet?<span class="chev text-[22px] leading-none text-ink-mute" aria-hidden="true">+</span></summary>
+          <p class="mt-3 text-[15.5px] leading-relaxed text-ink-soft max-w-[68ch]">For SQL Server: EXPLAIN plans, upsert import and Windows authentication. MongoDB and Redis run commands directly and have no transactions. The README keeps the up-to-date list.</p>
+        </details>
+        <details class="border-b border-rule py-4">
+          <summary class="flex items-center justify-between gap-4 font-medium text-[16.5px]">How do I report a bug or ask for a feature?<span class="chev text-[22px] leading-none text-ink-mute" aria-hidden="true">+</span></summary>
+          <p class="mt-3 text-[15.5px] leading-relaxed text-ink-soft max-w-[68ch]">Open an issue on <a class="text-select underline underline-offset-4" href="https://github.com/tyha2404/rowlens/issues">GitHub</a>. Pull requests are welcome too.</p>
+        </details>
+      </div>
+    </section>
+
+    <!-- Community -->
+    <section class="border-t border-rule bg-ink text-white">
+      <div class="mx-auto max-w-6xl px-5 py-16 text-center">
+        <h2 class="font-mono font-bold tracking-[-0.03em] text-[28px] sm:text-[34px] leading-tight">Made in the open</h2>
+        <p class="mt-3 mx-auto text-[17px] leading-relaxed text-white/75 max-w-[56ch]">Read the code, file an issue, send a fix. Rowlens is built by its users, and every release is a plain GitHub release you can verify with <code class="font-mono text-[14px] text-white">SHA256SUMS</code>.</p>
+        <div class="mt-8 flex flex-wrap items-center justify-center gap-3">
+          <a href="https://github.com/tyha2404/rowlens" class="inline-flex items-center gap-2 rounded-md bg-white text-ink font-medium px-5 py-2.5 text-[15px] hover:bg-paper"><svg class="ico" style="width:18px;height:18px"><use href="#i-github"/></svg>View on GitHub</a>
+          <a href="https://github.com/tyha2404/rowlens/issues" class="rounded-md border border-white/30 font-medium px-5 py-2.5 text-[15px] hover:bg-white/10">Report an issue</a>
+        </div>
+      </div>
+    </section>
   </main>
 
-  <footer class="border-t border-rule">
-    <div class="mx-auto max-w-6xl px-5 py-8 flex flex-wrap items-center justify-between gap-4 text-[14px] text-ink-mute">
-      <div class="flex items-center gap-2.5">
-        <img src="img/logo.svg" width="20" height="20" alt="" class="size-5 rounded-[5px]" />
-        <span class="font-mono font-bold text-ink">Rowlens</span>
-        <span>Open source under Apache-2.0</span>
+  <footer class="border-t border-rule bg-paper">
+    <div class="mx-auto max-w-6xl px-5 py-12 grid gap-10 sm:grid-cols-2 lg:grid-cols-[1.4fr_1fr_1fr_1fr] text-[14.5px]">
+      <div>
+        <div class="flex items-center gap-2.5">
+          <img src="img/logo.svg" width="24" height="24" alt="" class="size-6 rounded-[6px]" />
+          <span class="font-mono font-bold text-[16px]">Rowlens</span>
+        </div>
+        <p class="mt-3 text-ink-mute max-w-[34ch] leading-relaxed">A native, open-source database IDE written in Rust.</p>
       </div>
-      <nav class="flex flex-wrap gap-6" aria-label="Footer">
-        <a class="hover:text-ink" href="https://github.com/tyha2404/rowlens#readme">Docs</a>
-        <a class="hover:text-ink" href="https://github.com/tyha2404/rowlens">Source</a>
-        <a class="hover:text-ink" href="https://github.com/tyha2404/rowlens/releases">Releases</a>
-        <a class="hover:text-ink" href="https://github.com/tyha2404/rowlens/issues">Report a bug</a>
+      <nav aria-label="Product">
+        <h3 class="font-medium">Product</h3>
+        <ul class="mt-3 space-y-2 text-ink-soft">
+          <li><a class="hover:text-ink" href="#features">Features</a></li>
+          <li><a class="hover:text-ink" href="#databases">Databases</a></li>
+          <li><a class="hover:text-ink" href="#shortcuts">Shortcuts</a></li>
+          <li><a class="hover:text-ink" href="#install">Download</a></li>
+        </ul>
       </nav>
+      <nav aria-label="Resources">
+        <h3 class="font-medium">Resources</h3>
+        <ul class="mt-3 space-y-2 text-ink-soft">
+          <li><a class="hover:text-ink" href="https://github.com/tyha2404/rowlens#readme">Documentation</a></li>
+          <li><a class="hover:text-ink" href="https://github.com/tyha2404/rowlens/releases">Releases</a></li>
+          <li><a class="hover:text-ink" href="#faq">FAQ</a></li>
+        </ul>
+      </nav>
+      <nav aria-label="Community">
+        <h3 class="font-medium">Community</h3>
+        <ul class="mt-3 space-y-2 text-ink-soft">
+          <li><a class="hover:text-ink" href="https://github.com/tyha2404/rowlens">GitHub</a></li>
+          <li><a class="hover:text-ink" href="https://github.com/tyha2404/rowlens/issues">Report a bug</a></li>
+          <li><a class="hover:text-ink" href="https://github.com/tyha2404/rowlens/blob/master/LICENSE">Apache-2.0 license</a></li>
+        </ul>
+      </nav>
+    </div>
+    <div class="border-t border-rule">
+      <p class="mx-auto max-w-6xl px-5 py-5 text-[13px] text-ink-mute">Rowlens is open source under Apache-2.0. All product names and logos are the property of their owners.</p>
     </div>
   </footer>
 
@@ -463,6 +633,29 @@
           }
         });
       });
+    })();
+  </script>
+
+  <script>
+    // Live numbers from GitHub (one anonymous request; the page works without it).
+    (() => {
+      const os = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? "macOS" : /Win/.test(navigator.userAgent) ? "Windows" : "Linux";
+      const main = document.getElementById("dl-main");
+      main.textContent = "Download for " + os;
+      const ico = (n) => n >= 1000 ? (n / 1000).toFixed(n >= 10000 ? 0 : 1) + "k" : String(n);
+      fetch("https://api.github.com/repos/tyha2404/rowlens").then((r) => r.ok ? r.json() : null).then((d) => {
+        if (!d || typeof d.stargazers_count !== "number") return;
+        const el = document.getElementById("stars");
+        el.textContent = "· " + ico(d.stargazers_count);
+        el.hidden = false;
+      }).catch(() => {});
+      fetch("https://api.github.com/repos/tyha2404/rowlens/releases/latest").then((r) => r.ok ? r.json() : null).then((d) => {
+        if (!d || !d.tag_name) return;
+        const el = document.getElementById("release");
+        el.textContent = d.tag_name;
+        document.getElementById("dl-main").textContent = "Download " + d.tag_name + " for " + os;
+      }).catch(() => {});
+
     })();
   </script>
 </body>

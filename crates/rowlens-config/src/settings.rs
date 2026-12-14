@@ -202,8 +202,11 @@ pub struct AiSettings {
     pub base_url: String,
     /// Allow requests while connected to a Production connection.
     pub allow_production: bool,
-    /// Send table and column names as context (never row data).
+    /// Send the schema and the console's current statement as context
+    /// (never query results).
     pub send_schema: bool,
+    /// Keep the assistant's conversations on disk (`ai_chats.json`).
+    pub save_chats: bool,
 }
 
 impl Default for AiSettings {
@@ -216,6 +219,7 @@ impl Default for AiSettings {
             base_url: String::new(),
             allow_production: false,
             send_schema: true,
+            save_chats: true,
         }
     }
 }

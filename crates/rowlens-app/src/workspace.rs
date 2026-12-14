@@ -792,7 +792,9 @@ impl Workspace {
             e.follow_console(self.active_conn.clone(), effective_db, table, cx)
         });
         let ctx = self.tool_context();
-        self.ai.update(cx, |a, cx| a.set_target(ctx, database, cx));
+        let console = self.active_console().cloned();
+        self.ai
+            .update(cx, |a, cx| a.set_target(ctx, database, console, cx));
     }
 
     /// What would be lost by quitting now, as a sentence (`None`: nothing).

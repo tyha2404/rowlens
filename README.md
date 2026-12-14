@@ -21,7 +21,7 @@ Rowlens is a desktop client written 100% in Rust. It has no Electron and no JVM,
 
 **Explorer**
 - One tree for every saved connection: databases, schemas, tables, partitions, views, routines, sequences, triggers, keys and columns
-- A toolbar with Refresh, Collapse all and a Databases filter, and an always-visible search box (`Ctrl+Alt+F` jumps to it, `Esc` clears it). A hidden database is still found by search, and Enter shows it again
+- A toolbar with Refresh, Collapse all and a Databases filter, and an always-visible search box (`Ctrl+Alt+F` jumps to it, `Esc` clears it). A hidden database is still found by search: click it (or press Enter) to make it the active database, highlighted like a table. It stays active after you clear the search
 - Long names are shortened with an ellipsis everywhere; hover shows the full text
 - Open a console with **New Console**, `Ctrl+T`, or a right-click on a connection, database or schema. The right-click menu also has View DDL, Edit / New table, ER Diagram, Query Builder, Import, Dump / Restore and Dashboard
 
@@ -35,12 +35,14 @@ Rowlens is a desktop client written 100% in Rust. It has no Electron and no JVM,
 **Browse and edit data**
 - A results grid that streams large results without freezing, with server-side paging, filtering and sorting
 - Edit cells, add or delete rows, preview the SQL, then save in one transaction
+- Select many rows by dragging, Shift-click or clicking the corner of the row-number column (select all). Delete, restore, revert, duplicate, copy and "Save selected rows as" then act on every selected row
 - JSON and arrays shown as a tree, copy in several formats, paste rows from Excel
 
 **Work safely**
 - Production writes ask for confirmation. Editor SQL runs in a manual transaction (Commit / Rollback) with an open-time badge
 - Warnings for `UPDATE` / `DELETE` without `WHERE`, `DROP` and `TRUNCATE`
 - Read-only connections, and a log of every committed change with undo SQL
+- Errors say what failed and where: a foreign key error names the constraint and the tables involved (PostgreSQL, MySQL/MariaDB, SQL Server), and the server's own message and detail are kept under the plain-language summary
 
 **Tools**
 - Table designer, DDL viewer, ER diagrams and a visual query builder
@@ -49,7 +51,7 @@ Rowlens is a desktop client written 100% in Rust. It has no Electron and no JVM,
 - Copy tables between connections, even across database types
 - Dump and restore (native engine or `pg_dump` / `mysqldump` / `sqlite3`), including `.sql.gz`
 - Server dashboard with live charts, sessions, locks and settings
-- **AI assistant** (Claude, Gemini, OpenAI-compatible) that writes, explains and fixes SQL. It sends only your schema, never your rows
+- **AI assistant** (Claude, Gemini, OpenAI-compatible) that writes, explains and fixes SQL. It sends your schema and the statement open in the console, never query results; turn both off with "Send the schema and the console statement" in Settings → AI Assistant. It reads table and column comments, keys, indexes and CHECK rules, picks the tables that matter for large databases (Vietnamese questions included), warns when a query names a table or column your database does not have, and keeps your chats: browse, search, pin, copy or delete them from the clock button (turn saving off in Settings → AI Assistant)
 
 Light and dark themes are included.
 
@@ -111,7 +113,7 @@ On macOS use `Cmd` instead of `Ctrl` (except `Ctrl+Space` / `Alt+Space`).
 | `Ctrl+,` | Settings |
 | `Ctrl+Q` | Quit |
 
-In the results grid: `F2` edits the cell, `Esc` cancels the edit, `Ctrl+C` / `Ctrl+V` copy and paste rows, `Ctrl+S` saves edits.
+In the results grid: `F2` edits the cell, `Esc` cancels the edit, `Ctrl+A` (or a click on the row-number header) selects everything, `Shift`+arrows extend the selection, `Ctrl+C` / `Ctrl+V` copy and paste rows, `Ctrl+S` saves edits.
 
 ---
 

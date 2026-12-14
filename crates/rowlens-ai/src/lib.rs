@@ -223,6 +223,8 @@ pub struct AiContext {
     /// Schema description from `rowlens_sql::build_focused_schema_context`.
     pub schema: String,
     pub production: bool,
+    /// The statement open in the user's editor, for "this query".
+    pub editor_sql: Option<String>,
 }
 
 /// One earlier turn of a conversation: the user message as it was sent
@@ -235,6 +237,55 @@ pub struct Exchange {
 
 /// Earlier turns kept in a request; older ones are dropped.
 pub const MAX_HISTORY: usize = 10;
+/// The latest turns sent in full; earlier ones are shortened.
+const FULL_TURNS: usize = 4;
+/// Characters of earlier turns in a request (about 6k tokens).
+const HISTORY_BUDGET: usize = 24_000;
+
+/// Earlier turns for a request: the last [`MAX_HISTORY`], the older ones
+/// reduced to the question and the SQL (the explanation is what costs the
+/// most and helps the least), the oldest dropped when over the budget.
+fn compact_history(history: &[Exchange]) -> Vec<Exchange> {
+    let skip = history.len().saturating_sub(MAX_HISTORY);
+    let kept = &history[skip..];
+    let older = kept.len().saturating_sub(FULL_TURNS);
+    let mut out: Vec<Exchange> = kept
+        .iter()
+        .enumerate()
+        .map(|(i, e)| {
+            if i >= older {
+                return e.clone();
+            }
+            let assistant = match extract_sql(&e.assistant) {
+                Some(sql) => format!("```sql\n{sql}\n```"),
+                None => clip(&e.assistant, 300),
+            };
+            Exchange {
+                user: clip(&e.user, 600),
+                assistant,
+            }
+        })
+        .collect();
+    let size = |v: &[Exchange]| {
+        v.iter()
+            .map(|e| e.user.len() + e.assistant.len())
+            .sum::<usize>()
+    };
+    while out.len() > 1 && size(&out) > HISTORY_BUDGET {
+        out.remove(0);
+    }
+    out
+}
+
+/// The first `max` characters of `text`, with an ellipsis when cut.
+fn clip(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_owned();
+    }
+    let mut out: String = text.chars().take(max).collect();
+    out.push('…');
+    out
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Prompt {
@@ -264,27 +315,60 @@ pub fn build_prompt(task: &Task, ctx: &AiContext, history: &[Exchange]) -> Promp
     };
     let mut system = format!(
         "You are the SQL assistant of Rowlens, a database IDE. The user works with a \
-         {dialect} database{database}. Answer in the language the user writes in. When you \
-         give SQL, put exactly one statement in a single ```sql fenced block, valid for \
-         {dialect}, using only tables and columns from the schema below; say so if the \
-         schema cannot answer the question instead of inventing names. Prefer read-only \
-         queries unless the user asks for a change. Follow-up messages refine the earlier \
-         ones in this conversation. Keep explanations short."
+         {dialect} database{database}.\n\n\
+         How to answer:\n\
+         - Answer in the language the user writes in. Lead with the answer (the query or \
+         the finding), then at most a few short lines of notes. No greetings, no \
+         restating the question, no generic advice.\n\
+         - When you give SQL, put exactly one statement in a single ```sql fenced block, \
+         valid for {dialect}. Use only tables and columns from the schema below, with \
+         their exact spelling, and qualify columns when more than one table is joined. \
+         Join along the foreign keys shown (`→`); use a junction table when the schema \
+         has one.\n\
+         - If the schema cannot answer the question, say which table or column is \
+         missing instead of inventing names. If the question is ambiguous in a way that \
+         changes the result (which column, which period, which meaning), ask one short \
+         question first; otherwise state the assumption you made in one line.\n\
+         - Prefer read-only queries unless the user asks for a change. Never guess \
+         values for filters: use the ones the user gave, or a parameter placeholder.\n\
+         - Follow-up messages refine the earlier ones in this conversation."
     );
     if ctx.schema.trim().is_empty() {
         system.push_str("\n\nNo schema information is available.");
     } else {
-        system.push_str("\n\nSchema (metadata only):\n");
+        system.push_str(
+            "\n\nSchema (metadata only). Each line is `schema.table (column type, …)`: \
+             PK = primary key, NOT NULL, `→ t.c` = foreign key to that column, UNIQUE, \
+             INDEXED (leading column of an index, good for filters), DEFAULT, `-- text` \
+             = comment (the business meaning), CHECK = allowed values or rule:\n",
+        );
         system.push_str(&ctx.schema);
     }
+    if let Some(sql) = ctx.editor_sql.as_deref().filter(|s| !s.trim().is_empty()) {
+        system.push_str(
+            "\n\nThe statement open in the user's editor (what \"this query\" refers to \
+             when they do not paste one):\n```sql\n",
+        );
+        system.push_str(sql.trim());
+        system.push_str("\n```");
+    }
     let user = match task {
-        Task::GenerateSql { question } => format!("Write a query for: {question}"),
-        Task::Explain { sql } => {
-            format!("Explain what this query does, step by step:\n```sql\n{sql}\n```")
-        }
+        Task::GenerateSql { question } => format!(
+            "{question}\n\n(Reply format: the ```sql block first, then at most two short \
+             lines: the assumption you made, or what is missing. If the question is a \
+             plain question about the schema, answer it directly without SQL.)"
+        ),
+        Task::Explain { sql } => format!(
+            "Explain what this query does in plain words: what it returns, which tables \
+             it reads and how they join, and any filter or pitfall that changes the \
+             result. Short bullet points, no line-by-line retelling, no new SQL unless it \
+             fixes a real problem.\n```sql\n{sql}\n```"
+        ),
         Task::FixError { sql, error } => format!(
-            "This query fails with the error below. Explain the cause briefly and give the \
-             corrected query.\n```sql\n{sql}\n```\nError: {error}"
+            "This query fails with the error below. First line: the cause in one sentence, \
+             naming the table or column at fault (check the schema). Then the corrected \
+             query in one ```sql block. Change only what the error requires.\n\
+             ```sql\n{sql}\n```\nError: {error}"
         ),
         Task::Optimize { sql, plan } => {
             let mut s = format!(
@@ -320,10 +404,9 @@ pub fn build_prompt(task: &Task, ctx: &AiContext, history: &[Exchange]) -> Promp
         user.push_str("\n\n");
         user.push_str(language);
     }
-    let skip = history.len().saturating_sub(MAX_HISTORY);
     Prompt {
         system,
-        history: history[skip..].to_vec(),
+        history: compact_history(history),
         user,
     }
 }
@@ -753,6 +836,7 @@ mod tests {
             database: Some("shop".into()),
             schema: "users(id int, name text)".into(),
             production: false,
+            editor_sql: None,
         }
     }
 
@@ -1064,5 +1148,64 @@ mod tests {
         let body = request_body(&cfg, &p);
         assert_eq!(body["model"], LOCAL_DEFAULT_MODEL);
         assert_eq!(body["stream"], true);
+    }
+
+    #[test]
+    fn older_turns_shrink_to_their_sql() {
+        let long = "x".repeat(2000);
+        let history: Vec<Exchange> = (0..6)
+            .map(|i| Exchange {
+                user: format!("q{i}"),
+                assistant: format!("{long}\n```sql\nSELECT {i}\n```\n{long}"),
+            })
+            .collect();
+        let task = Task::GenerateSql {
+            question: "next".into(),
+        };
+        let p = build_prompt(&task, &ctx(), &history);
+        assert_eq!(p.history.len(), 6);
+        // The two oldest keep only their SQL; the last four stay whole.
+        assert_eq!(p.history[0].assistant, "```sql\nSELECT 0\n```");
+        assert!(p.history[5].assistant.len() > 4000);
+    }
+
+    #[test]
+    fn a_long_conversation_stays_within_the_budget() {
+        let history: Vec<Exchange> = (0..MAX_HISTORY)
+            .map(|i| Exchange {
+                user: format!("q{i}"),
+                assistant: "y".repeat(9000),
+            })
+            .collect();
+        let kept = compact_history(&history);
+        let size: usize = kept.iter().map(|e| e.user.len() + e.assistant.len()).sum();
+        assert!(size <= HISTORY_BUDGET + 9100, "{size}");
+        assert_eq!(kept.last().unwrap().user, "q9", "the newest turn is kept");
+    }
+
+    #[test]
+    fn the_prompt_asks_for_focused_answers_and_knows_the_editor() {
+        let mut c = ctx();
+        c.editor_sql = Some("SELECT * FROM users".into());
+        let p = build_prompt(
+            &Task::GenerateSql {
+                question: "why slow?".into(),
+            },
+            &c,
+            &[],
+        );
+        assert!(p.system.contains("Lead with the answer"));
+        assert!(p.system.contains("ask one short"));
+        assert!(p.system.contains("SELECT * FROM users"));
+        assert!(p.system.contains("→ t.c"));
+        let fix = build_prompt(
+            &Task::FixError {
+                sql: "SELECT x".into(),
+                error: "no column x".into(),
+            },
+            &ctx(),
+            &[],
+        );
+        assert!(fix.user.contains("naming the table or column at fault"));
     }
 }

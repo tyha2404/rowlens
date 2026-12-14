@@ -841,9 +841,16 @@ impl Render for SettingsPanel {
                                     ))
                                     .child(self.checkbox(
                                         "ai-schema",
-                                        "Send table and column names as context (never row data)",
+                                        "Send the schema and the console statement as context (never query results)",
                                         d.ai.send_schema,
                                         |s, v| s.ai.send_schema = v,
+                                        cx,
+                                    ))
+                                    .child(self.checkbox(
+                                        "ai-save-chats",
+                                        "Keep chats on this computer (delete them from the assistant)",
+                                        d.ai.save_chats,
+                                        |s, v| s.ai.save_chats = v,
                                         cx,
                                     ))
                                     .child(self.checkbox(

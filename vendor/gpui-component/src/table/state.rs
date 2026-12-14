@@ -2246,6 +2246,12 @@ where
                 this.when_some(self.header_corner_radius(cx), |this, radius| {
                     this.rounded_tl(radius)
                 })
+                // Rowlens: clicking the corner selects every row and column.
+                .cursor_pointer()
+                .on_click(cx.listener(|table, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    table.select_all_cells(cx);
+                }))
             })
             .when(!is_head, |this| {
                 this.child(

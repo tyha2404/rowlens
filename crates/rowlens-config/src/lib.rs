@@ -1,6 +1,7 @@
 //! Persistent application state: saved connections (TOML file), their
 //! passwords (encrypted secrets file), console tabs, query history and settings.
 
+mod ai_chats;
 mod bookmarks;
 mod consoles;
 mod history;
@@ -9,6 +10,7 @@ mod settings;
 mod snippets;
 mod store;
 
+pub use ai_chats::{AiChatStore, MAX_CHATS, MAX_TURNS, SavedChat, SavedTurn};
 pub use bookmarks::{BookmarkStore, QueryBookmark};
 pub use consoles::{ConsoleDrafts, ConsoleInfo, SavedConsole, SavedConsoles, reusable_console};
 pub use history::{CellText, ChangeRecord, History, HistoryEntry, RowChange};
