@@ -215,6 +215,12 @@ pub struct SshConfig {
     /// the keychain together with the database password.
     #[serde(skip)]
     pub secret: Option<String>,
+    /// Hosts to hop through before `host`, in connection order (OpenSSH's
+    /// `ProxyJump a,b`): the first is reached directly, each next one
+    /// through the one before, and `host` through the last. Only used on the
+    /// outermost config; a jump host's own `jumps` are ignored.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub jumps: Vec<SshConfig>,
 }
 
 impl Default for SshConfig {
@@ -226,6 +232,7 @@ impl Default for SshConfig {
             auth: SshAuth::default(),
             key_path: None,
             secret: None,
+            jumps: Vec::new(),
         }
     }
 }
@@ -240,7 +247,86 @@ impl SshConfig {
         s
     }
 
+    /// The whole route, `a@jump1 → b@jump2 → c@bastion`.
+    pub fn display_chain(&self) -> String {
+        let mut parts: Vec<String> = self.jumps.iter().map(Self::display_target).collect();
+        parts.push(self.display_target());
+        parts.join(" → ")
+    }
+
+    /// The hosts to connect to, in order, with `self` last. A jump host that
+    /// signs in the same way as `self` and has no secret of its own uses
+    /// `self`'s: one password for the whole route, or the passphrase of a key
+    /// when both hosts use that same key file.
+    pub fn route(&self) -> Vec<SshConfig> {
+        let mut hops: Vec<SshConfig> = self
+            .jumps
+            .iter()
+            .map(|jump| {
+                let mut hop = jump.clone();
+                hop.jumps.clear();
+                let same_key = hop.auth != SshAuth::Key || hop.key_path == self.key_path;
+                if hop.secret.is_none() && hop.auth == self.auth && same_key {
+                    hop.secret = self.secret.clone();
+                }
+                hop
+            })
+            .collect();
+        let mut last = self.clone();
+        last.jumps.clear();
+        hops.push(last);
+        hops
+    }
+
+    /// Parse the jump hosts typed as `[user@]host[:port], …` (commas, spaces
+    /// or new lines between them; `[::1]:22` for IPv6). A host that is
+    /// already in `existing` (same user, host and port) keeps its settings;
+    /// a new one signs in like `self`, with `self`'s user when none is given.
+    pub fn parse_jumps(&self, text: &str, existing: &[SshConfig]) -> Result<Vec<SshConfig>> {
+        let mut hops = Vec::new();
+        for spec in text
+            .split(|c: char| c == ',' || c.is_whitespace())
+            .filter(|s| !s.is_empty())
+        {
+            let (user, host_port) = match spec.rsplit_once('@') {
+                Some((user, rest)) if !user.is_empty() => (user.to_owned(), rest),
+                Some(_) => return Err(Error::Config(format!("jump host `{spec}` has no user"))),
+                None => (self.user.clone(), spec),
+            };
+            let (host, port) = split_host_port(host_port)
+                .ok_or_else(|| Error::Config(format!("jump host `{spec}` is not host[:port]")))?;
+            let known = existing
+                .iter()
+                .find(|j| j.host == host && j.port == port && j.user == user);
+            hops.push(match known {
+                Some(known) => known.clone(),
+                None => SshConfig {
+                    host,
+                    port,
+                    user,
+                    auth: self.auth,
+                    key_path: self.key_path.clone(),
+                    ..SshConfig::default()
+                },
+            });
+        }
+        Ok(hops)
+    }
+
+    /// The jump hosts as [`SshConfig::parse_jumps`] reads them.
+    pub fn jumps_text(&self) -> String {
+        self.jumps
+            .iter()
+            .map(Self::display_target)
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
     pub fn validate(&self) -> Result<()> {
+        for jump in &self.jumps {
+            jump.validate()
+                .map_err(|e| Error::Config(format!("jump host {}: {e}", jump.display_target())))?;
+        }
         if self.host.trim().is_empty() {
             return Err(Error::Config("SSH host is required".into()));
         }
@@ -272,7 +358,28 @@ impl fmt::Debug for SshConfig {
             .field("auth", &self.auth)
             .field("key_path", &self.key_path)
             .field("secret", &self.secret.as_ref().map(|_| "***"))
+            .field("jumps", &self.jumps)
             .finish()
+    }
+}
+
+/// `host` or `host:port` (`[::1]` and `[::1]:2222` for IPv6), port 22 by default.
+fn split_host_port(text: &str) -> Option<(String, u16)> {
+    if let Some(rest) = text.strip_prefix('[') {
+        let (host, after) = rest.split_once(']')?;
+        let port = match after.strip_prefix(':') {
+            Some(p) => p.parse().ok()?,
+            None if after.is_empty() => 22,
+            None => return None,
+        };
+        return (!host.is_empty()).then(|| (host.to_owned(), port));
+    }
+    match text.rsplit_once(':') {
+        Some((host, port)) if !host.contains(':') => {
+            (!host.is_empty()).then(|| Some((host.to_owned(), port.parse().ok()?)))?
+        }
+        Some(_) => None, // a bare IPv6 address needs brackets
+        None => (!text.is_empty()).then(|| (text.to_owned(), 22)),
     }
 }
 
@@ -795,6 +902,153 @@ mod tests {
         lite.database = Some("x.db".into());
         lite.ssh = Some(SshConfig::default());
         assert!(lite.validate().is_err());
+    }
+
+    fn bastion() -> SshConfig {
+        SshConfig {
+            host: "bastion".into(),
+            user: "deploy".into(),
+            auth: SshAuth::Password,
+            secret: Some("pw".into()),
+            ..SshConfig::default()
+        }
+    }
+
+    #[test]
+    fn jump_hosts_parse_in_order_and_inherit_the_sign_in() {
+        let ssh = bastion();
+        let jumps = ssh
+            .parse_jumps("alice@edge.example.com:2222, gate", &[])
+            .unwrap();
+        assert_eq!(jumps.len(), 2);
+        assert_eq!(
+            (
+                jumps[0].user.as_str(),
+                jumps[0].host.as_str(),
+                jumps[0].port
+            ),
+            ("alice", "edge.example.com", 2222)
+        );
+        // No user: the bastion's; no port: 22; the same way of signing in.
+        assert_eq!(
+            (
+                jumps[1].user.as_str(),
+                jumps[1].host.as_str(),
+                jumps[1].port
+            ),
+            ("deploy", "gate", 22)
+        );
+        assert_eq!(jumps[1].auth, SshAuth::Password);
+        let ssh = SshConfig { jumps, ..ssh };
+        assert_eq!(
+            ssh.display_chain(),
+            "alice@edge.example.com:2222 → deploy@gate → deploy@bastion"
+        );
+        assert_eq!(ssh.jumps_text(), "alice@edge.example.com:2222, deploy@gate");
+    }
+
+    #[test]
+    fn jump_host_text_accepts_ipv6_and_rejects_nonsense() {
+        let ssh = bastion();
+        let hop = &ssh.parse_jumps("u@[::1]:2200", &[]).unwrap()[0];
+        assert_eq!((hop.host.as_str(), hop.port), ("::1", 2200));
+        let hop = &ssh.parse_jumps("[fe80::1]", &[]).unwrap()[0];
+        assert_eq!((hop.host.as_str(), hop.port), ("fe80::1", 22));
+        for bad in ["@host", "host:abc", "a@b@", "::1", "host:", "[::1"] {
+            assert!(ssh.parse_jumps(bad, &[]).is_err(), "`{bad}` should fail");
+        }
+        assert!(ssh.parse_jumps("  ,  ", &[]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn known_jump_hosts_keep_their_own_settings() {
+        let ssh = bastion();
+        let custom = SshConfig {
+            host: "gate".into(),
+            user: "deploy".into(),
+            auth: SshAuth::Agent,
+            ..SshConfig::default()
+        };
+        let jumps = ssh
+            .parse_jumps("gate, other", std::slice::from_ref(&custom))
+            .unwrap();
+        assert_eq!(jumps[0], custom, "an existing hop is kept as it is");
+        assert_eq!(
+            jumps[1].auth,
+            SshAuth::Password,
+            "a new one follows the bastion"
+        );
+    }
+
+    #[test]
+    fn route_ends_with_the_bastion_and_shares_the_secret_where_it_fits() {
+        let mut ssh = bastion();
+        ssh.jumps = vec![
+            SshConfig {
+                host: "a".into(),
+                user: "u".into(),
+                auth: SshAuth::Password,
+                ..SshConfig::default()
+            },
+            SshConfig {
+                host: "b".into(),
+                user: "u".into(),
+                auth: SshAuth::Agent,
+                ..SshConfig::default()
+            },
+        ];
+        let route = ssh.route();
+        let hosts: Vec<_> = route.iter().map(|h| h.host.as_str()).collect();
+        assert_eq!(hosts, ["a", "b", "bastion"]);
+        assert_eq!(
+            route[0].secret.as_deref(),
+            Some("pw"),
+            "same sign-in: same secret"
+        );
+        assert_eq!(route[1].secret, None, "an agent needs none");
+        assert!(route.iter().all(|h| h.jumps.is_empty()));
+
+        // A key passphrase belongs to its key: another key file gets none.
+        let key = |path: &str| SshConfig {
+            host: "h".into(),
+            user: "u".into(),
+            auth: SshAuth::Key,
+            key_path: Some(path.into()),
+            ..SshConfig::default()
+        };
+        let mut ssh = key("/k/main");
+        ssh.secret = Some("phrase".into());
+        ssh.jumps = vec![key("/k/main"), key("/k/other")];
+        let route = ssh.route();
+        assert_eq!(route[0].secret.as_deref(), Some("phrase"), "same key file");
+        assert_eq!(route[1].secret, None, "a different key file");
+    }
+
+    #[test]
+    fn jump_hosts_are_validated_and_saved_without_secrets() {
+        let mut c = ConnectionConfig::from_url("postgres://u@db.internal/app").unwrap();
+        let mut ssh = bastion();
+        ssh.jumps = ssh.parse_jumps("gate", &[]).unwrap();
+        c.ssh = Some(ssh);
+        c.validate().unwrap();
+        let json = serde_json::to_string(&c).unwrap();
+        assert!(json.contains("gate") && !json.contains("pw"), "{json}");
+        let back: ConnectionConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.ssh.unwrap().jumps.len(), 1);
+
+        c.ssh.as_mut().unwrap().jumps[0].user.clear();
+        let err = c.validate().unwrap_err().to_string();
+        assert!(err.contains("jump host"), "{err}");
+
+        // Connections saved before jump hosts existed still load.
+        let old = r#"{"host":"bastion","user":"x"}"#;
+        let ssh: SshConfig = serde_json::from_str(old).unwrap();
+        assert!(ssh.jumps.is_empty());
+        let json = serde_json::to_string(&ssh).unwrap();
+        assert!(
+            !json.contains("jumps"),
+            "an empty list is not written: {json}"
+        );
     }
 
     #[test]

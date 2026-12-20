@@ -84,6 +84,9 @@
 <body class="bg-paper text-ink font-sans selection:bg-edit/60">
   <svg width="0" height="0" class="absolute" aria-hidden="true">
     <symbol id="i-terminal" viewBox="0 0 24 24"><path d="M4 17l6-6-6-6M12 19h8"/></symbol>
+    <symbol id="i-import" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></symbol>
+    <symbol id="i-route" viewBox="0 0 24 24"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/><path d="M7 12h3M14 12h3"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></symbol>
     <symbol id="i-table" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18M9 3v18"/></symbol>
     <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></symbol>
     <symbol id="i-tree" viewBox="0 0 24 24"><rect x="3" y="3" width="6" height="6" rx="1"/><rect x="15" y="9" width="6" height="6" rx="1"/><rect x="15" y="17" width="6" height="4" rx="1"/><path d="M6 9v10h9M6 12h9"/></symbol>
@@ -197,6 +200,21 @@
           <svg class="ico text-select"><use href="#i-spark"/></svg>
           <h3 class="mt-4 font-medium text-[17px]">An AI that reads your schema</h3>
           <p class="mt-2 text-[15px] leading-relaxed text-ink-soft">Bring your own Claude, Gemini or OpenAI-compatible key. It sees table and column names, keys and comments, never your rows, and flags SQL that names a table you do not have. Chats stay on your machine.</p>
+        </article>
+        <article class="rounded-xl border border-rule bg-surface p-6">
+          <svg class="ico text-select"><use href="#i-import"/></svg>
+          <h3 class="mt-4 font-medium text-[17px]">Move in from your old tool</h3>
+          <p class="mt-2 text-[15px] leading-relaxed text-ink-soft">Rowlens searches your computer for connections saved in DataGrip and other JetBrains IDEs, DBeaver, pgAdmin, TablePlus, MongoDB Compass and <code class="font-mono text-[13px] text-ink">~/.pgpass</code>. Pick PostgreSQL, say, see which app each one came from, and import the ones you want.</p>
+        </article>
+        <article class="rounded-xl border border-rule bg-surface p-6">
+          <svg class="ico text-select"><use href="#i-route"/></svg>
+          <h3 class="mt-4 font-medium text-[17px]">SSH tunnels and jump hosts</h3>
+          <p class="mt-2 text-[15px] leading-relaxed text-ink-soft">Reach a database behind a bastion with an agent, password or key file, and chain several hosts the way <code class="font-mono text-[13px] text-ink">ProxyJump</code> does. Each new host key is shown and remembered, and an error names the hop that failed.</p>
+        </article>
+        <article class="rounded-xl border border-rule bg-surface p-6">
+          <svg class="ico text-select"><use href="#i-search"/></svg>
+          <h3 class="mt-4 font-medium text-[17px]">Menus, palette and Quick Open</h3>
+          <p class="mt-2 text-[15px] leading-relaxed text-ink-soft">A full menu bar on macOS and Linux. A command palette finds any command by a few letters, and Quick Open jumps to a table, a view or a saved query: type <code class="font-mono text-[13px] text-ink">oi</code> for <code class="font-mono text-[13px] text-ink">order_items</code>.</p>
         </article>
       </div>
     </section>
@@ -321,6 +339,9 @@
           </li>
         </ol>
       <p class="mt-8 text-[15px] leading-relaxed text-ink-soft max-w-[70ch]">
+        Coming from DataGrip, DBeaver, pgAdmin, TablePlus or MongoDB Compass? Choose <strong class="font-medium text-ink">File ▸ Import Connections…</strong> instead of steps 1 to 3: Rowlens finds what they saved, you pick a kind of database and tick the connections to bring over.
+      </p>
+      <p class="mt-4 text-[15px] leading-relaxed text-ink-soft max-w-[70ch]">
         To connect without saving anything, start Rowlens with <code class="font-mono text-[13px] text-ink">ROWLENS_DATABASE_URL=postgres://user:pass@host/db</code>.
       </p>
     </section>
@@ -351,6 +372,8 @@
         <div>
           <h3 class="font-medium mb-2">Workspace</h3>
           <dl class="border-t border-rule">
+          <div class="sc-row"><dt><kbd><span class="mod"></span>+Shift+P</kbd></dt><dd>Command palette: search every menu command</dd></div>
+          <div class="sc-row"><dt><kbd><span class="mod"></span>+P</kbd></dt><dd>Quick Open: jump to a table, view or saved query</dd></div>
           <div class="sc-row"><dt><kbd><span class="mod"></span>+T</kbd> / <kbd><span class="mod"></span>+W</kbd></dt><dd>New / close tab</dd></div>
           <div class="sc-row"><dt><kbd><span class="mod"></span>+D</kbd></dt><dd>Save the selection or script as a saved query</dd></div>
           <div class="sc-row"><dt><kbd><span class="mod"></span>+Alt+F</kbd></dt><dd>Jump to the Explorer search box</dd></div>
@@ -444,8 +467,12 @@
           <p class="mt-3 text-[15.5px] leading-relaxed text-ink-soft max-w-[68ch]">Only one request on startup to check GitHub Releases for a newer version, which you can turn off in Settings. There is no telemetry.</p>
         </details>
         <details class="border-b border-rule py-4">
+          <summary class="flex items-center justify-between gap-4 font-medium text-[16.5px]">Can I bring my connections from DataGrip or another tool?<span class="chev text-[22px] leading-none text-ink-mute" aria-hidden="true">+</span></summary>
+          <p class="mt-3 text-[15.5px] leading-relaxed text-ink-soft max-w-[68ch]">Yes: <strong class="font-medium text-ink">File ▸ Import Connections…</strong> reads the files DataGrip and other JetBrains IDEs, DBeaver, pgAdmin, TablePlus, MongoDB Compass, <code class="font-mono text-[13px] text-ink">~/.pgpass</code> and <code class="font-mono text-[13px] text-ink">~/.pg_service.conf</code> keep on your computer, or a file or list of URLs you add yourself. Hosts, ports, databases, users, TLS settings and SSH tunnels come across. Passwords only come across from DBeaver and <code class="font-mono text-[13px] text-ink">~/.pgpass</code>: the other tools keep theirs in the keychain or encrypted, so you enter each one the first time you connect. Nothing is sent anywhere, and nothing is changed in the other tool.</p>
+        </details>
+        <details class="border-b border-rule py-4">
           <summary class="flex items-center justify-between gap-4 font-medium text-[16.5px]">What is not supported yet?<span class="chev text-[22px] leading-none text-ink-mute" aria-hidden="true">+</span></summary>
-          <p class="mt-3 text-[15.5px] leading-relaxed text-ink-soft max-w-[68ch]">For SQL Server: EXPLAIN plans, upsert import and Windows authentication. MongoDB and Redis run commands directly and have no transactions. The README keeps the up-to-date list.</p>
+          <p class="mt-3 text-[15.5px] leading-relaxed text-ink-soft max-w-[68ch]">For SQL Server: EXPLAIN plans, upsert import and Windows authentication. MongoDB and Redis run commands directly and have no transactions, and MongoDB Atlas <code class="font-mono text-[13px] text-ink">mongodb+srv://</code> addresses are not supported yet. The README keeps the up-to-date list.</p>
         </details>
         <details class="border-b border-rule py-4">
           <summary class="flex items-center justify-between gap-4 font-medium text-[16.5px]">How do I report a bug or ask for a feature?<span class="chev text-[22px] leading-none text-ink-mute" aria-hidden="true">+</span></summary>

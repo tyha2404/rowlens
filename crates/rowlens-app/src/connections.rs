@@ -247,9 +247,10 @@ impl Source {
         .await
     }
 
-    /// `user@host` of the SSH server, when tunnelled.
+    /// `user@host` of the SSH server (with the jump hosts before it, when
+    /// there are any), when tunnelled.
     pub fn ssh_label(&self) -> Option<String> {
-        self.config.ssh.as_ref().map(|s| s.display_target())
+        self.config.ssh.as_ref().map(|s| s.display_chain())
     }
 
     /// The live tunnel (opening it when needed) and, when it was just

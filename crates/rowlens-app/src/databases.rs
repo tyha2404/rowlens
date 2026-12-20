@@ -210,6 +210,25 @@ impl Databases {
         self.metas.get(&self.key(database)).cloned()
     }
 
+    /// The schema catalogs loaded so far, with the database each belongs to
+    /// (`None` where one cache serves every database). No session is opened.
+    pub fn loaded_catalogs(
+        &self,
+        cx: &App,
+    ) -> Vec<(Option<String>, std::sync::Arc<rowlens_sql::Catalog>)> {
+        let per_database = self.kind().is_some_and(DriverKind::per_database_sessions);
+        let mut found: Vec<_> = self
+            .metas
+            .iter()
+            .map(|(key, meta)| {
+                let database = (per_database && !key.is_empty()).then(|| key.clone());
+                (database, meta.read(cx).catalog())
+            })
+            .collect();
+        found.sort_by(|a, b| a.0.cmp(&b.0));
+        found
+    }
+
     /// The main session's cache (or an empty one when disconnected).
     pub fn default_metadata(&self) -> Entity<Metadata> {
         self.existing(None).unwrap_or_else(|| self.empty.clone())

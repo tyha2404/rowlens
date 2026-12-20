@@ -5,6 +5,7 @@
 mod config;
 mod driver;
 mod error;
+pub mod fuzzy;
 mod product;
 pub mod structured;
 mod value;

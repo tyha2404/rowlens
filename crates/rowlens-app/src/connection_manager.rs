@@ -136,6 +136,8 @@ pub enum ManagerEvent {
         adhoc: String,
         config: ConnectionConfig,
     },
+    /// The person wants to import connections from another tool.
+    ImportRequested,
 }
 
 enum Status {
@@ -172,6 +174,11 @@ pub struct ConnectionManager {
     /// SSH password or key passphrase.
     ssh_secret: Entity<InputState>,
     ssh_key_path: Entity<InputState>,
+    /// `user@host:port, …` of the hosts to hop through before the SSH server.
+    ssh_jumps: Entity<InputState>,
+    /// The jump hosts the form was filled from: one that is still listed
+    /// keeps its own settings when the form is saved.
+    loaded_jumps: Vec<SshConfig>,
     /// Session limits, in seconds (blank = default, `0` = off).
     statement_timeout: Entity<InputState>,
     lock_timeout: Entity<InputState>,
@@ -288,6 +295,8 @@ impl ConnectionManager {
             ssh_auth,
             ssh_secret: cx.new(|cx| InputState::new(window, cx).masked(true)),
             ssh_key_path: input("~/.ssh/id_ed25519", window, cx),
+            ssh_jumps: input("jump1.example.com, user@jump2:2222", window, cx),
+            loaded_jumps: Vec::new(),
             statement_timeout: input("none", window, cx),
             lock_timeout: input("default", window, cx),
             idle_tx_timeout: input("default", window, cx),
@@ -428,6 +437,8 @@ impl ConnectionManager {
             cx,
         );
         set(&self.ssh_user, ssh.user.clone(), window, cx);
+        set(&self.ssh_jumps, ssh.jumps_text(), window, cx);
+        self.loaded_jumps = ssh.jumps.clone();
         set(
             &self.ssh_secret,
             ssh.secret.clone().unwrap_or_default(),
@@ -657,7 +668,7 @@ impl ConnectionManager {
             let auth = self.selected_ssh_auth(cx);
             let port = text(&self.ssh_port);
             let secret = self.ssh_secret.read(cx).value().to_string();
-            c.ssh = Some(SshConfig {
+            let mut ssh = SshConfig {
                 host: text(&self.ssh_host),
                 port: if port.is_empty() {
                     22
@@ -671,7 +682,12 @@ impl ConnectionManager {
                     .filter(|_| auth == SshAuth::Key)
                     .map(|p| expand_home(&p)),
                 secret: (!secret.is_empty() && auth != SshAuth::Agent).then_some(secret),
-            });
+                jumps: Vec::new(),
+            };
+            ssh.jumps = ssh
+                .parse_jumps(&text(&self.ssh_jumps), &self.loaded_jumps)
+                .map_err(|e| e.to_string())?;
+            c.ssh = Some(ssh);
         }
         c.validate().map_err(|e| e.to_string())?;
         Ok(c)
@@ -892,6 +908,17 @@ impl ConnectionManager {
                             .label("New")
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.new_connection(window, cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new("import")
+                            .cursor_pointer()
+                            .small()
+                            .ghost()
+                            .icon(IconName::FolderOpen)
+                            .label("Import…")
+                            .on_click(
+                                cx.listener(|_, _, _, cx| cx.emit(ManagerEvent::ImportRequested)),
                             ),
                     )
                     .child(
@@ -1163,13 +1190,20 @@ impl ConnectionManager {
                         ))
                     })
                     .child(field(
+                        "Jump hosts",
+                        Input::new(&self.ssh_jumps).small().into_any_element(),
+                    ))
+                    .child(field(
                         "",
                         div()
                             .text_xs()
                             .text_color(muted)
                             .child(
                                 "Host and port above are as seen from the SSH server. \
-                                 New host keys are trusted on first use and remembered.",
+                                 Jump hosts (optional, `[user@]host[:port]`, comma separated) \
+                                 are passed through in order before the SSH server and sign in \
+                                 the same way. New host keys are trusted on first use and \
+                                 remembered.",
                             )
                             .into_any_element(),
                     ))
@@ -1318,5 +1352,105 @@ fn expand_home(path: &str) -> PathBuf {
     match (path.strip_prefix("~/"), dirs::home_dir()) {
         (Some(rest), Some(home)) => home.join(rest),
         _ => PathBuf::from(path),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::component::Root;
+    use gpui_kit::component::input::InputState;
+    use gpui_kit::{AppContext as _, Entity, TestAppContext, WindowHandle, WindowOptions};
+    use rowlens_core::{ConnectionConfig, SshAuth, SshConfig};
+
+    use super::ConnectionManager;
+    use crate::connections::Connections;
+
+    fn set(
+        input: &Entity<InputState>,
+        value: &str,
+        window: &mut gpui_kit::Window,
+        cx: &mut gpui_kit::App,
+    ) {
+        input.update(cx, |s, cx| s.set_value(value.to_owned(), window, cx));
+    }
+
+    fn open(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<ConnectionManager>) {
+        crate::test_support::isolate_config_dir();
+        cx.executor().allow_parking();
+        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            let (window, view) =
+                gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                    let connections = cx.new(|_| Connections::load());
+                    cx.new(|cx| ConnectionManager::new(connections, window, cx))
+                })
+                .expect("window");
+            (window.downcast::<Root>().expect("root"), view)
+        })
+    }
+
+    fn with_jumps(jumps: Vec<SshConfig>) -> ConnectionConfig {
+        let mut c = ConnectionConfig::from_url("postgres://u@db.internal/app").unwrap();
+        c.ssh = Some(SshConfig {
+            host: "bastion".into(),
+            user: "deploy".into(),
+            auth: SshAuth::Agent,
+            jumps,
+            ..SshConfig::default()
+        });
+        c
+    }
+
+    #[gpui_kit::test]
+    fn jump_hosts_survive_the_form_and_new_ones_follow_the_bastion(cx: &mut TestAppContext) {
+        let (handle, manager) = open(cx);
+        cx.update_window(handle.into(), |_, window, cx| {
+            // One hop with settings of its own (as if edited in the file).
+            let own = SshConfig {
+                host: "gate".into(),
+                user: "deploy".into(),
+                auth: SshAuth::Password,
+                ..SshConfig::default()
+            };
+            let saved = with_jumps(vec![own.clone()]);
+            manager.update(cx, |m, cx| m.load_form(&saved, window, cx));
+            let form = manager.read(cx).form_config(cx).unwrap();
+            assert_eq!(
+                form.ssh.unwrap().jumps,
+                std::slice::from_ref(&own),
+                "unchanged by the form"
+            );
+
+            // Add a second hop in the text box; the first keeps its settings.
+            let jumps = manager.read(cx).ssh_jumps.clone();
+            set(&jumps, "gate, edge@e2:2200", window, cx);
+            let ssh = manager.read(cx).form_config(cx).unwrap().ssh.unwrap();
+            assert_eq!(ssh.jumps[0], own);
+            let new = &ssh.jumps[1];
+            assert_eq!(
+                (new.user.as_str(), new.host.as_str(), new.port, new.auth),
+                ("edge", "e2", 2200, SshAuth::Agent),
+                "a new hop signs in like the bastion"
+            );
+
+            // Clearing the box removes every hop.
+            set(&jumps, "", window, cx);
+            assert!(
+                manager
+                    .read(cx)
+                    .form_config(cx)
+                    .unwrap()
+                    .ssh
+                    .unwrap()
+                    .jumps
+                    .is_empty()
+            );
+
+            // A typo is reported, not saved.
+            set(&jumps, "edge@", window, cx);
+            let err = manager.read(cx).form_config(cx).unwrap_err();
+            assert!(err.contains("edge@"), "{err}");
+        })
+        .unwrap();
     }
 }

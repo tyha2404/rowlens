@@ -22,13 +22,16 @@ mod grid;
 mod highlight_tests;
 mod history;
 mod icons;
+mod import_view;
 mod inspections;
 #[cfg(target_os = "linux")]
 mod linux_session;
 mod live_input;
+mod menus;
 mod metadata;
 mod motion;
 mod objects;
+mod palette;
 mod pick;
 mod pointer;
 mod query_builder_view;
@@ -39,6 +42,8 @@ mod search_menu;
 mod settings;
 mod slots;
 mod table_designer;
+#[cfg(test)]
+mod test_support;
 mod tools;
 mod updater;
 mod workspace;
@@ -74,7 +79,34 @@ gpui_kit::actions!(
         AskAi,
         AddBookmark,
         FocusExplorerSearch,
-        Quit
+        Quit,
+        // Menu bar entries.
+        ShowAbout,
+        CheckForUpdates,
+        OpenConnections,
+        ImportConnections,
+        ToggleAiPanel,
+        OpenLogFile,
+        OpenDocs,
+        ReportIssue,
+        ToggleFullScreen,
+        MinimizeWindow,
+        ZoomWindow,
+        HideApp,
+        HideOtherApps,
+        OpenDashboard,
+        OpenSqlDiff,
+        OpenSavedQueries,
+        OpenSchemaCompare,
+        OpenDataCompare,
+        OpenDataTransfer,
+        OpenErDiagram,
+        OpenQueryBuilder,
+        ImportData,
+        DumpDatabase,
+        RestoreDatabase,
+        OpenCommandPalette,
+        OpenQuickOpen
     ]
 );
 
@@ -121,14 +153,19 @@ Environment:
   RUST_LOG              log filter, e.g. `info,rowlens=debug`
 ";
 
+/// Where `rowlens.log` is written.
+pub(crate) fn log_file_path() -> Option<std::path::PathBuf> {
+    dirs::state_dir()
+        .or_else(dirs::cache_dir)
+        .map(|d| d.join("rowlens").join("rowlens.log"))
+}
+
 /// Log to stderr and to `rowlens.log` in the state directory (a packaged app
 /// has no terminal, so the file is where problems can be found).
 fn init_logging() -> Option<std::path::PathBuf> {
     let filter =
         EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info,rowlens=debug"));
-    let log_path = dirs::state_dir()
-        .or_else(dirs::cache_dir)
-        .map(|d| d.join("rowlens").join("rowlens.log"));
+    let log_path = log_file_path();
     let file = log_path.as_ref().and_then(|path| {
         std::fs::create_dir_all(path.parent()?).ok()?;
         std::fs::File::create(path).ok()
@@ -195,6 +232,8 @@ fn main() {
                 KeyBinding::new(primary!("i"), AskAi, Some("Workspace")),
                 KeyBinding::new(primary!("d"), AddBookmark, Some("Workspace")),
                 KeyBinding::new(primary!("alt-f"), FocusExplorerSearch, Some("Workspace")),
+                KeyBinding::new(primary!("shift-p"), OpenCommandPalette, Some("Workspace")),
+                KeyBinding::new(primary!("p"), OpenQuickOpen, Some("Workspace")),
                 KeyBinding::new(primary!("c"), CopySelection, Some("ResultGrid")),
                 KeyBinding::new(primary!("v"), PasteRows, Some("ResultGrid")),
                 KeyBinding::new("f2", EditCell, Some("ResultGrid")),
@@ -224,6 +263,12 @@ fn main() {
                 KeyBinding::new(primary!("q"), Quit, None),
             ]);
             cx.on_action(|_: &Quit, cx| cx.quit());
+            #[cfg(target_os = "macos")]
+            {
+                cx.on_action(|_: &HideApp, cx| cx.hide());
+                cx.on_action(|_: &HideOtherApps, cx| cx.hide_other_apps());
+            }
+            menus::install(cx);
 
             let window_state = loaded.window;
             cx.set_global(settings::AppSettings(loaded.clone()));

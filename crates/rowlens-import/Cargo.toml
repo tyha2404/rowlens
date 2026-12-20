@@ -1,0 +1,19 @@
+[package]
+name = "rowlens-import"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Read connections saved by other database tools (DataGrip, DBeaver, pgAdmin, URL lists)"
+
+[dependencies]
+rowlens-core.workspace = true
+aes = "0.8"
+cbc = "0.1"
+dirs = "7"
+plist = "1"
+roxmltree = "0.21"
+rusqlite = { version = "0.43", features = ["bundled"] }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"

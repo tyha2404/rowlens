@@ -14,9 +14,10 @@ Rowlens is a desktop client written 100% in Rust. It has no Electron and no JVM,
 
 **Connect**
 - PostgreSQL, MySQL / MariaDB, SQL Server and SQLite, plus servers that speak the PostgreSQL or MySQL protocol: CockroachDB, YugabyteDB, TimescaleDB, Supabase, Neon, TiDB and PlanetScale. Pick one in the connection's **Type** list and its port, TLS mode and URL scheme are filled in
-- MongoDB and Redis without SQL: write a MongoDB JSON command (`{"find": "users", "limit": 20}`) or a `redis-cli` command (`HGETALL user:1`). Results stream into the same grid. Commands apply at once (no rollback); schema editing, dump, EXPLAIN and completion are not available for these two
+- MongoDB and Redis without SQL: write a MongoDB JSON command (`{"find": "users", "limit": 20}`) or a `redis-cli` command (`HGETALL user:1`). Results stream into the same grid. Connect with a host list: MongoDB Atlas `mongodb+srv://` addresses are not supported yet. Commands apply at once (no rollback); schema editing, dump, EXPLAIN and completion are not available for these two
 - SQL Server and Azure SQL over TLS. Not available yet: EXPLAIN plans, upsert import, Windows authentication
-- TLS, built-in SSH tunnels (agent, password or key file), and several connections open at once, each with an environment badge (Development, Staging, **Production**)
+- TLS, built-in SSH tunnels (agent, password or key file) with optional jump hosts (`ProxyJump`: list `[user@]host[:port]` hosts to pass through, in order; each signs in like the SSH server), and several connections open at once, each with an environment badge (Development, Staging, **Production**)
+- Import connections from other tools instead of retyping them: **File ▸ Import Connections…** (or **Import…** in the Connections dialog) searches this computer for what other tools saved (DataGrip and other JetBrains IDEs, including projects anywhere under your home folder, DBeaver, pgAdmin, TablePlus, MongoDB Compass, `~/.pgpass` and `~/.pg_service.conf`) and lists the kinds of database it found, with how many connections and which apps have them. Pick one, say PostgreSQL, and you see its connections, each tagged with the apps it came from (the same connection saved in several apps is one row). You tick what to bring over (connections you already have are unticked), and they go into a folder you name. A file or a list of `postgres://…` / `jdbc:…` URLs the search cannot find can be dropped onto the dialog or pasted and joins the same lists. CockroachDB, YugabyteDB, TimescaleDB, Supabase, Neon, TiDB and PlanetScale are recognised from the other tool's driver name or the host, and a connection with `prod` or `production` as a word in its name is marked Production so Rowlens asks before it writes. Passwords come across only where the other tool keeps them in a file (DBeaver, `~/.pgpass`): DataGrip, TablePlus and MongoDB Compass keep them in your keychain and pgAdmin encrypts them, so enter them the first time you connect
 - Passwords and API keys are never stored in plain text: they go to an encrypted file tied to your computer
 
 **Explorer**
@@ -87,6 +88,8 @@ Or download a package from [Releases](https://github.com/tyha2404/rowlens/releas
 3. Click **Test Connection**, then **Save & Connect**.
 4. Double-click a table in the explorer, or type SQL in a console and press `Ctrl+Enter`.
 
+Coming from DataGrip, DBeaver, pgAdmin, TablePlus or MongoDB Compass? Skip steps 1 to 3: **File ▸ Import Connections…** finds what they saved on this computer. Pick a kind of database, tick the connections you want, and they are in the Explorer. Passwords stay behind unless the other tool keeps them in a file (DBeaver, `~/.pgpass`), so you enter each one the first time you connect.
+
 To connect without saving anything, start Rowlens with `ROWLENS_DATABASE_URL=postgres://user:pass@host/db`.
 
 ---
@@ -106,12 +109,18 @@ On macOS use `Cmd` instead of `Ctrl` (except `Ctrl+Space` / `Alt+Space`).
 | `Ctrl+Alt+L` | Format SQL |
 | `Ctrl+E` / `Ctrl+Shift+E` | Explain plan / Explain analyze |
 | `Ctrl+T` / `Ctrl+W` | New / close tab |
+| `Ctrl+Shift+P` | Command palette: search every menu command |
+| `Ctrl+P` | Quick Open: jump to a table, view or saved query |
 | `Ctrl+D` | Save the selection or script as a saved query |
 | `Ctrl+Alt+F` | Jump to the Explorer search box |
 | `Ctrl+Alt+E` | Query history |
 | `Ctrl+I` | AI assistant |
 | `Ctrl+,` | Settings |
 | `Ctrl+Q` | Quit |
+
+Quick Open searches the tables and views of schemas that are already loaded (the Explorer loads a schema when you expand it, and the current one on connect) and your saved queries. Typing `oi` finds `order_items`.
+
+Every command above is also in the menu bar (File, Edit, Query, Tools, View, Help). macOS shows it at the top of the screen, with About, Settings and Quit under the **Rowlens** menu. On Linux and Windows the menu bar is drawn at the top of the window. On macOS, items that do not apply right now (a grid command while the editor has focus) are greyed out. The Tools items that need a SQL connection tell you so when the active connection is MongoDB or Redis.
 
 In the results grid: `F2` edits the cell, `Esc` cancels the edit, `Ctrl+A` (or a click on the row-number header) selects everything, `Shift`+arrows extend the selection, `Ctrl+C` / `Ctrl+V` copy and paste rows, `Ctrl+S` saves edits.
 
@@ -151,7 +160,6 @@ The code is a Cargo workspace in `crates/`; the UI is built with [GPUI](https://
 
 ## Roadmap
 
-- SSH jump hosts
 - DuckDB and ClickHouse, and a dedicated document / key browser for MongoDB and Redis
 - Signed and notarized macOS builds
 

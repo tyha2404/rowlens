@@ -2,7 +2,9 @@
 //! that is only reachable from a bastion host can be used as if it were local.
 //!
 //! A [`Tunnel`] listens on `127.0.0.1:<random port>` and forwards every
-//! accepted socket over one SSH session (`direct-tcpip` channels). Drivers
+//! accepted socket over one SSH session (`direct-tcpip` channels). With jump
+//! hosts (`ProxyJump`) the session to the bastion is itself carried by a
+//! `direct-tcpip` channel of the session before it, hop after hop. Drivers
 //! connect to that local port through [`ConnectionConfig::socket_override`]
 //! and keep verifying TLS against the real database host name.
 
@@ -51,7 +53,11 @@ impl Default for TunnelOptions {
 /// A live SSH session forwarding a local port to `target_host:target_port`.
 pub struct Tunnel {
     local: SocketAddr,
+    /// The session to the last host (the bastion), which carries the traffic.
     session: Arc<Handle<HostKeyCheck>>,
+    /// The sessions before it, in order. Held so they stay up: each carries
+    /// the next.
+    jump_sessions: Vec<Arc<Handle<HostKeyCheck>>>,
     accept_task: JoinHandle<()>,
     runtime: tokio::runtime::Handle,
     ssh_target: String,
@@ -74,33 +80,37 @@ impl Tunnel {
             keepalive_max: 3,
             ..Default::default()
         });
-        let check = HostKeyCheck {
-            host: ssh.host.clone(),
-            port: ssh.port,
-            known_hosts: options.known_hosts.clone(),
-            use_user_known_hosts: options.use_user_known_hosts,
-            trust_new_hosts: options.trust_new_hosts,
-            outcome: Arc::new(Mutex::new(HostKeyOutcome::default())),
-        };
-        let outcome = check.outcome.clone();
 
-        let connect = client::connect(config, (ssh.host.as_str(), ssh.port), check);
-        let mut handle = match tokio::time::timeout(options.connect_timeout, connect).await {
-            Err(_) => {
-                return Err(Error::Connect(format!(
-                    "SSH connection to {} timed out",
-                    ssh.display_target()
-                )));
-            }
-            Ok(Err(e)) => {
-                let rejected = outcome.lock().expect("lock").rejected.take();
-                return Err(Error::Connect(
-                    rejected.unwrap_or_else(|| format!("SSH {}: {e}", ssh.display_target())),
-                ));
-            }
-            Ok(Ok(handle)) => handle,
-        };
-        authenticate(&mut handle, ssh).await?;
+        // Connect hop after hop: the first directly, each next one through a
+        // channel of the session before it.
+        let route = ssh.route();
+        let mut sessions: Vec<Arc<Handle<HostKeyCheck>>> = Vec::new();
+        let mut learned: Vec<String> = Vec::new();
+        for hop in &route {
+            let outcome = Arc::new(Mutex::new(HostKeyOutcome::default()));
+            let check = HostKeyCheck {
+                host: hop.host.clone(),
+                port: hop.port,
+                known_hosts: options.known_hosts.clone(),
+                use_user_known_hosts: options.use_user_known_hosts,
+                trust_new_hosts: options.trust_new_hosts,
+                outcome: outcome.clone(),
+            };
+            let mut handle = connect_hop(
+                config.clone(),
+                hop,
+                sessions.last().map(|s| s.as_ref()),
+                check,
+                &outcome,
+                options.connect_timeout,
+            )
+            .await?;
+            authenticate(&mut handle, hop).await?;
+            learned.extend(outcome.lock().expect("lock").learned.take());
+            sessions.push(Arc::new(handle));
+        }
+        let session = sessions.pop().expect("a route has at least one host");
+        let jump_sessions = sessions;
 
         let listener = TcpListener::bind(("127.0.0.1", 0))
             .await
@@ -108,7 +118,6 @@ impl Tunnel {
         let local = listener
             .local_addr()
             .map_err(|e| Error::Connect(e.to_string()))?;
-        let session = Arc::new(handle);
         let accept_task = tokio::spawn(accept_loop(
             listener,
             session.clone(),
@@ -117,16 +126,16 @@ impl Tunnel {
         ));
         tracing::info!(
             "SSH tunnel {local} -> {} -> {target_host}:{target_port}",
-            ssh.display_target()
+            ssh.display_chain()
         );
-        let new_host_key = outcome.lock().expect("lock").learned.take();
         Ok(Self {
             local,
             session,
+            jump_sessions,
             accept_task,
             runtime: tokio::runtime::Handle::current(),
-            ssh_target: ssh.display_target(),
-            new_host_key,
+            ssh_target: ssh.display_chain(),
+            new_host_key: (!learned.is_empty()).then(|| learned.join(", ")),
         })
     }
 
@@ -137,10 +146,13 @@ impl Tunnel {
 
     /// Whether the SSH session has ended (network loss, server restart...).
     pub fn is_closed(&self) -> bool {
-        self.session.is_closed() || self.accept_task.is_finished()
+        self.session.is_closed()
+            || self.jump_sessions.iter().any(|s| s.is_closed())
+            || self.accept_task.is_finished()
     }
 
-    /// `user@host` of the SSH server.
+    /// `user@host` of the SSH server, with the jump hosts before it when
+    /// there are any (`a@jump → b@bastion`).
     pub fn ssh_target(&self) -> &str {
         &self.ssh_target
     }
@@ -155,12 +167,64 @@ impl Tunnel {
 impl Drop for Tunnel {
     fn drop(&mut self) {
         self.accept_task.abort();
-        let session = self.session.clone();
+        // The bastion first, then back along the route.
+        let mut sessions = vec![self.session.clone()];
+        sessions.extend(self.jump_sessions.iter().rev().cloned());
         self.runtime.spawn(async move {
-            let _ = session
-                .disconnect(russh::Disconnect::ByApplication, "", "en")
-                .await;
+            for session in sessions {
+                let _ = session
+                    .disconnect(russh::Disconnect::ByApplication, "", "en")
+                    .await;
+            }
         });
+    }
+}
+
+/// Open the SSH session to `hop`: over TCP, or through a channel of `via`
+/// (the session to the host before it).
+async fn connect_hop(
+    config: Arc<client::Config>,
+    hop: &SshConfig,
+    via: Option<&Handle<HostKeyCheck>>,
+    check: HostKeyCheck,
+    outcome: &Mutex<HostKeyOutcome>,
+    timeout: Duration,
+) -> Result<Handle<HostKeyCheck>> {
+    let target = hop.display_target();
+    let timed_out = || Error::Connect(format!("SSH connection to {target} timed out"));
+    let failed = |e: russh::Error| {
+        let rejected = outcome.lock().expect("lock").rejected.take();
+        Error::Connect(rejected.unwrap_or_else(|| format!("SSH {target}: {e}")))
+    };
+    match via {
+        None => {
+            let connect = client::connect(config, (hop.host.as_str(), hop.port), check);
+            tokio::time::timeout(timeout, connect)
+                .await
+                .map_err(|_| timed_out())?
+                .map_err(failed)
+        }
+        Some(previous) => {
+            let open = previous.channel_open_direct_tcpip(
+                hop.host.as_str(),
+                hop.port.into(),
+                "127.0.0.1",
+                0,
+            );
+            let channel = tokio::time::timeout(timeout, open)
+                .await
+                .map_err(|_| timed_out())?
+                .map_err(|e| {
+                    Error::Connect(format!(
+                        "the previous SSH host refused to reach {target}: {e}"
+                    ))
+                })?;
+            let connect = client::connect_stream(config, channel.into_stream(), check);
+            tokio::time::timeout(timeout, connect)
+                .await
+                .map_err(|_| timed_out())?
+                .map_err(failed)
+        }
     }
 }
 

@@ -12,7 +12,7 @@ use std::time::Duration;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::menu::{AppMenuBar, DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::spinner::Spinner;
@@ -62,14 +62,17 @@ use crate::diagram_view::DiagramPanel;
 use crate::dump_view::{DumpPanel, DumpRequest};
 use crate::explorer::{Explorer, ExplorerEvent};
 use crate::history::{HistoryEvent, HistoryPanel, QueryHistory};
+use crate::palette::{self, PaletteItem};
 use crate::restore_view::{RestorePanel, RestoreRequest};
 use crate::settings::{self, SettingsEvent, SettingsPanel, settings};
 use crate::slots::{ConnectionSlot, ExplorerSlot, ExplorerSlotState, SourceState, slot_id};
 use crate::tools::{ToolContext, ToolEvent, ToolTab};
 use crate::{
-    AddBookmark, AskAi, CancelQuery, CloseConsole, ExplainAnalyze, ExplainQuery,
-    FocusExplorerSearch, FormatSql, NewConsole, OpenSettings, Quit, RenameSymbol, RunScript,
-    RunStatement, ShowHistory,
+    AddBookmark, AskAi, CancelQuery, CheckForUpdates, CloseConsole, ExplainAnalyze, ExplainQuery,
+    FocusExplorerSearch, FormatSql, ImportConnections, MinimizeWindow, NewConsole,
+    OpenCommandPalette, OpenConnections, OpenDocs, OpenLogFile, OpenQuickOpen, OpenSettings, Quit,
+    RenameSymbol, ReportIssue, RunScript, RunStatement, ShowAbout, ShowHistory, ToggleAiPanel,
+    ToggleFullScreen, ZoomWindow,
 };
 
 /// The window size is saved this long after the last resize.
@@ -167,6 +170,8 @@ pub struct Workspace {
     active_tool: Option<usize>,
     autosave: Option<Task<()>>,
     focus: FocusHandle,
+    /// The in-window menu bar, where the platform has no native one (not macOS).
+    menu_bar: Option<Entity<AppMenuBar>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -282,6 +287,10 @@ impl Workspace {
                     ManagerEvent::Adopted { adhoc, config } => {
                         this.adopt_slot(adhoc, config.clone(), cx);
                     }
+                    ManagerEvent::ImportRequested => {
+                        window.close_dialog(cx);
+                        this.open_import_connections(window, cx);
+                    }
                 },
             ),
             cx.subscribe_in(
@@ -334,6 +343,7 @@ impl Workspace {
             active_conn: None,
             ai,
             ai_open: false,
+            menu_bar: (!cfg!(target_os = "macos")).then(|| AppMenuBar::new(cx)),
             tab_scroll: ScrollHandle::new(),
             tab_shown: std::cell::Cell::new(None),
             history,
@@ -1353,6 +1363,177 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Show or hide the AI panel (the toolbar button and the View menu).
+    fn toggle_ai_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.ai_open {
+            self.ai_open = false;
+            // The panel's input may hold the focus: take it back, or the
+            // workspace shortcuts stop working until the next click.
+            self.focus.focus(window, cx);
+            cx.notify();
+        } else {
+            self.open_ai(window, cx);
+        }
+    }
+
+    /// The connection manager, on the active connection.
+    fn open_connections(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.active_conn.clone();
+        self.open_manager(id, None, window, cx);
+    }
+
+    /// File ▸ Import Connections…: search this computer for the connections
+    /// other tools saved, by kind of database.
+    fn open_import_connections(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let connections = self.connections.clone();
+        let view = cx.new(|cx| crate::import_view::ImportView::new(connections, window, cx));
+        window.open_dialog(cx, move |dialog, _, _| {
+            dialog
+                .title("Import connections")
+                .w(px(640.))
+                .child(view.clone())
+        });
+    }
+
+    fn show_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.open_alert_dialog(cx, |alert, _, _| {
+            alert
+                .title(format!("Rowlens {}", rowlens_updater::current_version()))
+                .description(
+                    "A fast, native database IDE for PostgreSQL, MySQL, SQL Server, SQLite, \
+                     MongoDB and Redis.",
+                )
+                .ok_text("Close")
+        });
+    }
+
+    /// Cmd+Shift+P: every menu command, searchable.
+    fn open_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ws = cx.entity().downgrade();
+        let items = crate::menus::command_entries(cfg!(target_os = "macos"))
+            .into_iter()
+            .map(|(label, menu, action)| {
+                // Looked up now: once the dialog is open, focus is outside
+                // the workspace and its shortcuts are not in scope.
+                let hint = shortcut_text(window, action.as_ref(), cx);
+                let ws = ws.clone();
+                PaletteItem::new(label, menu, move |window, cx| {
+                    // The action goes to the focused element's ancestors, and
+                    // right after the dialog closes focus may not be back in
+                    // the workspace yet: put it there first.
+                    ws.update(cx, |ws, cx| ws.focus.focus(window, cx)).ok();
+                    window.dispatch_action(action.boxed_clone(), cx)
+                })
+                .hint(hint)
+            })
+            .collect();
+        palette::open(items, "Type a command…", "No commands", window, cx);
+    }
+
+    /// Cmd+P: jump to a table or view of a connected database, or to a saved
+    /// query. Only schemas already loaded are searched (the explorer loads a
+    /// schema when it is expanded).
+    fn open_quick_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ws = cx.entity().downgrade();
+        let mut items = Vec::new();
+
+        let mut slots: Vec<&ConnectionSlot> =
+            self.slots.values().filter(|s| s.is_connected()).collect();
+        slots.sort_by_key(|s| s.config().display_name());
+        for slot in slots {
+            let conn_name = slot.config().display_name();
+            for (database, catalog) in slot.databases.read(cx).loaded_catalogs(cx) {
+                let scope = match &database {
+                    Some(db) => format!("{conn_name} · {db}"),
+                    None => conn_name.clone(),
+                };
+                for (schema, table, view) in palette::catalog_tables(&catalog) {
+                    let kind = if view { "view" } else { "table" };
+                    let detail = if schema.is_empty() {
+                        format!("{kind} · {scope}")
+                    } else {
+                        format!("{kind} · {scope} · {schema}")
+                    };
+                    let (ws, conn_id, database) = (ws.clone(), slot.id.clone(), database.clone());
+                    let (schema_name, table_name) = (schema, table.clone());
+                    items.push(PaletteItem::new(table, detail, move |window, cx| {
+                        ws.update(cx, |ws, cx| {
+                            ws.open_table(
+                                &conn_id,
+                                database.clone(),
+                                &schema_name,
+                                &table_name,
+                                window,
+                                cx,
+                            )
+                        })
+                        .ok();
+                    }));
+                }
+            }
+        }
+
+        if let Ok(store) = crate::bookmarks::load() {
+            for bookmark in store.bookmarks {
+                let mut detail = String::from("saved query");
+                for part in [&bookmark.folder, &bookmark.connection_name]
+                    .into_iter()
+                    .flatten()
+                {
+                    detail.push_str(" · ");
+                    detail.push_str(part);
+                }
+                let ws = ws.clone();
+                items.push(PaletteItem::new(
+                    bookmark.name.clone(),
+                    detail,
+                    move |window, cx| {
+                        let spec = OpenConsole {
+                            conn_id: bookmark.connection_id.clone(),
+                            title: Some(bookmark.name.clone()),
+                            sql: bookmark.sql.clone(),
+                            reuse: Reuse::NewTab,
+                            ..Default::default()
+                        };
+                        ws.update(cx, |ws, cx| {
+                            ws.open_console(spec, window, cx);
+                        })
+                        .ok();
+                    },
+                ));
+            }
+        }
+
+        palette::open(
+            items,
+            "Go to a table, view or saved query…",
+            "Nothing to open yet. Connect and expand a schema in the Explorer, or save a query with Ctrl+D.",
+            window,
+            cx,
+        );
+    }
+
+    /// A tool picked from the Tools menu. The SQL tools need a SQL
+    /// connection; the menu cannot grey items out, so say why nothing opens.
+    fn run_menu_tool(
+        &mut self,
+        open: OpenTool,
+        sql_only: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if sql_only && !self.active_is_sql() {
+            window.push_notification(
+                Notification::warning(
+                    "This tool works with SQL databases only. Switch to a SQL connection first.",
+                ),
+                cx,
+            );
+            return;
+        }
+        open(self, window, cx);
+    }
+
     /// Work in `database` of the active connection: a plain console of that
     /// connection switches to it; a console opened for a table keeps its
     /// database (its SQL names that table), and a console of another
@@ -2261,10 +2442,7 @@ impl Workspace {
                     .icon(IconName::Database)
                     .label("Connections")
                     .tooltip("Add, edit or test saved connections")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        let id = this.active_conn.clone();
-                        this.open_manager(id, None, window, cx);
-                    })),
+                    .on_click(cx.listener(|this, _, window, cx| this.open_connections(window, cx))),
             )
             .child(
                 Button::new("new-console-btn")
@@ -2332,14 +2510,7 @@ impl Workspace {
                         crate::primary_label!("I"),
                         ")"
                     ))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        if this.ai_open {
-                            this.ai_open = false;
-                            cx.notify();
-                        } else {
-                            this.open_ai(window, cx);
-                        }
-                    })),
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_ai_panel(window, cx))),
             )
             .child(
                 Button::new("settings")
@@ -3018,6 +3189,77 @@ impl Workspace {
 
 type OpenTool = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
 
+const DOCS_URL: &str = "https://tyha2404.github.io/rowlens/";
+const ISSUES_URL: &str = "https://github.com/tyha2404/rowlens/issues";
+
+/// The shortcut of `action` as the menus show it, empty when it has none.
+fn shortcut_text(window: &Window, action: &dyn Action, cx: &App) -> String {
+    window
+        .bindings_for_action(action)
+        .last()
+        .map(|binding| {
+            binding
+                .keystrokes()
+                .iter()
+                .map(|k| k.display(cx.platform_info().os).to_string())
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .unwrap_or_default()
+}
+
+/// Help → Check for Updates. The outcome shows in the status bar and, when a
+/// release exists, in the update banner.
+fn check_for_updates(window: &mut Window, cx: &mut App) {
+    let Some(updater) = cx
+        .try_global::<crate::updater::AppUpdater>()
+        .map(|g| g.0.clone())
+    else {
+        return;
+    };
+    window.push_notification(Notification::info("Checking for updates…"), cx);
+    updater.update(cx, |u, cx| u.check(true, cx));
+}
+
+/// Help → Show Log File: reveal `rowlens.log` in the file manager.
+fn open_log_file(window: &mut Window, cx: &mut App) {
+    match crate::log_file_path().filter(|p| p.exists()) {
+        Some(path) => cx.reveal_path(&path),
+        None => window.push_notification(Notification::warning("There is no log file yet."), cx),
+    }
+}
+
+/// Handlers of the Tools menu items, one action per tool.
+fn tool_actions(mut root: Stateful<Div>, cx: &mut Context<Workspace>) -> Stateful<Div> {
+    macro_rules! tool {
+        ($action:ty, $open:expr, $sql_only:expr) => {
+            root = root.on_action(cx.listener(|this, _: &$action, window, cx| {
+                this.run_menu_tool($open, $sql_only, window, cx)
+            }));
+        };
+    }
+    tool!(crate::OpenDashboard, Workspace::open_dashboard, true);
+    tool!(crate::OpenSqlDiff, Workspace::open_sql_diff, true);
+    tool!(crate::OpenSavedQueries, Workspace::open_bookmarks, false);
+    tool!(
+        crate::OpenSchemaCompare,
+        Workspace::open_schema_compare,
+        true
+    );
+    tool!(crate::OpenDataCompare, Workspace::open_data_compare, true);
+    tool!(crate::OpenDataTransfer, Workspace::open_data_transfer, true);
+    tool!(crate::OpenErDiagram, Workspace::tools_er_diagram, true);
+    tool!(
+        crate::OpenQueryBuilder,
+        Workspace::tools_query_builder,
+        true
+    );
+    tool!(crate::ImportData, Workspace::tools_import, true);
+    tool!(crate::DumpDatabase, Workspace::tools_dump, true);
+    tool!(crate::RestoreDatabase, Workspace::tools_restore, true);
+    root
+}
+
 /// Entries of the toolbar's Tools menu. Database-scoped tools work on the
 /// active console's database; the Explorer's right-click menu offers them
 /// for any database, schema or table.
@@ -3108,6 +3350,7 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let show_titlebar = !cfg!(target_os = "linux")
             || matches!(window.window_decorations(), Decorations::Client { .. });
+        let menu_bar = self.menu_bar.clone();
         // The content fades in when the shown tab changes (the key is the tab).
         let content: AnyElement = match self.active_tool.and_then(|ix| self.tools.get(ix)) {
             Some(tool) => crate::motion::tab_enter(
@@ -3176,6 +3419,31 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|this, _: &AskAi, window, cx| this.open_ai(window, cx)))
+            .on_action(cx.listener(|this, _: &OpenConnections, window, cx| {
+                this.open_connections(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ImportConnections, window, cx| {
+                this.open_import_connections(window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &ToggleAiPanel, window, cx| this.toggle_ai_panel(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &OpenCommandPalette, window, cx| {
+                this.open_command_palette(window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &OpenQuickOpen, window, cx| this.open_quick_open(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ShowAbout, window, cx| this.show_about(window, cx)))
+            .on_action(
+                cx.listener(|_, _: &CheckForUpdates, window, cx| check_for_updates(window, cx)),
+            )
+            .on_action(|_: &OpenDocs, _, cx| cx.open_url(DOCS_URL))
+            .on_action(|_: &ReportIssue, _, cx| cx.open_url(ISSUES_URL))
+            .on_action(cx.listener(|_, _: &OpenLogFile, window, cx| open_log_file(window, cx)))
+            .on_action(|_: &ToggleFullScreen, window, _| window.toggle_fullscreen())
+            .on_action(|_: &MinimizeWindow, window, _| window.minimize_window())
+            .on_action(|_: &ZoomWindow, window, _| window.zoom_window())
             .on_action(
                 cx.listener(|this, _: &AddBookmark, window, cx| this.add_bookmark(window, cx)),
             )
@@ -3189,19 +3457,32 @@ impl Render for Workspace {
                     c.update(cx, |c, cx| c.explain_statement(window, cx));
                 }
             }))
+            .map(|root| tool_actions(root, cx))
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .when(show_titlebar, |this| {
+                // The title bar carries no text: the window title is the
+                // system's to show. Without a native menu bar the menus sit
+                // at its start.
                 this.child(
-                    TitleBar::new().on_close_window(|_, _, cx| cx.quit()).child(
-                        div()
-                            .text_xs()
-                            .font_medium()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("Rowlens"),
-                    ),
+                    TitleBar::new()
+                        .on_close_window(|_, _, cx| cx.quit())
+                        .children(menu_bar.clone().map(|bar| div().child(bar))),
                 )
+            })
+            // Server-side decorations (X11) leave no title bar to draw into:
+            // the menus get a row of their own.
+            .when(!show_titlebar, |this| {
+                this.children(menu_bar.map(|bar| {
+                    h_flex()
+                        .w_full()
+                        .px_1()
+                        .py_0p5()
+                        .border_b_1()
+                        .border_color(cx.theme().border)
+                        .child(bar)
+                }))
             })
             .child(self.render_toolbar(cx))
             .child(self.render_update_banner(cx))
@@ -3300,5 +3581,124 @@ mod ellipsize_tests {
         assert_eq!(ellipsize("abcdefghijk", 10), "abcdefghi…");
         // Counted in characters, not bytes.
         assert_eq!(ellipsize("đơn hàng khách", 6), "đơn h…");
+    }
+}
+
+/// The menu bar's actions reach the workspace: each item has a handler where
+/// focus is, and the ones with visible effects do their job.
+#[cfg(test)]
+mod menu_action_tests {
+    use gpui_kit::component::{Root, WindowExt as _};
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        AppContext as _, Entity, TestAppContext, WindowHandle, WindowOptions, px, size,
+    };
+
+    use super::Workspace;
+
+    fn open(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<Workspace>) {
+        // The workspace reads and writes its config on start.
+        crate::test_support::isolate_config_dir();
+        // The panels start work on the app's own Tokio runtime (key checks,
+        // metadata): let the test scheduler tolerate those threads.
+        cx.executor().allow_parking();
+        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            let options = WindowOptions {
+                window_bounds: Some(gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds {
+                    origin: Default::default(),
+                    size: size(px(1100.), px(700.)),
+                })),
+                ..Default::default()
+            };
+            let (window, view) = gpui_kit::open_window(options, cx, |window, cx| {
+                cx.new(|cx| Workspace::new(window, cx))
+            })
+            .expect("window");
+            (window.downcast::<Root>().expect("root"), view)
+        })
+    }
+
+    #[gpui_kit::test]
+    fn every_menu_command_has_a_handler_in_the_workspace(cx: &mut TestAppContext) {
+        let (handle, ws) = open(cx);
+        cx.update_window(handle.into(), |_, window, cx| {
+            let focus = ws.read(cx).focus.clone();
+            focus.focus(window, cx);
+            window.render_frame(cx);
+            for macos in [true, false] {
+                for (label, menu, action) in crate::menus::command_entries(macos) {
+                    // Grid commands act on the focused results grid; Hide and
+                    // Hide Others are app-wide handlers set up in `main`.
+                    let elsewhere = ["Copy", "Paste Rows", "Edit Cell", "Submit Edits"]
+                        .contains(&label.as_str())
+                        || label.starts_with("Hide");
+                    if elsewhere {
+                        continue;
+                    }
+                    assert!(
+                        window.is_action_available(action.as_ref(), cx),
+                        "{menu} › {label} has no handler in the workspace"
+                    );
+                }
+            }
+        })
+        .unwrap();
+    }
+
+    /// Dispatch `action` from the workspace and let the app process it
+    /// (dispatching is deferred to the end of the current effect cycle).
+    fn dispatch(
+        cx: &mut TestAppContext,
+        handle: WindowHandle<Root>,
+        action: impl gpui_kit::Action,
+    ) {
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.dispatch_action(Box::new(action), cx)
+        })
+        .unwrap();
+        cx.run_until_parked();
+        for _ in 0..2 {
+            cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                .unwrap();
+            cx.run_until_parked();
+        }
+    }
+
+    #[gpui_kit::test]
+    fn view_menu_actions_do_their_job(cx: &mut TestAppContext) {
+        let (handle, ws) = open(cx);
+        cx.update_window(handle.into(), |_, window, cx| {
+            let focus = ws.read(cx).focus.clone();
+            focus.focus(window, cx);
+            window.render_frame(cx);
+            assert!(!ws.read(cx).ai_open);
+        })
+        .unwrap();
+
+        dispatch(cx, handle, crate::ToggleAiPanel);
+        assert!(
+            cx.read_entity(&ws, |ws, _| ws.ai_open),
+            "Toggle AI Panel opens the panel"
+        );
+        dispatch(cx, handle, crate::ToggleAiPanel);
+        assert!(
+            !cx.read_entity(&ws, |ws, _| ws.ai_open),
+            "and closes it again"
+        );
+
+        cx.update_window(handle.into(), |_, window, cx| {
+            // Closing the panel must leave the shortcuts working.
+            assert!(!window.has_active_dialog(cx));
+        })
+        .unwrap();
+        dispatch(cx, handle, crate::OpenCommandPalette);
+        cx.update_window(handle.into(), |_, window, cx| {
+            assert!(
+                window.has_active_dialog(cx),
+                "the palette opens as a dialog"
+            );
+        })
+        .unwrap();
     }
 }

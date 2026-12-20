@@ -6,6 +6,7 @@ mod common;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use common::*;
@@ -37,8 +38,11 @@ aSwjWp8Ml8GNLLfhUswbdKxgCVBvZcC3PV87s=
 ";
 const CLIENT_PUB: &str = "AAAAC3NzaC1lZDI1NTE5AAAAIB9KSD3MFFZL5DgpC0+0GES8UlGgbuEcp2FIiZHNnZBB";
 
-#[derive(Clone)]
-struct TestServer;
+/// Counts the `direct-tcpip` channels it was asked to open.
+#[derive(Clone, Default)]
+struct TestServer {
+    forwards: Arc<AtomicUsize>,
+}
 
 impl server::Server for TestServer {
     type Handler = Self;
@@ -81,6 +85,7 @@ impl server::Handler for TestServer {
         reply: server::ChannelOpenHandle,
         _: &mut Session,
     ) -> Result<(), Self::Error> {
+        self.forwards.fetch_add(1, Ordering::SeqCst);
         match TcpStream::connect((host, port as u16)).await {
             Ok(mut target) => {
                 reply.accept().await;
@@ -97,6 +102,11 @@ impl server::Handler for TestServer {
 
 /// Start the SSH server on a random local port.
 async fn start_ssh_server() -> u16 {
+    start_counting_ssh_server().await.0
+}
+
+/// Like [`start_ssh_server`], also returning how many channels it has forwarded.
+async fn start_counting_ssh_server() -> (u16, Arc<AtomicUsize>) {
     let config = Arc::new(server::Config {
         keys: vec![keys::decode_secret_key(HOST_KEY, None).unwrap()],
         auth_rejection_time: Duration::from_millis(10),
@@ -105,10 +115,13 @@ async fn start_ssh_server() -> u16 {
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
+    let server = TestServer::default();
+    let forwards = server.forwards.clone();
     tokio::spawn(async move {
-        let _ = TestServer.run_on_socket(config, &listener).await;
+        let mut server = server;
+        let _ = server.run_on_socket(config, &listener).await;
     });
-    port
+    (port, forwards)
 }
 
 /// A TCP server that echoes what it receives.
@@ -134,6 +147,7 @@ fn ssh_config(port: u16, auth: SshAuth, secret: Option<&str>) -> SshConfig {
         auth,
         key_path: None,
         secret: secret.map(Into::into),
+        jumps: Vec::new(),
     }
 }
 
@@ -330,4 +344,98 @@ async fn postgres_through_tunnel() {
 #[tokio::test]
 async fn mysql_through_tunnel() {
     database_through_tunnel("ROWLENS_TEST_MYSQL_URL").await;
+}
+
+#[tokio::test]
+async fn a_jump_host_carries_the_session_to_the_bastion() {
+    let (jump_port, jump_forwards) = start_counting_ssh_server().await;
+    let (bastion_port, bastion_forwards) = start_counting_ssh_server().await;
+    let echo_port = start_echo_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let known_hosts = dir.path().join("known_hosts");
+
+    let mut ssh = ssh_config(bastion_port, SshAuth::Password, Some("secret"));
+    // No secret of its own: it signs in like the bastion, with its password.
+    ssh.jumps = vec![ssh_config(jump_port, SshAuth::Password, None)];
+
+    let tunnel = Tunnel::open(&ssh, "127.0.0.1", echo_port, &options(&known_hosts))
+        .await
+        .unwrap();
+    assert_eq!(echo_through(&tunnel, b"via a jump").await, b"via a jump");
+    // The bastion was reached through the jump host, the database through the bastion.
+    assert_eq!(jump_forwards.load(Ordering::SeqCst), 1, "bastion via jump");
+    assert_eq!(
+        bastion_forwards.load(Ordering::SeqCst),
+        1,
+        "echo via bastion"
+    );
+    // Both hosts were new: both fingerprints are reported.
+    let learned = tunnel.new_host_key().expect("first visit");
+    assert_eq!(learned.matches("SHA256:").count(), 2, "{learned}");
+    assert!(
+        tunnel.ssh_target().contains(" → "),
+        "{}",
+        tunnel.ssh_target()
+    );
+    assert!(!tunnel.is_closed());
+}
+
+#[tokio::test]
+async fn several_jump_hosts_are_chained_in_order() {
+    let (first, first_forwards) = start_counting_ssh_server().await;
+    let (second, second_forwards) = start_counting_ssh_server().await;
+    let (bastion, bastion_forwards) = start_counting_ssh_server().await;
+    let echo_port = start_echo_server().await;
+    let dir = tempfile::tempdir().unwrap();
+
+    let mut ssh = ssh_config(bastion, SshAuth::Password, Some("secret"));
+    ssh.jumps = vec![
+        ssh_config(first, SshAuth::Password, None),
+        ssh_config(second, SshAuth::Password, None),
+    ];
+    let tunnel = Tunnel::open(
+        &ssh,
+        "127.0.0.1",
+        echo_port,
+        &options(&dir.path().join("known_hosts")),
+    )
+    .await
+    .unwrap();
+    assert_eq!(echo_through(&tunnel, b"two hops").await, b"two hops");
+    let counts =
+        [&first_forwards, &second_forwards, &bastion_forwards].map(|c| c.load(Ordering::SeqCst));
+    assert_eq!(counts, [1, 1, 1], "each host forwards to the next");
+}
+
+#[tokio::test]
+async fn a_failing_jump_host_is_named_in_the_error() {
+    let jump_port = start_ssh_server().await;
+    let bastion_port = start_ssh_server().await;
+    let echo_port = start_echo_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let known_hosts = dir.path().join("known_hosts");
+
+    // The jump host rejects the password it is given (its own, not the bastion's).
+    let mut ssh = ssh_config(bastion_port, SshAuth::Password, Some("secret"));
+    ssh.jumps = vec![SshConfig {
+        secret: Some("wrong".into()),
+        ..ssh_config(jump_port, SshAuth::Password, None)
+    }];
+    let message =
+        connect_error(Tunnel::open(&ssh, "127.0.0.1", echo_port, &options(&known_hosts)).await);
+    assert!(
+        message.contains(&format!("127.0.0.1:{jump_port}")) && message.contains("authentication"),
+        "{message}"
+    );
+
+    // The jump host works but cannot reach the bastion (nothing listens there).
+    let closed = {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let mut ssh = ssh_config(closed, SshAuth::Password, Some("secret"));
+    ssh.jumps = vec![ssh_config(jump_port, SshAuth::Password, None)];
+    let message =
+        connect_error(Tunnel::open(&ssh, "127.0.0.1", echo_port, &options(&known_hosts)).await);
+    assert!(message.contains("refused to reach"), "{message}");
 }

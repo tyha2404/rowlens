@@ -6910,6 +6910,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
+name = "plist"
+version = "1.10.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cb7a42747bbcc4374e6922a15040dccacf720e4ce48a77e668f7116b9aa19a0a"
+dependencies = [
+ "base64 0.23.1",
+ "indexmap",
+ "quick-xml 0.42.0",
+ "serde",
+ "time",
+]
+
+[[package]]
 name = "plotters"
 version = "0.3.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7821,7 +7834,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens-ai"
-version = "1.1.5"
+version = "1.2.0"
 dependencies = [
  "futures",
  "reqwest",
@@ -7834,7 +7847,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens-app"
-version = "1.1.5"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -7851,6 +7864,7 @@ dependencies = [
  "rowlens-diagram",
  "rowlens-drivers",
  "rowlens-export",
+ "rowlens-import",
  "rowlens-introspect",
  "rowlens-meta",
  "rowlens-report",
@@ -7870,7 +7884,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens-compare"
-version = "1.1.5"
+version = "1.2.0"
 dependencies = [
  "futures",
  "rowlens-core",
@@ -7882,7 +7896,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens-config"
-version = "1.1.5"
+version = "1.2.0"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -7901,7 +7915,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens-core"
-version = "1.1.5"
+version = "1.2.0"
 dependencies = [
  "async-trait",
  "futures",
@@ -7913,7 +7927,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens-diagram"
-version = "1.1.5"
+version = "1.2.0"
 dependencies = [
  "rowlens-core",
  "rowlens-meta",
@@ -7924,7 +7938,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens-drivers"
-version = "1.1.5"
+version = "1.2.0"
 dependencies = [
  "async-trait",
  "bson 3.1.0",
@@ -7957,7 +7971,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens-export"
-version = "1.1.5"
+version = "1.2.0"
 dependencies = [
  "flate2",
  "futures",
@@ -7972,8 +7986,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "rowlens-import"
+version = "1.2.0"
+dependencies = [
+ "aes 0.8.4",
+ "cbc 0.1.2",
+ "dirs 7.0.0",
+ "plist",
+ "rowlens-core",
+ "roxmltree 0.21.2",
+ "rusqlite",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "rowlens-introspect"
-version = "1.1.5"
+version = "1.2.0"
 dependencies = [
  "futures",
  "rowlens-core",
@@ -7987,7 +8016,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens-meta"
-version = "1.1.5"
+version = "1.2.0"
 dependencies = [
  "rowlens-sql",
  "serde",
@@ -7995,7 +8024,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens-report"
-version = "1.1.5"
+version = "1.2.0"
 dependencies = [
  "printpdf",
  "rowlens-core",
@@ -8005,11 +8034,11 @@ dependencies = [
 
 [[package]]
 name = "rowlens-sql"
-version = "1.1.5"
+version = "1.2.0"
 
 [[package]]
 name = "rowlens-transfer"
-version = "1.1.5"
+version = "1.2.0"
 dependencies = [
  "async-trait",
  "calamine",
@@ -8031,7 +8060,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens-updater"
-version = "1.1.5"
+version = "1.2.0"
 dependencies = [
  "futures",
  "hex",
