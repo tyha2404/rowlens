@@ -129,8 +129,25 @@ if command -v hdiutil >/dev/null; then
   DMG_STAGE=$(mktemp -d)
   cp -R "$APP_BUNDLE" "$DMG_STAGE/"
   ln -s /Applications "$DMG_STAGE/Applications"
-  hdiutil create -volname "Rowlens" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DIST/$DMG_NAME" >/dev/null
+  # "No space left on device" from hdiutil usually refers to the image, not the
+  # host disk: with -srcfolder alone hdiutil estimates the volume size from the
+  # source, and that estimate can be too small for the large universal binary.
+  # Size the volume explicitly from the staged contents plus headroom (the
+  # compressed UDZO output stays small regardless).
+  DMG_SIZE_MB=$(( $(du -sm "$DMG_STAGE" | cut -f1) * 13 / 10 + 50 ))
+  # hdiutil on hosted runners also fails intermittently ("Resource busy"), so
+  # retry a few times before giving up.
+  DMG_OK=0
+  for attempt in 1 2 3; do
+    if hdiutil create -volname "Rowlens" -srcfolder "$DMG_STAGE" -fs HFS+ \
+        -size "${DMG_SIZE_MB}m" -ov -format UDZO "$DIST/$DMG_NAME" >/dev/null; then
+      DMG_OK=1; break
+    fi
+    echo "hdiutil create failed (attempt $attempt, size ${DMG_SIZE_MB}m); retrying..." >&2
+    sleep 5
+  done
   rm -rf "$DMG_STAGE"
+  [ "$DMG_OK" -eq 1 ] || { echo "could not create $DMG_NAME" >&2; exit 1; }
   if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
     codesign --force --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$DIST/$DMG_NAME"
   fi
