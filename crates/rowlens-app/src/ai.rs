@@ -1678,24 +1678,10 @@ fn render_turn(
         }
     });
 
-    let actions = t.sql.clone().filter(|_| !t.running).map(|sql| {
-        h_flex()
-            .gap_2()
-            .flex_wrap()
-            .children(verdict.map(|(text, color)| div().text_xs().text_color(color).child(text)))
-            .child(div().flex_1())
-            .child(
-                Button::new(("ai-copy", ix))
-                    .cursor_pointer()
-                    .small()
-                    .icon(IconName::Copy)
-                    .label("Copy")
-                    .tooltip("Copy the SQL, then paste it into a console")
-                    .on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(sql.clone()))
-                    }),
-            )
-    });
+    // The answer text is selectable: copying the SQL is select + Ctrl+C.
+    let actions = verdict
+        .filter(|_| t.sql.is_some() && !t.running)
+        .map(|(text, color)| div().text_xs().text_color(color).child(text));
 
     let failure = t.failed.clone().map(|why| {
         h_flex()

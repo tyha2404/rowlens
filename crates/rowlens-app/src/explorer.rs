@@ -10,6 +10,7 @@
 //! children, so huge servers stay cheap to rebuild.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ops::Range;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -85,6 +86,10 @@ pub enum ExplorerEvent {
         conn_id: String,
         database: Option<String>,
     },
+    /// Open Connection Manager to add a connection.
+    ManageConnections,
+    /// Import connections from another tool.
+    ImportConnections,
 }
 
 /// Schemas a table search does not load on its own.
@@ -129,6 +134,19 @@ impl Matcher {
         self.dotted.is_none() && crate::tools::contains_ci(name, &self.query)
     }
 
+    /// The part of a row's name to highlight while searching (`tag` is the
+    /// row's node tag).
+    fn highlight(&self, tag: &str, text: &str) -> Option<Range<usize>> {
+        let needle = match (&self.dotted, tag) {
+            (Some((_, t)), "t" | "v" | "m") => t.as_str(),
+            (Some((s, _)), "s") => s.as_str(),
+            (Some(_), _) => return None,
+            (None, "C" | "d" | "x" | "X" | "s" | "t" | "v" | "m") => self.query.as_str(),
+            (None, _) => return None,
+        };
+        match_range(text, needle)
+    }
+
     fn table(&self, schema: &str, table: &str) -> bool {
         match &self.dotted {
             Some((s, t)) => {
@@ -138,6 +156,26 @@ impl Matcher {
             None => crate::tools::contains_ci(table, &self.query),
         }
     }
+}
+
+/// Where `needle_lower` (already lower-case) first occurs in `text`, ignoring
+/// case. `None` when it does not, or when lower-casing would move byte offsets.
+fn match_range(text: &str, needle_lower: &str) -> Option<Range<usize>> {
+    if needle_lower.is_empty() || needle_lower.len() > text.len() {
+        return None;
+    }
+    let start = if text.is_ascii() && needle_lower.is_ascii() {
+        let (h, n) = (text.as_bytes(), needle_lower.as_bytes());
+        h.windows(n.len()).position(|w| w.eq_ignore_ascii_case(n))?
+    } else {
+        let lower = text.to_lowercase();
+        if lower.len() != text.len() {
+            return None;
+        }
+        let i = lower.find(needle_lower)?;
+        (text.is_char_boundary(i) && text.is_char_boundary(i + needle_lower.len())).then_some(i)?
+    };
+    Some(start..start + needle_lower.len())
 }
 
 /// What Enter in the search box acts on: the first match in the tree.
@@ -156,6 +194,22 @@ enum Hit {
     Connection(String),
 }
 
+/// How many rows a search found: tables and views, databases, and
+/// connections matched by name.
+fn count_hits(items: &[TreeItem]) -> usize {
+    items
+        .iter()
+        .map(|item| {
+            let own = match item.id.split(SEP).next() {
+                Some("t" | "v" | "m" | "x" | "X") => 1,
+                Some("C") if item.children.is_empty() => 1,
+                _ => 0,
+            };
+            own + count_hits(&item.children)
+        })
+        .sum()
+}
+
 fn collect_ids(items: &[TreeItem], out: &mut HashSet<String>) {
     for item in items {
         out.insert(item.id.to_string());
@@ -163,28 +217,28 @@ fn collect_ids(items: &[TreeItem], out: &mut HashSet<String>) {
     }
 }
 
-fn first_hit(items: &[TreeItem]) -> Option<Hit> {
+/// The first match in the tree and the id of its row.
+fn first_hit(items: &[TreeItem]) -> Option<(Hit, SharedString)> {
     for item in items {
         let parts: Vec<&str> = item.id.split(SEP).collect();
-        match parts.as_slice() {
-            ["t" | "v" | "m", conn_id, db, schema, table] => {
-                return Some(Hit::Table {
-                    conn_id: (*conn_id).to_string(),
-                    database: (!db.is_empty()).then(|| (*db).to_string()),
-                    schema: (*schema).to_string(),
-                    table: (*table).to_string(),
-                });
-            }
-            ["x", conn_id, name] | ["X", conn_id, name] => {
-                return Some(Hit::Database {
-                    conn_id: (*conn_id).to_string(),
-                    database: (*name).to_string(),
-                });
-            }
+        let hit = match parts.as_slice() {
+            ["t" | "v" | "m", conn_id, db, schema, table] => Some(Hit::Table {
+                conn_id: (*conn_id).to_string(),
+                database: (!db.is_empty()).then(|| (*db).to_string()),
+                schema: (*schema).to_string(),
+                table: (*table).to_string(),
+            }),
+            ["x", conn_id, name] | ["X", conn_id, name] => Some(Hit::Database {
+                conn_id: (*conn_id).to_string(),
+                database: (*name).to_string(),
+            }),
             ["C", conn_id] if item.children.is_empty() => {
-                return Some(Hit::Connection((*conn_id).to_string()));
+                Some(Hit::Connection((*conn_id).to_string()))
             }
-            _ => {}
+            _ => None,
+        };
+        if let Some(hit) = hit {
+            return Some((hit, item.id.clone()));
         }
         if let Some(hit) = first_hit(&item.children) {
             return Some(hit);
@@ -224,8 +278,11 @@ pub struct Explorer {
     active_table: Option<String>,
     /// Per-connection database visibility filter (absent = show all).
     visible_dbs: HashMap<String, HashSet<String>>,
-    /// What Enter in the search box opens.
+    /// What Enter in the search box opens, and the id of its row.
     hit: Option<Hit>,
+    hit_id: Option<SharedString>,
+    /// Rows the current search found.
+    match_count: usize,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -296,6 +353,8 @@ impl Explorer {
             active_table: None,
             visible_dbs: HashMap::new(),
             hit: None,
+            hit_id: None,
+            match_count: 0,
             _subscriptions: subscriptions,
         }
     }
@@ -766,7 +825,13 @@ impl Explorer {
             let text = format!("Nothing matches “{}”", m.query);
             items.push(TreeItem::new(node_id('n', &["search"]), text).disabled(true));
         }
-        self.hit = if searching { first_hit(&items) } else { None };
+        let (hit, hit_id) = match first_hit(&items).filter(|_| searching) {
+            Some((hit, id)) => (Some(hit), Some(id)),
+            None => (None, None),
+        };
+        self.hit = hit;
+        self.hit_id = hit_id;
+        self.match_count = if searching { count_hits(&items) } else { 0 };
         let mut ids = HashSet::new();
         collect_ids(&items, &mut ids);
         // The first build is not an "appearance"; later ones fade in what is new.
@@ -1813,13 +1878,18 @@ fn object_menu(
 }
 
 impl Explorer {
-    /// The explorer toolbar: Refresh, Collapse All and the Database filter
-    /// of the active connection.
+    /// The explorer header: title, then New connection, Locate, the
+    /// Database filter of the active connection, Collapse all and Refresh.
     fn render_toolbar(&self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         let explorer = cx.entity().downgrade();
         let connected_count = self.slots.iter().filter(|s| s.is_connected()).count();
         let active = self.active_slot().filter(|s| s.is_connected()).cloned();
+        let can_locate = self
+            .active_conn
+            .as_deref()
+            .and_then(|id| self.slot(id))
+            .is_some_and(|s| s.is_connected());
         // Databases the filter can hide: a multi-database server with a choice.
         let filter = active.as_ref().and_then(|slot| {
             let d = slot.databases.read(cx);
@@ -1831,42 +1901,58 @@ impl Explorer {
         let filtered = filter.as_ref().is_some_and(|(_, _, v)| v.is_some());
 
         h_flex()
+            .h(px(30.))
             .pl_3()
             .pr_1()
-            .py_1()
             .gap_0p5()
-            .text_xs()
-            .font_semibold()
-            .text_color(muted)
+            .flex_shrink_0()
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .child("DATABASE EXPLORER"),
+                    .text_xs()
+                    .font_semibold()
+                    .text_color(muted)
+                    .child("EXPLORER"),
             )
+            .when(connected_count > 0, |this| {
+                this.child(
+                    div()
+                        .flex_shrink_0()
+                        .mr_1()
+                        .px_1p5()
+                        .rounded_full()
+                        .bg(cx.theme().success.opacity(0.14))
+                        .text_size(px(10.))
+                        .line_height(px(14.))
+                        .text_color(cx.theme().success)
+                        .child(format!("{connected_count} live")),
+                )
+            })
             .child(
-                Button::new("refresh-metadata")
+                Button::new("explorer-new-connection")
                     .cursor_pointer()
                     .xsmall()
                     .ghost()
-                    .icon(IconName::RefreshCw)
-                    .tooltip("Reload metadata for connected sources")
-                    .disabled(connected_count == 0)
-                    .pointer_if(connected_count > 0)
-                    .on_click(cx.listener(|this, _, _, cx| this.refresh_all(cx))),
+                    .icon(IconName::Plus)
+                    .tooltip("New connection…")
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ExplorerEvent::ManageConnections))),
             )
             .child(
-                Button::new("explorer-collapse")
+                Button::new("explorer-locate")
                     .cursor_pointer()
                     .xsmall()
                     .ghost()
-                    .icon(IconName::ChevronsDownUp)
-                    .tooltip("Collapse all")
-                    .pointer_if(true)
+                    .icon(IconName::Crosshair)
+                    .tooltip("Reveal the active console's table")
+                    .disabled(!can_locate)
+                    .pointer_if(can_locate)
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.expanded.clear();
-                        this.rebuild(cx);
+                        this.locate_active(cx);
+                        if this.active_table.is_none() {
+                            this.scroll_to_active_db(cx);
+                        }
                     })),
             )
             .when_some(filter, |this, (conn_id, names, visible)| {
@@ -1889,6 +1975,150 @@ impl Explorer {
                         }),
                 )
             })
+            .child(
+                Button::new("explorer-collapse")
+                    .cursor_pointer()
+                    .xsmall()
+                    .ghost()
+                    .icon(IconName::ChevronsDownUp)
+                    .tooltip("Collapse all")
+                    .pointer_if(true)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.expanded.clear();
+                        this.rebuild(cx);
+                    })),
+            )
+            .child(
+                Button::new("refresh-metadata")
+                    .cursor_pointer()
+                    .xsmall()
+                    .ghost()
+                    .icon(IconName::RefreshCw)
+                    .tooltip("Reload metadata for connected sources")
+                    .disabled(connected_count == 0)
+                    .pointer_if(connected_count > 0)
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh_all(cx))),
+            )
+    }
+
+    /// The search box, and under it while searching: how many rows matched
+    /// and what Enter does.
+    fn render_search(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let searching = !self.search.read(cx).value().trim().is_empty();
+        let status = searching.then(|| {
+            let n = self.match_count;
+            let text = match n {
+                0 => "No matches".to_owned(),
+                1 => "1 match".to_owned(),
+                n => format!("{n} matches"),
+            };
+            let action = match &self.hit {
+                Some(Hit::Table { .. }) => Some("open first"),
+                Some(Hit::Database { .. }) => Some("show database"),
+                Some(Hit::Connection(_)) => Some("connect"),
+                None => None,
+            };
+            h_flex()
+                .px_1()
+                .pt_1()
+                .gap_1()
+                .text_xs()
+                .text_color(muted)
+                .child(div().flex_1().min_w_0().truncate().child(text))
+                .when_some(action, |this, action| {
+                    this.child(key_hint("↵", cx)).child(action)
+                })
+        });
+        v_flex()
+            .px_2()
+            .pb_1p5()
+            // Esc empties the box (and shows the whole tree again).
+            .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
+                if ev.keystroke.key == "escape" && !this.search.read(cx).value().is_empty() {
+                    this.search.update(cx, |s, cx| s.set_value("", window, cx));
+                    cx.stop_propagation();
+                }
+            }))
+            .child(
+                Input::new(&self.search)
+                    .small()
+                    .cleanable(true)
+                    .prefix(Icon::new(IconName::Search).small().text_color(muted)),
+            )
+            .children(status)
+    }
+
+    /// No saved connection yet: say so, and offer the two ways to add one.
+    fn render_empty(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        v_flex()
+            .flex_1()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .px_6()
+            .pb_10()
+            .child(
+                div()
+                    .size_12()
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(theme.primary.opacity(0.1))
+                    .child(
+                        Icon::new(icons::DATABASE)
+                            .size_6()
+                            .text_color(theme.primary),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .items_center()
+                    .gap_1()
+                    .child(div().text_sm().font_semibold().child("No connections yet"))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_center()
+                            .text_color(theme.muted_foreground)
+                            .child("Add a database to browse its schemas, tables and data."),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .gap_1p5()
+                    .w_full()
+                    .max_w(px(200.))
+                    .child(
+                        Button::new("explorer-empty-new")
+                            .small()
+                            .primary()
+                            .w_full()
+                            .icon(IconName::Plus)
+                            .label("New Connection")
+                            .on_click(
+                                cx.listener(|_, _, _, cx| {
+                                    cx.emit(ExplorerEvent::ManageConnections)
+                                }),
+                            ),
+                    )
+                    .child(
+                        Button::new("explorer-empty-import")
+                            .small()
+                            .ghost()
+                            .w_full()
+                            .icon(icons::IMPORT)
+                            .label("Import…")
+                            .on_click(
+                                cx.listener(|_, _, _, cx| {
+                                    cx.emit(ExplorerEvent::ImportConnections)
+                                }),
+                            ),
+                    ),
+            )
     }
 }
 
@@ -1940,16 +2170,160 @@ fn database_filter_menu(
     menu
 }
 
+/// Left padding of a top-level row; each level indents one chevron further.
+const ROW_PAD: f32 = 6.;
+/// Width of the chevron slot, and so of one indent level.
+const INDENT: f32 = 14.;
+
+fn row_indent(depth: usize) -> Pixels {
+    px(ROW_PAD + INDENT * depth as f32)
+}
+
+/// One thin line per ancestor level, under that ancestor's chevron, so deep
+/// rows show what they belong to.
+fn indent_guides(depth: usize, cx: &App) -> impl Iterator<Item = Div> + use<> {
+    let color = cx.theme().border.opacity(0.7);
+    (0..depth).map(move |level| {
+        div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left(px(ROW_PAD + INDENT * level as f32 + INDENT / 2.))
+            .w(px(1.))
+            .bg(color)
+    })
+}
+
+/// The disclosure arrow of a folder row (an empty slot on a leaf, so every
+/// icon of one level lines up).
+fn chevron_slot(folder: bool, open: bool, cx: &App) -> Div {
+    div()
+        .w(px(INDENT))
+        .flex_shrink_0()
+        .flex()
+        .justify_center()
+        .when(folder, |this| {
+            this.child(
+                Icon::new(if open {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                })
+                .xsmall()
+                .text_color(cx.theme().muted_foreground),
+            )
+        })
+}
+
+/// A small keyboard key ("↵").
+fn key_hint(key: &'static str, cx: &App) -> Div {
+    let theme = cx.theme();
+    div()
+        .flex_shrink_0()
+        .px_1()
+        .rounded_sm()
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.secondary)
+        .text_size(px(10.))
+        .line_height(px(13.))
+        .text_color(theme.muted_foreground)
+        .child(key)
+}
+
+/// A muted count at the end of a row ("12").
+fn count_pill(text: impl Into<SharedString>, cx: &App) -> Div {
+    let theme = cx.theme();
+    div()
+        .flex_shrink_0()
+        .px_1p5()
+        .rounded_full()
+        .bg(theme.secondary)
+        .text_size(px(10.))
+        .line_height(px(15.))
+        .text_color(theme.muted_foreground)
+        .child(text.into())
+}
+
+/// A tinted bar at the left edge of the active row.
+fn active_bar(color: Hsla) -> Div {
+    div()
+        .absolute()
+        .left_0()
+        .top(px(4.))
+        .bottom(px(4.))
+        .w(px(2.))
+        .rounded_full()
+        .bg(color)
+}
+
+/// Buttons shown over the right end of a row while it is hovered. They sit
+/// on the row's own hover colour, so they cover the badges under them
+/// instead of taking room from the name.
+fn hover_actions(selected: bool, buttons: Vec<Button>, cx: &App) -> Div {
+    let theme = cx.theme();
+    let tint = match (selected, theme.list.active_highlight) {
+        (true, true) => theme.list_active,
+        (true, false) => theme.accent,
+        (false, _) => theme.list_hover,
+    };
+    div()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .right_0()
+        .rounded_r_md()
+        .invisible()
+        .group_hover("explorer-row", |s| s.visible())
+        .bg(theme.background)
+        .child(
+            h_flex()
+                .h_full()
+                .px_1()
+                .gap_0p5()
+                .rounded_r_md()
+                .bg(tint)
+                .children(buttons),
+        )
+}
+
+fn row_button(id: impl Into<ElementId>, icon: IconName, tooltip: &'static str) -> Button {
+    Button::new(id)
+        .cursor_pointer()
+        .xsmall()
+        .ghost()
+        .icon(icon)
+        .tooltip(tooltip)
+}
+
+/// A row's name, with the part the search matched highlighted.
+fn name_text(text: SharedString, highlight: Option<Range<usize>>, cx: &App) -> AnyElement {
+    match highlight {
+        Some(range) => {
+            let color = cx.theme().primary;
+            StyledText::new(text)
+                .with_highlights([(
+                    range,
+                    HighlightStyle {
+                        color: Some(color),
+                        font_weight: Some(FontWeight::BOLD),
+                        background_color: Some(color.opacity(0.16)),
+                        ..Default::default()
+                    },
+                )])
+                .into_any_element()
+        }
+        None => text.into_any_element(),
+    }
+}
+
 impl Render for Explorer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let explorer = cx.entity().downgrade();
         let tree_menu_explorer = explorer.clone();
-        let muted = cx.theme().muted_foreground;
-        let empty_msg: Option<SharedString> = if self.slots.is_empty() {
-            Some("No saved connections. Click Connections above to add one.".into())
-        } else {
-            None
-        };
+        let matcher = Matcher::new(&self.search.read(cx).value());
+        let searching = !matcher.is_empty();
+        let hit_id = self.hit_id.clone();
 
         v_flex()
             .size_full()
@@ -1957,29 +2331,10 @@ impl Render for Explorer {
             .child(self.render_toolbar(window, cx))
             // Always there once a connection exists: no extra click to search.
             .when(!self.slots.is_empty(), |this| {
-                this.child(
-                    // Esc empties the box (and shows the whole tree again).
-                    div()
-                        .px_2()
-                        .pb_1()
-                        .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
-                            if ev.keystroke.key == "escape"
-                                && !this.search.read(cx).value().is_empty()
-                            {
-                                this.search.update(cx, |s, cx| s.set_value("", window, cx));
-                                cx.stop_propagation();
-                            }
-                        }))
-                        .child(
-                            Input::new(&self.search)
-                                .small()
-                                .cleanable(true)
-                                .prefix(Icon::new(IconName::Search).small().text_color(muted)),
-                        ),
-                )
+                this.child(self.render_search(cx))
             })
-            .when_some(empty_msg, |this, msg| {
-                this.child(div().px_3().py_1().text_sm().text_color(muted).child(msg))
+            .when(self.slots.is_empty(), |this| {
+                this.child(self.render_empty(cx))
             })
             .child(
                 div().flex_1().min_h_0().child(
@@ -1988,8 +2343,10 @@ impl Render for Explorer {
                         let id = item.id.to_string();
                         let parts: Vec<&str> = id.split(SEP).collect();
                         let tag = parts.first().copied().unwrap_or_default();
+                        let depth = entry.depth();
+                        let is_hit = hit_id.as_ref().is_some_and(|h| *h == item.id);
 
-                        // Connection row: custom Rowlens styling (driver icon, env dot, badges, hover actions).
+                        // Connection row: driver icon with its state, badges and hover actions.
                         if tag == "C" {
                             let conn_id = parts.get(1).copied().unwrap_or_default().to_string();
                             let slot = explorer
@@ -2002,11 +2359,20 @@ impl Render for Explorer {
                                         e.active_conn.as_deref() == Some(&conn_id)
                                     })
                                     .unwrap_or(false);
+                                let highlight = searching
+                                    .then(|| matcher.highlight("C", &slot.config.display_name()))
+                                    .flatten();
                                 return render_connection_row(
                                     ix,
                                     &slot,
-                                    selected,
-                                    active_conn,
+                                    ConnRowState {
+                                        selected,
+                                        is_active: active_conn,
+                                        depth,
+                                        expanded: entry.is_expanded(),
+                                        highlight,
+                                        is_hit,
+                                    },
                                     explorer.clone(),
                                     cx,
                                 );
@@ -2030,6 +2396,9 @@ impl Render for Explorer {
                             "r" => (Some(icons::TRIGGER), Some(icons::Tint::Trigger)),
                             "k" => (Some(icons::KEY_COLUMN), Some(icons::Tint::Key)),
                             "c" => (Some(icons::COLUMN), None),
+                            "H" => (Some(IconName::EyeOff), None),
+                            "n" => (Some(IconName::Search), None),
+                            "e" => (Some(IconName::CircleAlert), None),
                             _ => (None, None),
                         };
                         let target = match parts.as_slice() {
@@ -2051,7 +2420,6 @@ impl Render for Explorer {
                             )),
                             _ => None,
                         };
-                        let part_explorer = explorer.clone();
                         let jump = match parts.as_slice() {
                             ["x" | "X", conn_id, name] => {
                                 Some(((*conn_id).to_string(), (*name).to_string()))
@@ -2060,168 +2428,302 @@ impl Render for Explorer {
                         };
                         // A database that already lists its matches: a click
                         // while searching makes it the active one too.
-                        let searching = explorer
-                            .read_with(cx, |e, cx| !e.search.read(cx).value().trim().is_empty())
-                            .unwrap_or(false);
                         let db_select = match parts.as_slice() {
                             ["d", conn_id, name] | ["s", conn_id, "", name] if searching => {
                                 Some(((*conn_id).to_string(), (*name).to_string()))
                             }
                             _ => None,
                         };
-                        let db_explorer = explorer.clone();
                         let is_active = explorer
                             .read_with(cx, |e, _| e.is_active_node(tag, &parts))
                             .unwrap_or(false);
-                        let explorer = explorer.clone();
                         let header = tag == "h";
                         // "N hidden — Show all" under a connection with a database filter.
                         let show_hidden = match parts.as_slice() {
                             ["H", conn_id] => Some((*conn_id).to_string()),
                             _ => None,
                         };
-                        let hidden_explorer = explorer.clone();
 
                         // Table-like rows: an arrow (only) unfolds them. A
                         // partition partitioned again unfolds the same way.
                         let relation = matches!(tag, "t" | "v" | "m" | "a");
-                        let unfold = (relation && entry.is_folder())
-                            .then(|| (id.clone(), entry.is_expanded()));
-                        let select_explorer = explorer.clone();
-                        let unfold_explorer = explorer.clone();
+                        let folder_row = entry.is_folder() && !entry.is_disabled();
+                        let unfold =
+                            (relation && folder_row).then(|| (id.clone(), entry.is_expanded()));
+
+                        // "name  detail" (a column's type, a trigger's table,
+                        // a routine's signature, "(default)"): the detail is
+                        // muted. A group's "Tables (12)" shows its count as a pill.
+                        let label = item.label.clone();
+                        let mut count: Option<String> = None;
+                        let (name, detail): (SharedString, Option<SharedString>) = match tag {
+                            "c" | "k" | "a" | "r" | "P" | "d" | "x" => label
+                                .split_once("  ")
+                                .map(|(n, d)| (n.to_owned().into(), Some(d.to_owned().into()))),
+                            // A routine's signature after its name.
+                            "f" => label.find('(').filter(|&i| i > 0).map(|i| {
+                                (
+                                    label[..i].to_owned().into(),
+                                    Some(label[i..].to_owned().into()),
+                                )
+                            }),
+                            "g" => label
+                                .strip_suffix(')')
+                                .and_then(|l| l.rsplit_once(" ("))
+                                .map(|(n, c)| {
+                                    count = Some(c.to_owned());
+                                    (n.to_owned().into(), None)
+                                }),
+                            _ => None,
+                        }
+                        .unwrap_or((label.clone(), None));
+                        let highlight = searching.then(|| matcher.highlight(tag, &name)).flatten();
+
+                        // Quick actions on hover, so the common step on each
+                        // kind of row needs no context menu.
+                        let mut actions: Vec<Button> = Vec::new();
+                        match parts.as_slice() {
+                            ["t" | "v" | "m", ..] => {
+                                if let Some((conn_id, database, schema, table)) = target.clone() {
+                                    let exp = explorer.clone();
+                                    actions.push(
+                                        row_button(
+                                            ("row-open", ix),
+                                            IconName::ArrowUpRight,
+                                            "Open data",
+                                        )
+                                        .on_click(
+                                            move |_, _, cx| {
+                                                cx.stop_propagation();
+                                                let (conn_id, database, schema, table) = (
+                                                    conn_id.clone(),
+                                                    database.clone(),
+                                                    schema.clone(),
+                                                    table.clone(),
+                                                );
+                                                exp.update(cx, |_, cx| {
+                                                    cx.emit(ExplorerEvent::OpenTable {
+                                                        conn_id,
+                                                        database,
+                                                        schema,
+                                                        table,
+                                                    })
+                                                })
+                                                .ok();
+                                            },
+                                        ),
+                                    );
+                                }
+                            }
+                            ["d", conn_id, db] => {
+                                let (exp, conn_id, db) =
+                                    (explorer.clone(), (*conn_id).to_owned(), (*db).to_owned());
+                                actions.push(
+                                    row_button(
+                                        ("row-console", ix),
+                                        icons::CONSOLE,
+                                        "New console here",
+                                    )
+                                    .on_click(
+                                        move |_, _, cx| {
+                                            cx.stop_propagation();
+                                            let (conn_id, database) =
+                                                (conn_id.clone(), Some(db.clone()));
+                                            exp.update(cx, |_, cx| {
+                                                cx.emit(ExplorerEvent::NewConsole {
+                                                    conn_id,
+                                                    database,
+                                                })
+                                            })
+                                            .ok();
+                                        },
+                                    ),
+                                );
+                            }
+                            ["s", conn_id, db, schema] => {
+                                let (exp, conn_id, db, schema) = (
+                                    explorer.clone(),
+                                    (*conn_id).to_owned(),
+                                    (*db).to_owned(),
+                                    (*schema).to_owned(),
+                                );
+                                actions.push(
+                                    row_button(("row-refresh", ix), IconName::RefreshCw, "Refresh")
+                                        .on_click(move |_, _, cx| {
+                                            cx.stop_propagation();
+                                            exp.update(cx, |e, cx| {
+                                                e.refresh_schema(&conn_id, &db, &schema, cx)
+                                            })
+                                            .ok();
+                                        }),
+                                );
+                            }
+                            ["g", conn_id, db, schema, key] if *key == ObjectKind::Table.key() => {
+                                let sql = explorer
+                                    .read_with(cx, |e, cx| {
+                                        e.slot(conn_id)
+                                            .and_then(|s| s.databases.read(cx).kind())
+                                            .is_some_and(|k| k.is_sql())
+                                    })
+                                    .unwrap_or(false);
+                                if sql {
+                                    let (exp, conn_id) = (explorer.clone(), (*conn_id).to_owned());
+                                    let action = ObjectAction::EditTable {
+                                        database: (!db.is_empty()).then(|| (*db).to_owned()),
+                                        schema: (*schema).to_owned(),
+                                        table: None,
+                                    };
+                                    actions.push(
+                                        row_button(
+                                            ("row-new-table", ix),
+                                            IconName::Plus,
+                                            "New table…",
+                                        )
+                                        .on_click(
+                                            move |_, _, cx| {
+                                                cx.stop_propagation();
+                                                let (conn_id, action) =
+                                                    (conn_id.clone(), action.clone());
+                                                exp.update(cx, |_, cx| {
+                                                    cx.emit(ExplorerEvent::Object {
+                                                        conn_id,
+                                                        action,
+                                                    })
+                                                })
+                                                .ok();
+                                            },
+                                        ),
+                                    );
+                                }
+                            }
+                            _ => {}
+                        }
 
                         // Rows that just appeared (an expanded node's children,
                         // freshly loaded objects) fade in.
                         let reveal_key = explorer
                             .read_with(cx, |e, _| e.reveal_key(&id))
                             .unwrap_or_default();
-                        ListItem::new(ix)
+                        let muted = cx.theme().muted_foreground;
+                        let primary = cx.theme().primary;
+                        let item_selected = selected && !is_active;
+                        let unfold_explorer = explorer.clone();
+                        let chevron = chevron_slot(folder_row, entry.is_expanded(), cx);
+                        let chevron = match unfold {
+                            Some((id, open)) => chevron
+                                .id(("unfold", ix))
+                                .cursor_pointer()
+                                .on_click(move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    unfold_explorer
+                                        .update(cx, |e, cx| e.set_expanded(&id, !open, cx))
+                                        .ok();
+                                })
+                                .into_any_element(),
+                            None => chevron.into_any_element(),
+                        };
+
+                        let (
+                            open_explorer,
+                            part_explorer,
+                            hidden_explorer,
+                            db_explorer,
+                            jump_explorer,
+                        ) = (
+                            explorer.clone(),
+                            explorer.clone(),
+                            explorer.clone(),
+                            explorer.clone(),
+                            explorer.clone(),
+                        );
+                        ListItem::new(("explorer-row", ix))
                             .group("explorer-row")
-                            .selected(selected && !is_active)
-                            .when(is_active, |this| this.bg(cx.theme().primary.opacity(0.14)))
-                            .pl(px(12.) + px(16.) * entry.depth() as f32
-                                - if relation { px(16.) } else { px(0.) })
+                            .selected(item_selected)
+                            .mx_1()
+                            .rounded_md()
+                            .when(is_active, |this| this.bg(primary.opacity(0.14)))
+                            .pl(row_indent(depth))
+                            .pr_2()
+                            .children(indent_guides(depth, cx))
+                            .when(is_active, |this| this.child(active_bar(primary)))
                             .child(crate::motion::reveal(
                                 reveal_key,
                                 h_flex()
-                                    .gap_2()
+                                    .gap_1p5()
                                     .min_w_0()
                                     .text_sm()
-                                    .when(entry.is_disabled(), |this| {
-                                        this.text_color(cx.theme().muted_foreground)
-                                    })
+                                    .when(entry.is_disabled(), |this| this.text_color(muted))
+                                    .when(tag == "e", |this| this.text_color(cx.theme().danger))
                                     .when(is_active, |this| {
                                         this.font_semibold().text_color(cx.theme().foreground)
                                     })
                                     .when(header, |this| this.mt_2().text_xs().font_semibold())
                                     .when(show_hidden.is_some(), |this| {
-                                        this.text_xs().text_color(cx.theme().primary)
+                                        this.text_xs().text_color(primary)
                                     })
-                                    .when(relation, |this| {
-                                        this.child(
-                                            div()
-                                                .id(("unfold", ix))
-                                                .w(px(14.))
-                                                .flex_shrink_0()
-                                                .when_some(unfold.clone(), |this, (id, open)| {
-                                                    this.cursor_pointer()
-                                                                .child(
-                                                                    Icon::new(if open {
-                                                                        IconName::ChevronDown
-                                                                    } else {
-                                                                        IconName::ChevronRight
-                                                                    })
-                                                                    .xsmall()
-                                                                    .text_color(
-                                                                        cx.theme().muted_foreground,
-                                                                    ),
-                                                                )
-                                                                .on_click(move |_, _, cx| {
-                                                                    cx.stop_propagation();
-                                                                    unfold_explorer
-                                                                        .update(cx, |e, cx| {
-                                                                            e.set_expanded(
-                                                                                &id, !open, cx,
-                                                                            )
-                                                                        })
-                                                                        .ok();
-                                                                })
-                                                }),
-                                        )
-                                    })
+                                    .child(chevron)
                                     .when(tag == "l", |this| {
-                                        this.child(
-                                            Spinner::new()
-                                                .xsmall()
-                                                .color(cx.theme().muted_foreground),
-                                        )
+                                        this.child(Spinner::new().xsmall().color(muted))
                                     })
                                     .when_some(icon, |this, icon| {
-                                        this.child(Icon::new(icon).small().text_color(
-                                            match (is_active, tint) {
-                                                (true, _) => cx.theme().primary,
-                                                (false, Some(t)) => t.color(cx),
-                                                (false, None) => cx.theme().muted_foreground,
-                                            },
-                                        ))
+                                        this.child(
+                                            Icon::new(icon).small().flex_shrink_0().text_color(
+                                                match (is_active, tint, tag) {
+                                                    (true, _, _) => primary,
+                                                    (false, _, "e") => cx.theme().danger,
+                                                    (false, _, "H") => primary,
+                                                    (false, Some(t), _) => t.color(cx),
+                                                    (false, None, _) => muted,
+                                                },
+                                            ),
+                                        )
                                     })
-                                    .child({
-                                        // "name  detail" (a column's type, a
-                                        // trigger's table, a routine's
-                                        // signature): the detail is muted.
-                                        let label = item.label.clone();
-                                        let split = match tag {
-                                            "c" | "k" | "a" | "r" | "P" => label
-                                                .split_once("  ")
-                                                .map(|(n, d)| (n.to_owned(), d.to_owned())),
-                                            // A routine's signature after its name.
-                                            "f" => label.find('(').filter(|&i| i > 0).map(|i| {
-                                                (label[..i].to_owned(), label[i..].to_owned())
-                                            }),
-                                            _ => None,
-                                        };
-                                        let muted = cx.theme().muted_foreground;
-                                        match split {
-                                            Some((name, detail)) => h_flex()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .gap_2()
-                                                .child(div().flex_shrink_0().child(name))
-                                                .child(
-                                                    div()
-                                                        .min_w_0()
-                                                        .truncate()
-                                                        .text_xs()
-                                                        .text_color(muted)
-                                                        .child(detail),
-                                                )
-                                                .into_any_element(),
-                                            None => div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .truncate()
-                                                .child(label)
-                                                .into_any_element(),
-                                        }
+                                    .child(match detail {
+                                        Some(detail) => h_flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .child(name_text(name, highlight, cx)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .text_xs()
+                                                    .text_color(muted)
+                                                    .child(detail),
+                                            )
+                                            .into_any_element(),
+                                        None => div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .child(name_text(name, highlight, cx))
+                                            .into_any_element(),
                                     })
                                     .when(tag == "l", |this| {
                                         this.child(
                                             Skeleton::new().w(px(64.)).h(px(10.)).rounded_sm(),
                                         )
                                     })
-                                    .when(jump.is_some(), |this| {
-                                        this.child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(cx.theme().muted_foreground)
-                                                .child("Show"),
-                                        )
-                                    }),
+                                    .when_some(count, |this, count| {
+                                        this.child(count_pill(count, cx))
+                                    })
+                                    .when(jump.is_some() && !is_hit, |this| {
+                                        this.child(div().text_xs().text_color(muted).child("Show"))
+                                    })
+                                    .when(is_hit, |this| this.child(key_hint("↵", cx))),
                             ))
+                            .when(!actions.is_empty(), |this| {
+                                this.child(hover_actions(item_selected, actions, cx))
+                            })
                             .when_some(target, |this, (conn_id, database, schema, table)| {
                                 this.cursor_pointer().on_click(move |event, window, cx| {
                                     if event.click_count() == 1 {
-                                        explorer
+                                        open_explorer
                                             .update(cx, |_, cx| {
                                                 cx.emit(ExplorerEvent::ShowTable {
                                                     conn_id: conn_id.clone(),
@@ -2232,7 +2734,7 @@ impl Render for Explorer {
                                             })
                                             .ok();
                                     } else if event.click_count() == 2 {
-                                        explorer
+                                        open_explorer
                                             .update(cx, |e, cx| {
                                                 e.open_table(
                                                     conn_id.clone(),
@@ -2288,7 +2790,7 @@ impl Render for Explorer {
                             })
                             .when_some(jump, |this, (conn_id, name)| {
                                 this.cursor_pointer().on_click(move |_, _, cx| {
-                                    select_explorer
+                                    jump_explorer
                                         .update(cx, |e, cx| {
                                             e.reveal_database(conn_id.clone(), name.clone(), cx)
                                         })
@@ -2311,12 +2813,23 @@ impl Render for Explorer {
     }
 }
 
-/// A connection row: driver icon, state dot, name, badges and hover actions.
+/// How a connection row is drawn, beside its slot.
+struct ConnRowState {
+    selected: bool,
+    is_active: bool,
+    depth: usize,
+    expanded: bool,
+    /// The part of the name the search matched.
+    highlight: Option<Range<usize>>,
+    /// Enter in the search box connects to it.
+    is_hit: bool,
+}
+
+/// A connection row: driver icon with a state dot, name, badges and hover actions.
 fn render_connection_row(
     ix: usize,
     slot: &ExplorerSlot,
-    selected: bool,
-    is_active: bool,
+    row: ConnRowState,
     explorer: WeakEntity<Explorer>,
     cx: &App,
 ) -> ListItem {
@@ -2324,7 +2837,10 @@ fn render_connection_row(
     let conn_id = slot.id.clone();
     let connected = slot.is_connected();
     let connecting = slot.is_connecting();
+    let failed = matches!(slot.state, ExplorerSlotState::Failed(_));
     let env_color = environment_color(slot.config.environment, cx);
+    let accent = env_color.unwrap_or(theme.primary);
+    let item_selected = row.selected && !row.is_active;
     let dot_gen = explorer
         .read_with(cx, |e, _| e.dot_gen(&slot.id))
         .unwrap_or(0);
@@ -2346,34 +2862,112 @@ fn render_connection_row(
     } else {
         None
     };
-    let status_text: Option<(String, Hsla)> = match &slot.state {
-        ExplorerSlotState::Disconnected => None,
-        ExplorerSlotState::Connecting => Some(("…".into(), theme.muted_foreground)),
-        ExplorerSlotState::Connected { .. } => match shown_count {
-            Some(shown) if shown < db_count => {
-                Some((format!("{shown}/{db_count}"), theme.muted_foreground))
-            }
-            _ if db_count > 1 => Some((format!("{db_count}"), theme.muted_foreground)),
-            _ => None,
-        },
-        ExplorerSlotState::Failed(_) => Some(("!".into(), theme.danger)),
+    // How many databases it lists ("3/12" with a filter).
+    let db_badge: Option<String> = match (&slot.state, shown_count) {
+        (ExplorerSlotState::Connected { .. }, Some(shown)) if shown < db_count => {
+            Some(format!("{shown}/{db_count}"))
+        }
+        (ExplorerSlotState::Connected { .. }, _) if db_count > 1 => Some(format!("{db_count}")),
+        _ => None,
     };
 
-    let cid_dbl = conn_id.clone();
-    let exp_dbl = explorer.clone();
-    let cid_disc = conn_id.clone();
-    let exp_disc = explorer.clone();
-    let cid_conn = conn_id;
-    let exp_conn = explorer;
+    // The driver icon carries the state: a green dot when connected, a red
+    // one when the last attempt failed, faded while disconnected.
+    let state_dot = {
+        let dot = div()
+            .absolute()
+            .right(px(-2.))
+            .bottom(px(-2.))
+            .size(px(7.))
+            .rounded_full()
+            .border_1()
+            .border_color(theme.background);
+        if connected {
+            // The fill fades in when the state flips (the key carries it).
+            Some(
+                crate::motion::dot_change(
+                    SharedString::from(format!("dot-ok-{}-{dot_gen}", slot.id)),
+                    dot.bg(theme.success),
+                )
+                .into_any_element(),
+            )
+        } else if failed && !connecting {
+            Some(
+                crate::motion::dot_change(
+                    SharedString::from(format!("dot-fail-{}-{dot_gen}", slot.id)),
+                    dot.bg(theme.danger),
+                )
+                .into_any_element(),
+            )
+        } else {
+            None
+        }
+    };
+    let driver_icon = div()
+        .relative()
+        .size_4()
+        .flex_shrink_0()
+        .when(!connected && !connecting, |this| this.opacity(0.6))
+        .child(crate::assets::config_icon(&slot.config).size_4())
+        .children(state_dot);
 
-    ListItem::new(ix)
+    let mut actions: Vec<Button> = Vec::new();
+    if connected {
+        let (exp, cid) = (explorer.clone(), conn_id.clone());
+        actions.push(
+            row_button(("conn-console", ix), icons::CONSOLE, "New console").on_click(
+                move |_, _, cx| {
+                    cx.stop_propagation();
+                    let conn_id = cid.clone();
+                    exp.update(cx, |_, cx| {
+                        cx.emit(ExplorerEvent::NewConsole {
+                            conn_id,
+                            database: None,
+                        })
+                    })
+                    .ok();
+                },
+            ),
+        );
+        let (exp, cid) = (explorer.clone(), conn_id.clone());
+        actions.push(
+            row_button(("conn-disconnect", ix), IconName::Unplug, "Disconnect").on_click(
+                move |_, _, cx| {
+                    cx.stop_propagation();
+                    let cid = cid.clone();
+                    exp.update(cx, |_, cx| cx.emit(ExplorerEvent::Disconnect(cid)))
+                        .ok();
+                },
+            ),
+        );
+    } else if !connecting {
+        let (exp, cid) = (explorer.clone(), conn_id.clone());
+        actions.push(
+            row_button(("conn-connect", ix), IconName::Plug, "Connect").on_click(
+                move |_, _, cx| {
+                    cx.stop_propagation();
+                    let cid = cid.clone();
+                    exp.update(cx, |_, cx| cx.emit(ExplorerEvent::Connect(cid)))
+                        .ok();
+                },
+            ),
+        );
+    }
+
+    let cid_click = conn_id;
+    let exp_click = explorer;
+
+    ListItem::new(("explorer-row", ix))
         .group("explorer-row")
-        .selected(selected && !is_active)
-        .when(is_active, |this| {
-            this.bg(env_color.unwrap_or(theme.primary).opacity(0.16))
-        })
-        .pl(px(10.))
+        .selected(item_selected)
+        .mx_1()
+        .rounded_md()
+        .when(row.is_active, |this| this.bg(accent.opacity(0.16)))
+        .pl(row_indent(row.depth))
+        .pr_2()
         .cursor_pointer()
+        .children(indent_guides(row.depth, cx))
+        .when(row.is_active, |this| this.child(active_bar(accent)))
         .child(
             h_flex()
                 .gap_1p5()
@@ -2382,44 +2976,21 @@ fn render_connection_row(
                 .when(!connected && !connecting, |this| {
                     this.text_color(theme.muted_foreground)
                 })
-                .when(is_active, |this| {
+                .when(row.is_active, |this| {
                     this.font_semibold().text_color(theme.foreground)
                 })
-                .when(connected && !is_active, |this| this.font_medium())
-                // Connection state: green = connected, red = failed,
-                // hollow grey = disconnected (a spinner replaces it while connecting).
-                .child({
-                    let failed = matches!(slot.state, ExplorerSlotState::Failed(_));
-                    let dot = div().size_2().flex_shrink_0().rounded_full();
-                    if connecting {
-                        dot.bg(theme.primary.opacity(0.0)).into_any_element()
-                    } else if connected {
-                        // The fill fades in when the state flips (the key carries it).
-                        crate::motion::dot_change(
-                            SharedString::from(format!("dot-ok-{}-{dot_gen}", slot.id)),
-                            dot.bg(theme.success),
-                        )
-                        .into_any_element()
-                    } else if failed {
-                        crate::motion::dot_change(
-                            SharedString::from(format!("dot-fail-{}-{dot_gen}", slot.id)),
-                            dot.bg(theme.danger),
-                        )
-                        .into_any_element()
-                    } else {
-                        dot.border_1()
-                            .border_color(theme.muted_foreground)
-                            .into_any_element()
-                    }
-                })
-                .child(
-                    crate::assets::config_icon(&slot.config)
-                        .size_4()
-                        .flex_shrink_0(),
-                )
+                .when(connected && !row.is_active, |this| this.font_medium())
+                .child(chevron_slot(connected, row.expanded, cx))
+                .child(driver_icon)
                 .child(h_flex().flex_1().min_w_0().truncate().child({
                     // Hover shows where it points (the full file path for SQLite).
                     let mut target = slot.config.display_target();
+                    if let ExplorerSlotState::Failed(err) = &slot.state {
+                        if !target.is_empty() {
+                            target.push('\n');
+                        }
+                        target.push_str(err);
+                    }
                     if !connected && !connecting {
                         if !target.is_empty() {
                             target.push('\n');
@@ -2437,16 +3008,22 @@ fn render_connection_row(
                                     .build(window, cx)
                             })
                         })
-                        .child(slot.config.display_name())
+                        .child(name_text(
+                            slot.config.display_name().into(),
+                            row.highlight.clone(),
+                            cx,
+                        ))
                 }))
                 .when(slot.config.read_only, |this| {
                     this.child(
                         div()
+                            .flex_shrink_0()
                             .px_1()
                             .rounded_sm()
                             .border_1()
                             .border_color(theme.border)
-                            .text_xs()
+                            .text_size(px(9.))
+                            .line_height(px(12.))
                             .text_color(theme.muted_foreground)
                             .child("RO"),
                     )
@@ -2454,69 +3031,30 @@ fn render_connection_row(
                 .when(connecting, |this| {
                     this.child(Spinner::new().xsmall().color(theme.primary))
                 })
-                .when_some(status_text.filter(|_| !connecting), |this, (txt, color)| {
-                    this.child(div().text_xs().text_color(color).child(txt))
-                })
-                .when(connected, |this| {
+                .when(failed && !connecting, |this| {
                     this.child(
-                        h_flex()
-                            .gap_0p5()
-                            .invisible()
-                            .group_hover("explorer-row", |s| s.visible())
-                            .child(
-                                Button::new(("conn-disconnect", ix))
-                                    .cursor_pointer()
-                                    .xsmall()
-                                    .ghost()
-                                    .icon(IconName::Unplug)
-                                    .tooltip("Disconnect")
-                                    .on_click(move |_, _, cx| {
-                                        cx.stop_propagation();
-                                        let cid = cid_disc.clone();
-                                        exp_disc
-                                            .update(cx, |_, cx| {
-                                                cx.emit(ExplorerEvent::Disconnect(cid))
-                                            })
-                                            .ok();
-                                    }),
-                            ),
+                        Icon::new(IconName::CircleAlert)
+                            .xsmall()
+                            .flex_shrink_0()
+                            .text_color(theme.danger),
                     )
                 })
-                .when(!connected && !connecting, |this| {
-                    this.child(
-                        div()
-                            .invisible()
-                            .group_hover("explorer-row", |s| s.visible())
-                            .child(
-                                Button::new(("conn-connect", ix))
-                                    .cursor_pointer()
-                                    .xsmall()
-                                    .ghost()
-                                    .icon(IconName::Plug)
-                                    .tooltip("Connect")
-                                    .on_click(move |_, _, cx| {
-                                        cx.stop_propagation();
-                                        let cid = cid_conn.clone();
-                                        exp_conn
-                                            .update(cx, |_, cx| {
-                                                cx.emit(ExplorerEvent::Connect(cid))
-                                            })
-                                            .ok();
-                                    }),
-                            ),
-                    )
-                })
+                .when_some(db_badge, |this, badge| this.child(count_pill(badge, cx)))
+                .when(row.is_hit, |this| this.child(key_hint("↵", cx)))
                 // Last, so badges line up at the right edge on every row.
                 .children(environment_tag(slot.config.environment, cx)),
         )
+        .when(!actions.is_empty(), |this| {
+            this.child(hover_actions(item_selected, actions, cx))
+        })
         .on_click(move |event, _, cx| {
-            let cid = cid_dbl.clone();
+            let cid = cid_click.clone();
             if event.click_count() == 2 && !connected && !connecting {
-                exp_dbl
+                exp_click
                     .update(cx, |_, cx| cx.emit(ExplorerEvent::Connect(cid)))
                     .ok();
             } else if connected {
-                exp_dbl
+                exp_click
                     .update(cx, |e, cx| {
                         e.active_conn = Some(cid.clone());
                         e.active_db = None;
@@ -2531,7 +3069,49 @@ fn render_connection_row(
 
 #[cfg(test)]
 mod tests {
-    use super::{is_relation_id, node_id};
+    use super::{Matcher, count_hits, first_hit, is_relation_id, match_range, node_id};
+    use gpui_kit::component::tree::TreeItem;
+
+    #[test]
+    fn match_range_ignores_case() {
+        assert_eq!(match_range("UserAccounts", "acc"), Some(4..7));
+        assert_eq!(match_range("users", "users"), Some(0..5));
+        assert_eq!(match_range("users", ""), None);
+        assert_eq!(match_range("users", "orders"), None);
+        assert_eq!(match_range("us", "users"), None);
+        // Non-ASCII names keep their byte offsets.
+        assert_eq!(match_range("Đơn_hàng", "hàng"), Some(6..11));
+    }
+
+    #[test]
+    fn highlight_follows_the_dotted_query() {
+        let m = Matcher::new("pub.us");
+        assert_eq!(m.highlight("t", "users"), Some(0..2));
+        assert_eq!(m.highlight("s", "public"), Some(0..3));
+        assert_eq!(m.highlight("d", "public"), None);
+        let m = Matcher::new("Ord");
+        assert_eq!(m.highlight("t", "orders"), Some(0..3));
+        assert_eq!(m.highlight("d", "shop_orders"), Some(5..8));
+        // Columns are never matched, so never highlighted.
+        assert_eq!(m.highlight("c", "order_id"), None);
+    }
+
+    #[test]
+    fn search_counts_and_targets_the_first_match() {
+        let items = vec![
+            TreeItem::new(node_id('C', &["off"]), "off"),
+            TreeItem::new(node_id('C', &["pg"]), "pg").children(vec![
+                TreeItem::new(node_id('s', &["pg", "", "public"]), "public").children(vec![
+                    TreeItem::new(node_id('t', &["pg", "", "public", "users"]), "users"),
+                    TreeItem::new(node_id('v', &["pg", "", "public", "v_users"]), "v_users"),
+                ]),
+            ]),
+        ];
+        // The disconnected connection, then the table and the view.
+        assert_eq!(count_hits(&items), 3);
+        let (_, id) = first_hit(&items[1..]).expect("a table matches");
+        assert_eq!(id.as_ref(), node_id('t', &["pg", "", "public", "users"]));
+    }
 
     #[test]
     fn only_table_like_nodes_are_relations() {
@@ -2547,5 +3127,393 @@ mod tests {
             )));
         }
         assert!(!is_relation_id("tables"));
+    }
+}
+
+/// The explorer in a real (headless) window: rows are drawn, hovered and
+/// clicked through GPUI's own hit testing, so a button that only shows on
+/// hover is pressed the way a user presses it.
+#[cfg(test)]
+mod ui_tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::time::{Duration, Instant};
+
+    use gpui_kit::component::Root;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        AppContext as _, ElementId, Entity, SharedString, TestAppContext, WindowHandle, px, size,
+    };
+    use rowlens_core::ConnectionConfig;
+
+    use futures::StreamExt as _;
+
+    use super::{Explorer, ExplorerEvent, node_id};
+    use crate::connections::Source;
+    use crate::databases::Databases;
+    use crate::objects::{ObjectAction, ObjectKind};
+    use crate::slots::{ExplorerSlot, ExplorerSlotState};
+
+    type Log = Rc<RefCell<Vec<String>>>;
+
+    fn describe(event: &ExplorerEvent) -> String {
+        match event {
+            ExplorerEvent::OpenTable { table, .. } => format!("open {table}"),
+            ExplorerEvent::ShowTable { table, .. } => format!("show {table}"),
+            ExplorerEvent::OpenPartition { partition, .. } => format!("partition {partition}"),
+            ExplorerEvent::Object { action, .. } => match action {
+                ObjectAction::EditTable {
+                    schema,
+                    table: None,
+                    ..
+                } => format!("new table in {schema}"),
+                _ => "object".into(),
+            },
+            ExplorerEvent::Connect(id) => format!("connect {id}"),
+            ExplorerEvent::SelectConnection(id) => format!("select {id}"),
+            ExplorerEvent::Disconnect(id) => format!("disconnect {id}"),
+            ExplorerEvent::EditConnection(id) => format!("edit {id}"),
+            ExplorerEvent::ToggleShowAll(id) => format!("show all {id}"),
+            ExplorerEvent::NewConsole { conn_id, database } => {
+                format!("console {conn_id} {}", database.as_deref().unwrap_or("-"))
+            }
+            ExplorerEvent::ManageConnections => "manage".into(),
+            ExplorerEvent::ImportConnections => "import".into(),
+        }
+    }
+
+    fn open(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<Explorer>, Log) {
+        crate::test_support::isolate_config_dir();
+        // Drivers run on the app's Tokio runtime.
+        cx.executor().allow_parking();
+        cx.update(gpui_kit::init);
+        let (handle, explorer) = cx.update(|cx| {
+            let options = gpui_kit::WindowOptions {
+                window_bounds: Some(gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds {
+                    origin: Default::default(),
+                    size: size(px(320.), px(700.)),
+                })),
+                ..Default::default()
+            };
+            let (window, view) = gpui_kit::open_window(options, cx, |window, cx| {
+                cx.new(|cx| Explorer::new(window, cx))
+            })
+            .expect("window");
+            (window.downcast::<Root>().expect("root"), view)
+        });
+        let log: Log = Rc::default();
+        let sink = log.clone();
+        cx.update(|cx| {
+            cx.subscribe(&explorer, move |_, event, _| {
+                sink.borrow_mut().push(describe(event))
+            })
+            .detach()
+        });
+        (handle, explorer, log)
+    }
+
+    fn frame(cx: &mut TestAppContext, handle: WindowHandle<Root>) {
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+            .unwrap();
+        cx.run_until_parked();
+    }
+
+    /// Render until `done` holds (driver work finishes on other threads).
+    fn wait_for(
+        cx: &mut TestAppContext,
+        handle: WindowHandle<Root>,
+        what: &str,
+        done: impl Fn(&mut TestAppContext) -> bool,
+    ) {
+        let start = Instant::now();
+        loop {
+            frame(cx, handle);
+            if done(cx) {
+                return;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "timed out: {what}"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn click(cx: &mut TestAppContext, handle: WindowHandle<Root>, id: impl Into<ElementId>) {
+        let id = id.into();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click(id, cx);
+        })
+        .unwrap();
+        frame(cx, handle);
+    }
+
+    /// Hover row `ix` (its buttons show only then), then click `id` on it.
+    fn click_on_row(
+        cx: &mut TestAppContext,
+        handle: WindowHandle<Root>,
+        ix: usize,
+        id: impl Into<ElementId>,
+    ) {
+        let id = id.into();
+        cx.update_window(handle.into(), |_, window, cx| {
+            // Point at the header first: no row is hovered.
+            window.hover("explorer-collapse", cx);
+            window.render_frame(cx);
+            assert!(
+                !window.find(id.clone()).visible(),
+                "{id:?} shows before its row is hovered"
+            );
+            window.hover(("explorer-row", ix), cx);
+            window.render_frame(cx);
+            window.click(id, cx);
+        })
+        .unwrap();
+        frame(cx, handle);
+    }
+
+    fn row(cx: &mut TestAppContext, explorer: &Entity<Explorer>, id: &str) -> Option<usize> {
+        let id = SharedString::from(id.to_owned());
+        cx.read_entity(explorer, |e, cx| e.tree.read(cx).index_of(&id))
+    }
+
+    fn take(log: &Log) -> Vec<String> {
+        std::mem::take(&mut *log.borrow_mut())
+    }
+
+    fn slot(
+        cx: &mut TestAppContext,
+        id: &str,
+        mut config: ConnectionConfig,
+        state: ExplorerSlotState,
+    ) -> ExplorerSlot {
+        config.id = id.to_owned();
+        if config.name.is_empty() {
+            config.name = id.to_owned();
+        }
+        ExplorerSlot {
+            id: id.to_owned(),
+            config,
+            state,
+            databases: cx.update(|cx| cx.new(Databases::new)),
+            adhoc: false,
+        }
+    }
+
+    /// A connected slot on `url`, its first session open, after running `setup`.
+    fn connected(cx: &mut TestAppContext, id: &str, url: &str, setup: &[&str]) -> ExplorerSlot {
+        let config = ConnectionConfig::from_url(url).expect("url");
+        let est =
+            futures::executor::block_on(Source::establish(config.clone(), false)).expect("connect");
+        for sql in setup {
+            let (conn, sql) = (est.conn.clone(), (*sql).to_owned());
+            futures::executor::block_on(crate::runtime::run(async move {
+                let mut events = conn.execute(&sql, 100).await?;
+                while let Some(event) = events.next().await {
+                    event?;
+                }
+                Ok(())
+            }))
+            .expect("setup");
+        }
+        let slot = slot(
+            cx,
+            id,
+            config,
+            ExplorerSlotState::Connected {
+                version: est.version.clone(),
+            },
+        );
+        cx.update(|cx| {
+            slot.databases
+                .update(cx, |d, cx| d.set_source(Some((est.source, est.conn)), cx))
+        });
+        slot
+    }
+
+    fn set_slots(
+        cx: &mut TestAppContext,
+        explorer: &Entity<Explorer>,
+        slots: Vec<ExplorerSlot>,
+        active: Option<&str>,
+    ) {
+        let active = active.map(str::to_owned);
+        cx.update(|cx| explorer.update(cx, |e, cx| e.set_slots(slots, active, cx)));
+    }
+
+    #[gpui_kit::test]
+    fn empty_state_and_toolbar_add_connections(cx: &mut TestAppContext) {
+        let (handle, _, log) = open(cx);
+        frame(cx, handle);
+        click(cx, handle, "explorer-empty-new");
+        click(cx, handle, "explorer-empty-import");
+        click(cx, handle, "explorer-new-connection");
+        assert_eq!(take(&log), ["manage", "import", "manage"]);
+    }
+
+    #[gpui_kit::test]
+    fn a_disconnected_or_failed_row_connects_from_its_hover_button(cx: &mut TestAppContext) {
+        let (handle, explorer, log) = open(cx);
+        let mut grouped = ConnectionConfig::new(rowlens_core::DriverKind::Postgres);
+        grouped.group = Some("Local".into());
+        let off = slot(cx, "off", grouped, ExplorerSlotState::Disconnected);
+        let broken = slot(
+            cx,
+            "broken",
+            ConnectionConfig::new(rowlens_core::DriverKind::Postgres),
+            ExplorerSlotState::Failed("connection refused".into()),
+        );
+        set_slots(cx, &explorer, vec![off, broken], None);
+        frame(cx, handle);
+        // The folder, then its connection, then the ungrouped one.
+        assert_eq!(row(cx, &explorer, &node_id('F', &["Local"])), Some(0));
+        let off_ix = row(cx, &explorer, &node_id('C', &["off"])).expect("row");
+        let broken_ix = row(cx, &explorer, &node_id('C', &["broken"])).expect("row");
+        click_on_row(cx, handle, off_ix, ("conn-connect", off_ix));
+        click_on_row(cx, handle, broken_ix, ("conn-connect", broken_ix));
+        assert_eq!(take(&log), ["connect off", "connect broken"]);
+        // A connected-only button is not there.
+        cx.update_window(handle.into(), |_, window, _| {
+            assert!(window.try_find(("conn-disconnect", off_ix)).is_none());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn sqlite_rows_act_from_their_hover_buttons_and_search(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shop.db");
+        let (handle, explorer, log) = open(cx);
+        let url = format!("sqlite://{}", path.display());
+        let shop = connected(
+            cx,
+            "shop",
+            &url,
+            &[
+                "create table customers(id integer primary key, name text)",
+                "create table orders(id integer primary key, customer_id int, total real)",
+                "create view v_orders as select * from orders",
+            ],
+        );
+        set_slots(cx, &explorer, vec![shop], Some("shop"));
+        let schema = node_id('s', &["shop", "", "main"]);
+        wait_for(cx, handle, "the main schema", |cx| {
+            row(cx, &explorer, &schema).is_some()
+        });
+        cx.update(|cx| explorer.update(cx, |e, cx| e.set_expanded(&schema, true, cx)));
+        let orders = node_id('t', &["shop", "", "main", "orders"]);
+        wait_for(cx, handle, "the tables", |cx| {
+            row(cx, &explorer, &orders).is_some()
+        });
+        take(&log);
+
+        // Connection: new console, disconnect.
+        click_on_row(cx, handle, 0, ("conn-console", 0usize));
+        click_on_row(cx, handle, 0, ("conn-disconnect", 0usize));
+        assert_eq!(take(&log), ["console shop -", "disconnect shop"]);
+
+        // A table opens from its button, without the row's own click.
+        let ix = row(cx, &explorer, &orders).unwrap();
+        click_on_row(cx, handle, ix, ("row-open", ix));
+        assert_eq!(take(&log), ["open orders"]);
+
+        // Its arrow unfolds the columns, and does not select the table.
+        wait_for(cx, handle, "the columns of orders", |cx| {
+            let id = SharedString::from(orders.clone());
+            cx.read_entity(&explorer, |e, cx| {
+                let tree = e.tree.read(cx);
+                tree.index_of(&id)
+                    .and_then(|ix| tree.entry(ix))
+                    .is_some_and(|entry| entry.is_folder())
+            })
+        });
+        let ix = row(cx, &explorer, &orders).unwrap();
+        let depth = cx.read_entity(&explorer, |e, cx| {
+            e.tree.read(cx).entry(ix).unwrap().depth()
+        });
+        // The arrow is the first slot after the row's indent.
+        let arrow = gpui_kit::point(super::row_indent(depth) + px(super::INDENT / 2.), px(12.));
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.click_at(("explorer-row", ix), arrow, cx)
+        })
+        .unwrap();
+        frame(cx, handle);
+        assert!(cx.read_entity(&explorer, |e, _| e.expanded.contains(&orders)));
+        let column = node_id('k', &["shop", "", "main", "orders", "id"]);
+        assert!(row(cx, &explorer, &column).is_some(), "columns are listed");
+        assert_eq!(take(&log), Vec::<String>::new());
+
+        // The Tables group makes a new table.
+        let group = node_id('g', &["shop", "", "main", ObjectKind::Table.key()]);
+        let gix = row(cx, &explorer, &group).unwrap();
+        click_on_row(cx, handle, gix, ("row-new-table", gix));
+        assert_eq!(take(&log), ["new table in main"]);
+
+        // Search: two matches, highlighted; Enter opens the first.
+        cx.update_window(handle.into(), |_, window, cx| {
+            explorer.update(cx, |e, cx| {
+                e.focus_search(window, cx);
+                e.search.update(cx, |s, cx| s.set_value("ord", window, cx));
+            })
+        })
+        .unwrap();
+        frame(cx, handle);
+        let (count, hit) = cx.read_entity(&explorer, |e, _| (e.match_count, e.hit_id.clone()));
+        assert_eq!(count, 2, "orders and v_orders");
+        assert_eq!(hit.as_deref(), Some(orders.as_str()));
+        cx.update_window(handle.into(), |_, window, cx| window.press("enter", cx))
+            .unwrap();
+        frame(cx, handle);
+        assert_eq!(take(&log), ["open orders"]);
+        drop(dir);
+    }
+
+    /// PostgreSQL with every database listed: a database's hover button, the
+    /// database filter and its "N hidden — Show all" row.
+    #[gpui_kit::test]
+    fn postgres_databases_filter_and_console(cx: &mut TestAppContext) {
+        let Ok(url) = std::env::var("ROWLENS_TEST_PG_URL") else {
+            eprintln!("skipping: ROWLENS_TEST_PG_URL is not set");
+            return;
+        };
+        let (handle, explorer, log) = open(cx);
+        let pg = connected(cx, "pg", &url, &[]);
+        let databases = pg.databases.clone();
+        set_slots(cx, &explorer, vec![pg], Some("pg"));
+        wait_for(cx, handle, "the database list", |cx| {
+            cx.read_entity(&databases, |d, _| d.names().len() > 1)
+        });
+        let names: Vec<String> = cx.read_entity(&databases, |d, _| d.names().to_vec());
+        let other = names
+            .iter()
+            .find(|n| n.as_str() == "postgres")
+            .cloned()
+            .unwrap_or_else(|| names[0].clone());
+        let db_row = node_id('d', &["pg", &other]);
+        wait_for(cx, handle, "the database rows", |cx| {
+            row(cx, &explorer, &db_row).is_some()
+        });
+        take(&log);
+
+        let ix = row(cx, &explorer, &db_row).unwrap();
+        click_on_row(cx, handle, ix, ("row-console", ix));
+        assert_eq!(take(&log), [format!("console pg {other}")]);
+
+        // Hide it: it leaves the tree and a "1 hidden" row appears.
+        cx.update(|cx| explorer.update(cx, |e, cx| e.toggle_db_visible("pg", &other, &names, cx)));
+        frame(cx, handle);
+        assert!(row(cx, &explorer, &db_row).is_none());
+        let hidden = node_id('H', &["pg"]);
+        let hix = row(cx, &explorer, &hidden).expect("the hidden row");
+        let label = cx.read_entity(&explorer, |e, cx| {
+            e.tree.read(cx).entry(hix).unwrap().item().label.clone()
+        });
+        assert_eq!(label.as_ref(), "1 hidden — Show all");
+        // Clicking it lists every database again.
+        click(cx, handle, hix);
+        assert!(row(cx, &explorer, &db_row).is_some());
+        assert!(row(cx, &explorer, &hidden).is_none());
     }
 }

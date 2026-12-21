@@ -2,23 +2,36 @@
 //! them in again.
 //!
 //! [`scan`] looks through this computer for what other tools saved (DataGrip
-//! and other JetBrains IDEs, DBeaver, pgAdmin, TablePlus, MongoDB Compass,
-//! `~/.pgpass`, `~/.pg_service.conf`) and groups it by kind of database, so
+//! and other JetBrains IDEs, DBeaver, pgAdmin, TablePlus, Valentina Studio,
+//! Beekeeper Studio, DbGate, MySQL Workbench, Azure Data Studio, VS Code
+//! (SQL Server and SQLTools extensions), Sequel Ace / Sequel Pro, MongoDB
+//! Compass, Robo 3T, RedisInsight, RESP.app, `~/.pgpass`, `~/.pg_service.conf`)
+//! and groups it by kind of database, so
 //! the person can say "my PostgreSQL ones" and see which app each came from.
 //! [`read_file`] and [`read_urls`] cover a file or a list of URLs that
 //! cannot be found by itself. This crate only reads files; the app shows the
 //! result, and the person picks what to keep. Nothing is written or sent
 //! anywhere from here.
 
+mod beekeeper;
 mod compass;
 mod dbeaver;
+mod dbgate;
+mod heidisql;
 mod jdbc;
 mod jetbrains;
+mod navicat;
+mod nosql_tools;
 mod pgadmin;
 mod pgadmin_db;
 mod pgpass;
+mod sequel;
 mod tableplus;
 mod urls;
+mod util;
+mod valentina;
+mod vscode;
+mod workbench;
 
 use std::path::{Path, PathBuf};
 
@@ -33,7 +46,20 @@ pub enum Source {
     DBeaver,
     PgAdmin,
     TablePlus,
+    Valentina,
+    Beekeeper,
+    DbGate,
+    Workbench,
+    AzureDataStudio,
+    VsCode,
+    SequelAce,
+    SequelPro,
+    Navicat,
+    HeidiSql,
     Compass,
+    Robo3T,
+    RedisInsight,
+    RespApp,
     PgPass,
     PgService,
     Urls,
@@ -46,7 +72,20 @@ impl Source {
             Source::DBeaver => "DBeaver",
             Source::PgAdmin => "pgAdmin",
             Source::TablePlus => "TablePlus",
+            Source::Valentina => "Valentina Studio",
+            Source::Beekeeper => "Beekeeper Studio",
+            Source::DbGate => "DbGate",
+            Source::Workbench => "MySQL Workbench",
+            Source::AzureDataStudio => "Azure Data Studio",
+            Source::VsCode => "VS Code",
+            Source::SequelAce => "Sequel Ace",
+            Source::SequelPro => "Sequel Pro",
+            Source::Navicat => "Navicat",
+            Source::HeidiSql => "HeidiSQL",
             Source::Compass => "MongoDB Compass",
+            Source::Robo3T => "Robo 3T",
+            Source::RedisInsight => "RedisInsight",
+            Source::RespApp => "RESP.app",
             Source::PgPass => ".pgpass",
             Source::PgService => "pg_service.conf",
             Source::Urls => "URL list",
@@ -120,11 +159,20 @@ pub fn read_file(path: &Path) -> Result<Import, String> {
 }
 
 fn read_file_unmarked(path: &Path) -> Result<Import, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().to_lowercase())
         .unwrap_or_default();
+    let lower_path = path.to_string_lossy().to_lowercase();
+    // Known by name, read their own way (Valentina's file also holds every
+    // recent query and can be huge).
+    match name.as_str() {
+        "bookmarksandrecents.conf" => return valentina::read(path),
+        "connections.jsonl" => return dbgate::read(path),
+        "robo3t.json" | "robomongo.json" => return nosql_tools::read_robo3t(path),
+        _ => {}
+    }
+    let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     if name == "credentials-config.json" {
         return Err(
             "That file holds only logins: choose data-sources.json in the same folder.".into(),
@@ -138,10 +186,37 @@ fn read_file_unmarked(path: &Path) -> Result<Import, String> {
     let sibling = |file: &str| std::fs::read_to_string(dir.join(file)).ok();
 
     if bytes.starts_with(b"SQLite format 3\0") {
-        return pgadmin_db::read(path);
+        let tables = sqlite_tables(path);
+        let has = |t: &str| tables.iter().any(|n| n == t);
+        return if has("saved_connection") {
+            beekeeper::read(path)
+        } else if has("database_instance") {
+            nosql_tools::read_redisinsight(path)
+        } else {
+            pgadmin_db::read(path)
+        };
     }
     if name.ends_with(".plist") || bytes.starts_with(b"bplist") {
+        if bytes.windows(14).any(|w| w == b"Favorites Root") {
+            let source = if lower_path.contains("sequel pro") {
+                Source::SequelPro
+            } else {
+                Source::SequelAce
+            };
+            return sequel::parse(&bytes, source);
+        }
         return tableplus::parse(&bytes);
+    }
+    if name == "portable_settings.txt" || bytes.windows(5).any(|w| w == b"<|||>") {
+        return Ok(heidisql::parse(&text()?));
+    }
+    if name == "settings.json" {
+        let source = if lower_path.contains("azuredatastudio") {
+            Source::AzureDataStudio
+        } else {
+            Source::VsCode
+        };
+        return vscode::parse(&text()?, source);
     }
     if name == ".pgpass" || name == "pgpass.conf" {
         return Ok(pgpass::parse_pgpass(&text()?));
@@ -152,7 +227,17 @@ fn read_file_unmarked(path: &Path) -> Result<Import, String> {
 
     let trimmed = String::from_utf8_lossy(&bytes[..bytes.len().min(2048)]).into_owned();
     let head = trimmed.trim_start();
+    if name.ends_with(".ncx") {
+        return navicat::parse(&text()?);
+    }
     if name.ends_with(".xml") || head.starts_with("<?xml") || head.starts_with("<project") {
+        let all = text()?;
+        if all.contains("db.mgmt.Connection") {
+            return workbench::parse(&all);
+        }
+        if all.contains("ConnType=") && all.contains("<Connection") {
+            return navicat::parse(&all);
+        }
         // dataSources.local.xml alone has no URLs: look for the main file.
         let main = if name == "datasources.local.xml" {
             sibling("dataSources.xml").ok_or(
@@ -173,8 +258,23 @@ fn read_file_unmarked(path: &Path) -> Result<Import, String> {
             ssh: ssh.as_deref(),
         });
     }
+    if head.starts_with('[') {
+        return nosql_tools::parse_resp(&text()?);
+    }
     if head.starts_with('{') {
         let text = text()?;
+        if text.contains("\"serverHost\"") {
+            return nosql_tools::parse_robo3t(&text, None);
+        }
+        for key in [
+            "datasource.connections",
+            "mssql.connections",
+            "sqltools.connections",
+        ] {
+            if text.contains(key) {
+                return vscode::parse(&text, Source::VsCode);
+            }
+        }
         if text.contains("\"Servers\"") {
             return pgadmin::parse(&text);
         }
@@ -204,6 +304,22 @@ fn read_file_unmarked(path: &Path) -> Result<Import, String> {
         });
     }
     Ok(import)
+}
+
+/// The tables of a SQLite file (empty when it cannot be opened).
+fn sqlite_tables(path: &Path) -> Vec<String> {
+    let Ok(db) = rusqlite::Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    ) else {
+        return Vec::new();
+    };
+    let Ok(mut stmt) = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'") else {
+        return Vec::new();
+    };
+    stmt.query_map([], |r| r.get::<_, String>(0))
+        .map(|rows| rows.flatten().collect())
+        .unwrap_or_default()
 }
 
 /// Connections typed or pasted as text: one URL per line.
@@ -290,6 +406,7 @@ pub fn discover() -> Vec<Found> {
     };
     let data = dirs::data_dir().unwrap_or_default();
     let config = dirs::config_dir().unwrap_or_default();
+    let local = dirs::data_local_dir().unwrap_or_default();
     let mut found = Vec::new();
     let mut add = |source: Source, path: PathBuf, label: String| {
         if path.is_file() {
@@ -366,11 +483,75 @@ pub fn discover() -> Vec<Found> {
     ] {
         add(Source::PgAdmin, path, "pgAdmin servers".into());
     }
-    // TablePlus (macOS keeps a property list).
+    // TablePlus: a property list on macOS and on Windows (%LOCALAPPDATA%).
     add(
         Source::TablePlus,
         data.join("com.tinyapp.TablePlus/Data/Connections.plist"),
         "TablePlus connections".into(),
+    );
+    add(
+        Source::TablePlus,
+        local.join("com.tinyapp.TablePlus/data/Connections.plist"),
+        "TablePlus connections".into(),
+    );
+    // Valentina Studio (Qt settings file).
+    for root in [config.clone(), home.join(".config")] {
+        add(
+            Source::Valentina,
+            root.join("ParadigmaSoft/VStudio/BookmarksAndRecents.conf"),
+            "Valentina Studio bookmarks".into(),
+        );
+    }
+    // Beekeeper Studio.
+    for dir in ["beekeeper-studio", "Beekeeper Studio"] {
+        add(
+            Source::Beekeeper,
+            config.join(dir).join("app.db"),
+            "Beekeeper Studio connections".into(),
+        );
+    }
+    // DbGate.
+    add(
+        Source::DbGate,
+        home.join(".dbgate/connections.jsonl"),
+        "DbGate connections".into(),
+    );
+    // MySQL Workbench.
+    add(
+        Source::Workbench,
+        home.join(".mysql/workbench/connections.xml"),
+        "MySQL Workbench connections".into(),
+    );
+    add(
+        Source::Workbench,
+        config.join("MySQL/Workbench/connections.xml"),
+        "MySQL Workbench connections".into(),
+    );
+    // Editors with connections in their settings.
+    add(
+        Source::AzureDataStudio,
+        config.join("azuredatastudio/User/settings.json"),
+        "Azure Data Studio settings".into(),
+    );
+    for app in ["Code", "Code - Insiders", "VSCodium", "Cursor"] {
+        add(
+            Source::VsCode,
+            config.join(app).join("User/settings.json"),
+            format!("{app} settings"),
+        );
+    }
+    // Sequel Ace and Sequel Pro (macOS).
+    add(
+        Source::SequelAce,
+        home.join(
+            "Library/Containers/com.sequel-ace.sequel-ace/Data/Library/Application Support/Sequel Ace/Data/Favorites.plist",
+        ),
+        "Sequel Ace favorites".into(),
+    );
+    add(
+        Source::SequelPro,
+        home.join("Library/Application Support/Sequel Pro/Data/Favorites.plist"),
+        "Sequel Pro favorites".into(),
     );
     // MongoDB Compass: one file per connection.
     if let Ok(entries) = std::fs::read_dir(config.join("MongoDB Compass/Connections")) {
@@ -383,6 +564,35 @@ pub fn discover() -> Vec<Found> {
         for path in files {
             add(Source::Compass, path, "MongoDB Compass".into());
         }
+    }
+    // Robo 3T: one folder per version.
+    if let Ok(entries) = std::fs::read_dir(home.join(".3T/robo-3t")) {
+        let mut dirs: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+        dirs.sort();
+        for dir in dirs {
+            let version = dir
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            add(
+                Source::Robo3T,
+                dir.join("robo3t.json"),
+                format!("Robo 3T {version}"),
+            );
+        }
+    }
+    // RedisInsight and RESP.app.
+    add(
+        Source::RedisInsight,
+        home.join(".redis-insight/redisinsight.db"),
+        "RedisInsight databases".into(),
+    );
+    for path in [
+        home.join(".rdm/connections.json"),
+        home.join("Library/Preferences/rdm/connections.json"),
+    ] {
+        add(Source::RespApp, path, "RESP.app connections".into());
     }
     // PostgreSQL's own files.
     add(Source::PgPass, home.join(".pgpass"), "~/.pgpass".into());
@@ -630,6 +840,59 @@ mod tests {
         let json = write(dir.path(), "other.json", r#"{"a":1}"#);
         assert!(read_file(&json).unwrap_err().contains("DBeaver, pgAdmin"));
         assert!(read_file(&dir.path().join("missing")).is_err());
+    }
+
+    #[test]
+    fn files_of_the_newer_tools_go_to_their_reader() {
+        let dir = tempfile::tempdir().unwrap();
+        let cases = [
+            (
+                "connections.jsonl",
+                r#"{"engine":"postgres@dbgate-plugin-postgres","server":"h"}"#,
+                Source::DbGate,
+            ),
+            (
+                "connections.xml",
+                r#"<?xml version="1.0"?><data><value type="object" struct-name="db.mgmt.Connection"><link key="driver">com.mysql.rdbms.mysql.driver.native</link><value key="name">a</value><value type="dict" key="parameterValues"><value key="hostName">h</value></value></value></data>"#,
+                Source::Workbench,
+            ),
+            (
+                "export.ncx",
+                r#"<Connections><Connection ConnectionName="a" ConnType="MYSQL" Host="h"/></Connections>"#,
+                Source::Navicat,
+            ),
+            (
+                "portable_settings.txt",
+                "Servers\\a\\Host<|||>1<|||>h\r\nServers\\a\\NetType<|||>3<|||>0\r\n",
+                Source::HeidiSql,
+            ),
+            (
+                "settings.json",
+                "// c\n{\"sqltools.connections\": [{\"name\": \"a\", \"driver\": \"MySQL\", \"server\": \"h\"}]}",
+                Source::VsCode,
+            ),
+            (
+                "rdm.json",
+                r#"[{"name":"a","host":"h","port":6379}]"#,
+                Source::RespApp,
+            ),
+            (
+                "robo3t.json",
+                r#"{"connections":[{"connectionName":"a","serverHost":"h"}]}"#,
+                Source::Robo3T,
+            ),
+        ];
+        for (name, text, source) in cases {
+            let path = write(dir.path(), name, text);
+            let import = read_file(&path).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(import.source, source, "{name}");
+            assert_eq!(import.candidates.len(), 1, "{name}: {:?}", import.skipped);
+        }
+        // Azure Data Studio is told from VS Code by where its settings live.
+        let ads = dir.path().join("azuredatastudio/User");
+        std::fs::create_dir_all(&ads).unwrap();
+        let path = write(&ads, "settings.json", r#"{"datasource.connections": []}"#);
+        assert_eq!(read_file(&path).unwrap().source, Source::AzureDataStudio);
     }
 
     #[test]

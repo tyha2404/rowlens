@@ -256,6 +256,8 @@ impl Workspace {
                     ExplorerEvent::ToggleShowAll(conn_id) => {
                         this.toggle_show_all(conn_id, window, cx);
                     }
+                    ExplorerEvent::ManageConnections => this.open_connections(window, cx),
+                    ExplorerEvent::ImportConnections => this.open_import_connections(window, cx),
                     ExplorerEvent::NewConsole { conn_id, database } => {
                         // Opened on a database: locked to it.
                         let binding = if database.is_some() {

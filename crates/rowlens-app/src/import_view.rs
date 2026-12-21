@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, WindowExt as _, h_flex,
@@ -42,8 +42,6 @@ pub struct ImportView {
     urls: Entity<TextareaState>,
     /// The URL box is shown (it is folded away until asked for).
     urls_open: bool,
-    /// The folder the imported connections go to (those without their own).
-    group: Entity<InputState>,
     /// Reading or saving is running: a second click does nothing.
     busy: bool,
     /// Good news that is not a toast ("Added 3 connections from …").
@@ -123,7 +121,6 @@ impl ImportView {
                 .auto_grow(3, 6)
                 .placeholder("postgres://user@host:5432/db\njdbc:mysql://host:3306/app")
         });
-        let group = cx.new(|cx| InputState::new(window, cx).placeholder("No folder"));
         // The Add button follows what is typed.
         let subscriptions = vec![cx.observe(&urls, |_, _, cx| cx.notify())];
         let search = scan.is_none();
@@ -134,7 +131,6 @@ impl ImportView {
             extras: Vec::new(),
             urls,
             urls_open: false,
-            group,
             busy: false,
             notice: None,
             error: None,
@@ -172,9 +168,11 @@ impl ImportView {
             directories: false,
             multiple: false,
             prompt: Some(
-                "Choose dataSources.xml (DataGrip), data-sources.json (DBeaver), \
-                 servers.json or pgadmin4.db (pgAdmin), Connections.plist (TablePlus), \
-                 .pgpass, or a text file of URLs"
+                "Choose a connections file: DataGrip, DBeaver, pgAdmin, TablePlus, \
+                 Valentina Studio (BookmarksAndRecents.conf), Beekeeper Studio (app.db), \
+                 DbGate, MySQL Workbench, a Navicat export (.ncx), HeidiSQL \
+                 (portable_settings.txt), VS Code / Azure Data Studio settings.json, \
+                 Sequel Ace, Robo 3T, RedisInsight, RESP.app, .pgpass, or a text file of URLs"
                     .into(),
             ),
         });
@@ -289,7 +287,7 @@ impl ImportView {
     }
 
     /// Move to the list of one kind of database.
-    fn open_product(&mut self, product: Product, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_product(&mut self, product: Product, _: &mut Window, cx: &mut Context<Self>) {
         let Some(scan) = &self.scan else {
             return;
         };
@@ -309,17 +307,6 @@ impl ImportView {
         let items: Vec<Located> = keyed.into_iter().map(|(_, l)| l).collect();
         let picked = existing.iter().map(|dup| !dup).collect();
 
-        // A folder for connections that come without one, so they are easy
-        // to find (and to remove) afterwards.
-        let needs_group = items.iter().any(|l| l.candidate.config.group.is_none());
-        let apps = apps_in(&items);
-        let group = match (&apps[..], needs_group) {
-            (_, false) => String::new(),
-            ([only], true) => format!("Imported from {}", only.name()),
-            (_, true) => "Imported connections".to_owned(),
-        };
-        self.group
-            .update(cx, |g, cx| g.set_value(group, window, cx));
         self.error = None;
         self.notice = None;
         self.stage = Stage::Review(Review {
@@ -355,7 +342,6 @@ impl ImportView {
         let Stage::Review(review) = &self.stage else {
             return None;
         };
-        let group = self.group.read(cx).value().trim().to_owned();
         let chosen: Vec<_> = review
             .items
             .iter()
@@ -371,9 +357,9 @@ impl ImportView {
         let mut saved = Saved::default();
         for candidate in chosen {
             let mut config = candidate.config;
-            if config.group.is_none() && !group.is_empty() {
-                config.group = Some(group.clone());
-            }
+            // Imported connections sit at the top of the explorer, like the
+            // ones made by hand: no folder, not even the other tool's.
+            config.group = None;
             let wants_password = config.kind.is_networked() && config.password.is_none();
             let name = config.display_name();
             match self.connections.update(cx, |c, cx| c.save(config, cx)) {
@@ -446,8 +432,11 @@ impl ImportView {
                         .text_color(muted)
                         .child(
                             "No saved connections were found in DataGrip or other JetBrains \
-                             IDEs, DBeaver, pgAdmin, TablePlus, MongoDB Compass or ~/.pgpass. \
-                             If you keep them elsewhere, add the file or the URLs below.",
+                             IDEs, DBeaver, pgAdmin, TablePlus, Valentina Studio, Beekeeper \
+                             Studio, DbGate, MySQL Workbench, Azure Data Studio, VS Code, \
+                             Sequel Ace, MongoDB Compass, Robo 3T, RedisInsight, RESP.app or \
+                             ~/.pgpass. If you keep them elsewhere (a Navicat export, HeidiSQL \
+                             portable), add the file or the URLs below.",
                         )
                         .into_any_element()
                 } else {
@@ -654,8 +643,11 @@ impl ImportView {
             ))
             .child(div().text_xs().text_color(muted).child(
                 "Hosts, ports, databases, users, TLS settings and SSH tunnels come across. \
-                 Passwords come only from DBeaver and ~/.pgpass: DataGrip, TablePlus and \
-                 MongoDB Compass keep them in the keychain, and pgAdmin encrypts them.",
+                 Passwords come from tools that keep them in a file: DBeaver, Valentina \
+                 Studio, Beekeeper Studio, DbGate, Navicat exports, HeidiSQL, Robo 3T, \
+                 RESP.app and ~/.pgpass. Tools that use the system keychain (DataGrip, \
+                 TablePlus, MySQL Workbench, Sequel Ace…) keep theirs, so you enter it the \
+                 first time you connect.",
             ))
     }
 
@@ -845,19 +837,6 @@ impl ImportView {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .w(px(60.))
-                            .text_sm()
-                            .text_color(muted)
-                            .child("Folder"),
-                    )
-                    .child(div().flex_1().child(Input::new(&self.group).small())),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
                     .items_center()
                     .child(
                         div()
@@ -1031,7 +1010,6 @@ mod tests {
                 };
                 assert_eq!(review.items.len(), 2, "only PostgreSQL, not the MySQL one");
                 assert_eq!(review.picked, vec![true, true]);
-                assert_eq!(v.group.read(cx).value().as_ref(), "Imported from URL list");
 
                 // Untick the second one, then import.
                 view.update(cx, |v, cx| {
@@ -1053,7 +1031,10 @@ mod tests {
                 .iter()
                 .find(|c| c.host == "import-test-one.example.com")
                 .expect("the ticked connection was saved");
-            assert_eq!(one.group.as_deref(), Some("Imported from URL list"));
+            assert_eq!(
+                one.group, None,
+                "imported connections are not put in a folder"
+            );
             assert!(!one.id.is_empty());
             assert!(
                 !saved

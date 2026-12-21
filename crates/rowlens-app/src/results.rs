@@ -440,7 +440,7 @@ impl TableDelegate for ResultDelegate {
         _: &mut Window,
         _: &mut Context<TableState<Self>>,
     ) -> PopupMenu {
-        let mut menu = menu;
+        let mut menu = menu.scrollable(true);
         if self.editable {
             menu = edit_menu(menu, self.panel.clone(), self.set_ix, row_ix).separator();
         }
@@ -1713,6 +1713,10 @@ impl ResultsPanel {
         let editable = self.can_edit(set_ix);
         let navigation = self.reference_queries(set_ix, row, col, cx);
         let menu = PopupMenu::build(window, cx, move |menu, window, cx| {
+            // A row that references (or is referenced by) many tables gets one
+            // navigation entry per relation: past half the window the menu
+            // scrolls instead of running off screen.
+            let menu = menu.scrollable(true);
             let mut menu = filter_menu(menu, panel.clone(), set_ix, row, col).separator();
             if !navigation.is_empty() {
                 for (label, title, sql) in navigation.clone() {
