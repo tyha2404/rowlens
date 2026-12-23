@@ -56,6 +56,8 @@ stage() {
     esac
   done
   install -Dm644 README.md "$prefix/share/doc/rowlens/README.md"
+  install -Dm644 LICENSE "$prefix/share/doc/rowlens/LICENSE"
+  install -Dm644 THIRD_PARTY_LICENSES.txt "$prefix/share/doc/rowlens/THIRD_PARTY_LICENSES.txt"
   # Normal permissions whatever the umask (dirs 755, files 644).
   chmod -R u=rwX,go=rX "$prefix/share"
 }
@@ -109,11 +111,12 @@ Priority: optional
 Architecture: $DEB_ARCH
 Installed-Size: $SIZE
 Depends: libc6, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libfontconfig1, libfreetype6
-Recommends: libvulkan1, libwayland-client0, gnome-keyring | kwalletmanager
+Recommends: libvulkan1, libwayland-client0
+Homepage: https://github.com/tyha2404/rowlens
 Maintainer: Rowlens developers <noreply@invalid>
 Description: Fast, native database IDE
- Rowlens queries and manages PostgreSQL, MySQL/MariaDB and SQLite databases:
- console tabs with per-tab sessions and transactions, a streaming result
+ Rowlens queries and manages PostgreSQL, MySQL/MariaDB, SQL Server, SQLite,
+ MongoDB and Redis databases: console tabs with per-tab sessions and transactions, a streaming result
  grid with export, metadata-aware completion, query history and SSH tunnels.
 EOF
   dpkg-deb --root-owner-group --build "$PKG" "$DIST/rowlens_${VERSION}_${DEB_ARCH}.deb" >/dev/null

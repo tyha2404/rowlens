@@ -8,6 +8,7 @@
   <meta property="og:title" content="Rowlens — The open-source, native database IDE" />
   <meta property="og:description" content="PostgreSQL, MySQL/MariaDB, SQL Server, SQLite, MongoDB and Redis in one native app. Written in Rust. Free under Apache-2.0." />
   <meta property="og:type" content="website" />
+  <link rel="canonical" href="https://tyha2404.github.io/rowlens/" />
   <meta property="og:url" content="https://tyha2404.github.io/rowlens/" />
   <meta property="og:image" content="https://tyha2404.github.io/rowlens/img/rowlens-app.png" />
   <meta name="twitter:card" content="summary_large_image" />
@@ -144,11 +145,11 @@
             <svg class="ico" style="width:18px;height:18px"><use href="#i-star"/></svg>Star on GitHub
           </a>
         </div>
-        <p class="mt-3 text-[13.5px] text-ink-mute">macOS, Linux and Windows. Free forever, no account needed.</p>
+        <p class="mt-3 text-[13.5px] text-ink-mute">macOS, Linux and Windows. Free and open source, no account needed.</p>
 
         <figure class="mt-12 mx-auto max-w-5xl">
           <div class="window rounded-xl border border-rule bg-surface overflow-hidden text-left">
-            <img src="img/rowlens-app.png" width="2560" height="1740" alt="Rowlens showing a SQL console with a JOIN query above a results grid of 44,938 rows, and the schema explorer on the left" class="block w-full h-auto" fetchpriority="high" />
+            <img src="img/rowlens-app.png" width="1920" height="964" alt="Rowlens showing a SQL console with a JOIN query above a results grid of 45,015 rows, and an Explorer search on the left" class="block w-full h-auto" fetchpriority="high" />
           </div>
         </figure>
       </div>
@@ -305,7 +306,7 @@
               <tr><th scope="row" class="px-5 py-3.5 font-medium">Large results</th><td class="px-5 py-3.5">Streamed in batches, paged and filtered on the server</td><td class="px-5 py-3.5 text-ink-soft">Often loaded whole into memory</td></tr>
               <tr><th scope="row" class="px-5 py-3.5 font-medium">Production safety</th><td class="px-5 py-3.5">Environment badges, confirmation on every write, undo SQL log</td><td class="px-5 py-3.5 text-ink-soft">Varies by tool</td></tr>
               <tr><th scope="row" class="px-5 py-3.5 font-medium">Secrets</th><td class="px-5 py-3.5">AES-GCM encrypted file tied to your machine, never plain text</td><td class="px-5 py-3.5 text-ink-soft">Varies by tool</td></tr>
-              <tr><th scope="row" class="px-5 py-3.5 font-medium">AI</th><td class="px-5 py-3.5">Optional, your own key, schema only, chats kept locally</td><td class="px-5 py-3.5 text-ink-soft">Often a hosted service or paid add-on</td></tr>
+              <tr><th scope="row" class="px-5 py-3.5 font-medium">AI</th><td class="px-5 py-3.5">Optional, your own key, never your query results, chats kept locally</td><td class="px-5 py-3.5 text-ink-soft">Often a hosted service or paid add-on</td></tr>
               <tr><th scope="row" class="px-5 py-3.5 font-medium">Price and source</th><td class="px-5 py-3.5">Free, Apache-2.0, all features</td><td class="px-5 py-3.5 text-ink-soft">Varies by tool</td></tr>
             </tbody>
           </table>
@@ -452,7 +453,7 @@
       <div class="mt-8 border-t border-rule">
         <details class="border-b border-rule py-4">
           <summary class="flex items-center justify-between gap-4 font-medium text-[16.5px]">Is Rowlens really free?<span class="chev text-[22px] leading-none text-ink-mute" aria-hidden="true">+</span></summary>
-          <p class="mt-3 text-[15.5px] leading-relaxed text-ink-soft max-w-[68ch]">Yes. It is open source under Apache-2.0, with no paid tier and no account. Every feature on this page is in the download.</p>
+          <p class="mt-3 text-[15.5px] leading-relaxed text-ink-soft max-w-[68ch]">Yes. It is open source under Apache-2.0 and needs no account. Every feature on this page is in the download.</p>
         </details>
         <details class="border-b border-rule py-4">
           <summary class="flex items-center justify-between gap-4 font-medium text-[16.5px]">Does the AI assistant see my data?<span class="chev text-[22px] leading-none text-ink-mute" aria-hidden="true">+</span></summary>
@@ -468,7 +469,7 @@
         </details>
         <details class="border-b border-rule py-4">
           <summary class="flex items-center justify-between gap-4 font-medium text-[16.5px]">Can I bring my connections from DataGrip or another tool?<span class="chev text-[22px] leading-none text-ink-mute" aria-hidden="true">+</span></summary>
-          <p class="mt-3 text-[15.5px] leading-relaxed text-ink-soft max-w-[68ch]">Yes: <strong class="font-medium text-ink">File ▸ Import Connections…</strong> reads the files DataGrip and other JetBrains IDEs, DBeaver, pgAdmin, TablePlus, MongoDB Compass, <code class="font-mono text-[13px] text-ink">~/.pgpass</code> and <code class="font-mono text-[13px] text-ink">~/.pg_service.conf</code> keep on your computer, or a file or list of URLs you add yourself. Hosts, ports, databases, users, TLS settings and SSH tunnels come across. Passwords only come across from DBeaver and <code class="font-mono text-[13px] text-ink">~/.pgpass</code>: the other tools keep theirs in the keychain or encrypted, so you enter each one the first time you connect. Nothing is sent anywhere, and nothing is changed in the other tool.</p>
+          <p class="mt-3 text-[15.5px] leading-relaxed text-ink-soft max-w-[68ch]">Yes: <strong class="font-medium text-ink">File ▸ Import Connections…</strong> reads the files DataGrip and other JetBrains IDEs, DBeaver, pgAdmin, TablePlus, MongoDB Compass, <code class="font-mono text-[13px] text-ink">~/.pgpass</code> and <code class="font-mono text-[13px] text-ink">~/.pg_service.conf</code> keep on your computer, or a file or list of URLs you add yourself. Hosts, ports, databases, users, TLS settings and SSH tunnels come across. Passwords come across where the other tool keeps them in a file, such as DBeaver, Beekeeper Studio and <code class="font-mono text-[13px] text-ink">~/.pgpass</code>. DataGrip, TablePlus, MongoDB Compass and pgAdmin keep theirs in the keychain or encrypted, so you enter each one the first time you connect. Nothing is sent anywhere, and nothing is changed in the other tool.</p>
         </details>
         <details class="border-b border-rule py-4">
           <summary class="flex items-center justify-between gap-4 font-medium text-[16.5px]">What is not supported yet?<span class="chev text-[22px] leading-none text-ink-mute" aria-hidden="true">+</span></summary>

@@ -43,7 +43,9 @@ if (Test-Path $StageDir) {
 }
 New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
 Copy-Item $Bin (Join-Path $StageDir "rowlens.exe")
-Copy-Item (Join-Path $Root "README.md") (Join-Path $StageDir "README.md")
+foreach ($Doc in "README.md", "LICENSE", "THIRD_PARTY_LICENSES.txt") {
+    Copy-Item (Join-Path $Root $Doc) (Join-Path $StageDir $Doc)
+}
 
 $ZipPath = Join-Path $Dist "rowlens-$Version-windows-x86_64.zip"
 if (Test-Path $ZipPath) {

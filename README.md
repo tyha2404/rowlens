@@ -6,7 +6,9 @@
 
 Rowlens is a desktop client written 100% in Rust. It has no Electron and no JVM, starts quickly, stays light on memory, and runs on macOS, Linux and Windows.
 
-[Download](https://github.com/tyha2404/rowlens/releases) · [Website](https://tyha2404.github.io/rowlens/) · [Report a bug](https://github.com/tyha2404/rowlens/issues)
+[Download](https://github.com/tyha2404/rowlens/releases) · [Website](https://tyha2404.github.io/rowlens/) · [Changelog](CHANGELOG.md) · [Report a bug](https://github.com/tyha2404/rowlens/issues)
+
+![Rowlens with a SQL query, its results grid and the Explorer](docs/img/rowlens-app.png)
 
 ---
 
@@ -17,7 +19,7 @@ Rowlens is a desktop client written 100% in Rust. It has no Electron and no JVM,
 - MongoDB and Redis without SQL: write a MongoDB JSON command (`{"find": "users", "limit": 20}`) or a `redis-cli` command (`HGETALL user:1`). Results stream into the same grid. Connect with a host list: MongoDB Atlas `mongodb+srv://` addresses are not supported yet. Commands apply at once (no rollback); schema editing, dump, EXPLAIN and completion are not available for these two
 - SQL Server and Azure SQL over TLS. Not available yet: EXPLAIN plans, upsert import, Windows authentication
 - TLS, built-in SSH tunnels (agent, password or key file) with optional jump hosts (`ProxyJump`: list `[user@]host[:port]` hosts to pass through, in order; each signs in like the SSH server), and several connections open at once, each with an environment badge (Development, Staging, **Production**)
-- Import connections from other tools instead of retyping them: **File ▸ Import Connections…** (or **Import…** in the Connections dialog) searches this computer for what other tools saved (DataGrip and other JetBrains IDEs, including projects anywhere under your home folder, DBeaver, pgAdmin, TablePlus, Valentina Studio, Beekeeper Studio, DbGate, MySQL Workbench, Azure Data Studio, VS Code with the SQL Server or SQLTools extension, Sequel Ace / Sequel Pro, MongoDB Compass, Robo 3T, RedisInsight, RESP.app, `~/.pgpass` and `~/.pg_service.conf`) and lists the kinds of database it found, with how many connections and which apps have them. Pick one, say PostgreSQL, and you see its connections, each tagged with the apps it came from (the same connection saved in several apps is one row). You tick what to bring over (connections you already have are unticked), and they are added at the top of the Explorer, without a folder. A Navicat export (`.ncx`), a HeidiSQL `portable_settings.txt`, any other file or a list of `postgres://…` / `jdbc:…` URLs the search cannot find can be dropped onto the dialog or pasted and joins the same lists. CockroachDB, YugabyteDB, TimescaleDB, Supabase, Neon, TiDB and PlanetScale are recognised from the other tool's driver name or the host, and a connection with `prod` or `production` as a word in its name is marked Production so Rowlens asks before it writes. Passwords come across where the other tool keeps them in a file (DBeaver, Valentina Studio, Beekeeper Studio, DbGate, Navicat exports, HeidiSQL, Robo 3T, RESP.app, `~/.pgpass`): DataGrip, TablePlus, MySQL Workbench, Sequel Ace and MongoDB Compass keep them in your keychain and pgAdmin encrypts them, so enter them the first time you connect
+- Import connections from DataGrip, DBeaver, pgAdmin, TablePlus, MongoDB Compass and a dozen other tools instead of retyping them: **File ▸ Import Connections…** ([what it finds, and which passwords come across](docs/importing-connections.md))
 - Passwords and API keys are never stored in plain text: they go to an encrypted file tied to your computer
 
 **Explorer**
@@ -148,17 +150,7 @@ Packages are built with `scripts/package.sh` (Linux / macOS), `scripts/package-m
 
 ## Contributing
 
-Bug reports, ideas and pull requests are welcome. Before you push:
-
-```sh
-cargo fmt --all
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-```
-
-The PostgreSQL and MySQL tests need Docker: run `eval "$(scripts/test-db.sh up)"` first and `scripts/test-db.sh down` after. The `compat`, `mssql` and `nosql` arguments start CockroachDB / TiDB, SQL Server, and MongoDB / Redis. Tests skip themselves when their URL is not set.
-
-The code is a Cargo workspace in `crates/`; the UI is built with [GPUI](https://www.gpui.rs). See [CLAUDE.md](CLAUDE.md) for an architecture overview.
+Bug reports, ideas and pull requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems privately, as described in [SECURITY.md](SECURITY.md).
 
 ## Roadmap
 
@@ -167,4 +159,4 @@ The code is a Cargo workspace in `crates/`; the UI is built with [GPUI](https://
 
 ## License
 
-[Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0). The bundled JetBrains Mono font is licensed under the [SIL Open Font License 1.1](crates/rowlens-app/assets/fonts/OFL.txt).
+[Apache-2.0](LICENSE). The licenses of the bundled fonts and libraries are in [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt).

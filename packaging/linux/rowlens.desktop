@@ -2,11 +2,11 @@
 Type=Application
 Name=Rowlens
 GenericName=Database IDE
-Comment=Query and manage PostgreSQL, MySQL and SQLite databases
+Comment=Query and manage PostgreSQL, MySQL, SQL Server, SQLite, MongoDB and Redis
 Exec=rowlens
 Icon=rowlens
 Terminal=false
 Categories=Development;Database;IDE;
-Keywords=sql;database;postgres;postgresql;mysql;mariadb;sqlite;query;
+Keywords=sql;database;postgres;postgresql;mysql;mariadb;sqlserver;sqlite;mongodb;redis;query;
 StartupWMClass=rowlens
 StartupNotify=true

@@ -247,4 +247,4 @@ jobs:
             dist/SHA256SUMS.minisig
             dist/manifests/homebrew/Casks/rowlens.rb
             dist/manifests/scoop/rowlens.json
-            dist/manifests/winget/Rowlens.Rowlens.yaml
+            dist/manifests/winget/*.yaml

@@ -30,11 +30,35 @@ BASE_URL="https://github.com/$REPO/releases/download/v${VER}"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
+# verify <file> <asset name>: the download must match the release's SHA256SUMS.
+verify() {
+  curl -fsSL "$BASE_URL/SHA256SUMS" -o "$TMP_DIR/SHA256SUMS" || {
+    echo "rowlens: could not download SHA256SUMS; nothing was installed." >&2
+    exit 1
+  }
+  EXPECTED="$(awk -v name="$2" '{ sub(/^[*]?([.]\/)?/, "", $2) } $2 == name { print $1; exit }' "$TMP_DIR/SHA256SUMS")"
+  if command -v sha256sum >/dev/null 2>&1; then
+    ACTUAL="$(sha256sum "$1" | cut -d' ' -f1)"
+  else
+    ACTUAL="$(shasum -a 256 "$1" | cut -d' ' -f1)"
+  fi
+  if [ -z "$EXPECTED" ] || [ "$EXPECTED" != "$ACTUAL" ]; then
+    echo "rowlens: checksum of $2 does not match SHA256SUMS; nothing was installed." >&2
+    exit 1
+  fi
+}
+
 case "$OS" in
   linux)
+    if [ "$ARCH" != "x86_64" ]; then
+      echo "rowlens: there is no prebuilt Linux package for $ARCH yet." >&2
+      echo "Build from source instead: cargo install --git https://github.com/$REPO rowlens-app" >&2
+      exit 1
+    fi
     URL="${BASE_URL}/rowlens-${VER}-linux-${ARCH}.tar.gz"
     echo "Downloading Rowlens from $URL..."
     curl -fsSL "$URL" -o "$TMP_DIR/rowlens.tar.gz"
+    verify "$TMP_DIR/rowlens.tar.gz" "${URL##*/}"
     tar -xzf "$TMP_DIR/rowlens.tar.gz" -C "$TMP_DIR"
     PREFIX="$PREFIX" sh "$TMP_DIR"/rowlens-*/install.sh
     ;;
@@ -49,6 +73,7 @@ case "$OS" in
     else
       echo "Downloaded Rowlens from $URL"
     fi
+    verify "$TMP_DIR/rowlens.zip" "${URL##*/}"
     ditto -x -k "$TMP_DIR/rowlens.zip" "$TMP_DIR/app"
     if [ -n "${ROWLENS_APP_DIR:-}" ]; then
       APP_DIR="$ROWLENS_APP_DIR"

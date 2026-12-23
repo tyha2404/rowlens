@@ -30,6 +30,8 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
       - run: cargo fmt --all --check
+      - name: Third-party license list is current
+        run: scripts/third-party-licenses.py --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       # Same databases as local runs (PostgreSQL with TLS on, MySQL 8.4),
       # so the TLS tests have a server that speaks TLS.

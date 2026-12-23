@@ -47,10 +47,14 @@ fi
 
 if [ -n "$WIN_SETUP_SHA" ]; then
   WIN_SETUP_SHA_UPPER=$(printf '%s' "$WIN_SETUP_SHA" | tr '[:lower:]' '[:upper:]')
-  sed -e "s/@VERSION@/$VERSION/g" \
-      -e "s/@WINDOWS_SETUP_SHA256@/$WIN_SETUP_SHA_UPPER/g" \
-      packaging/winget/Rowlens.Rowlens.yaml.tmpl > "$OUT/winget/Rowlens.Rowlens.yaml"
-  echo "generated $OUT/winget/Rowlens.Rowlens.yaml"
+  # winget-pkgs takes three files per version (version, installer, locale).
+  for tmpl in packaging/winget/*.yaml.tmpl; do
+    file=$OUT/winget/$(basename "$tmpl" .tmpl)
+    sed -e "s/@VERSION@/$VERSION/g" \
+        -e "s/@WINDOWS_SETUP_SHA256@/$WIN_SETUP_SHA_UPPER/g" \
+        "$tmpl" > "$file"
+    echo "generated $file"
+  done
 else
   echo "skipping Winget manifest (Windows setup.exe checksum not found)"
 fi

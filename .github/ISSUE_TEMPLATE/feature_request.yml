@@ -1,0 +1,20 @@
+name: Feature request
+description: Something missing from your daily work
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: The task matters more than the solution.
+    validations:
+      required: true
+  - type: textarea
+    id: today
+    attributes:
+      label: How do you do it today?
+      description: Another tool, a script, by hand...
+  - type: input
+    id: database
+    attributes:
+      label: Which databases do you use?

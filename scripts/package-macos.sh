@@ -92,6 +92,9 @@ if command -v iconutil >/dev/null; then
   rm -rf "$(dirname "$ICONSET")"
 fi
 
+# Before signing: the signature covers everything in the bundle.
+cp LICENSE THIRD_PARTY_LICENSES.txt "$APP/Resources/"
+
 # Optional code signing when APPLE_SIGNING_IDENTITY is provided.
 if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
   echo "Signing Rowlens.app with identity: $APPLE_SIGNING_IDENTITY"
