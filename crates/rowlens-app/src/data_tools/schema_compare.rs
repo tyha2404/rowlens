@@ -21,6 +21,7 @@ use rowlens_sql::Dialect;
 use super::endpoint::{Endpoint, EndpointPicker, Resolved, notify, save_text};
 use super::logic::{DiffItem, ItemKind, changed_lines, diff_items, migration_script};
 use crate::runtime;
+use crate::tool_ui::{self, Tone};
 use crate::tools::{ToolContext, ToolEvent};
 
 /// One side, loaded.
@@ -606,22 +607,20 @@ async fn load_side(resolved: Resolved) -> rowlens_core::Result<Side> {
 
 impl Render for SchemaComparePanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
         let busy = self.busy();
-        let has_result = self.comparison.is_some();
         let can_apply = self
             .comparison
             .as_ref()
             .is_some_and(|c| c.target.endpoint.is_some() && !c.items.is_empty());
-        let (status, color) = match &self.status {
+        let (status, tone) = match &self.status {
             Status::Idle => (
                 "Pick a source and a target, then Compare. The target is changed to match the source."
                     .to_string(),
-                theme.muted_foreground,
+                Tone::Muted,
             ),
-            Status::Busy(s) => (s.clone(), theme.muted_foreground),
-            Status::Info(s) => (s.clone(), theme.success),
-            Status::Error(s) => (s.clone(), theme.danger),
+            Status::Busy(s) => (s.clone(), Tone::Muted),
+            Status::Info(s) => (s.clone(), Tone::Good),
+            Status::Error(s) => (s.clone(), Tone::Bad),
         };
         let script_warnings = self
             .comparison
@@ -634,179 +633,138 @@ impl Render for SchemaComparePanel {
                     .count()
             })
             .unwrap_or(0);
-        let src_row = self.source.render("Source", cx);
-        let tgt_row = self.target.render("Target", cx);
-        v_flex()
-            .size_full()
-            .bg(theme.background)
-            .child(
-                v_flex()
-                    .gap_1()
-                    .px_3()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .child(src_row)
-                    .child(tgt_row)
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                Button::new("sc-compare")
-                                    .cursor_pointer()
-                                    .small()
-                                    .primary()
-                                    .icon(crate::icons::COMPARE)
-                                    .label("Compare")
-                                    .disabled(busy)
-                                    .pointer_if(!busy)
-                                    .on_click(
-                                        cx.listener(|this, _, window, cx| this.compare(window, cx)),
-                                    ),
-                            )
-                            .child(
-                                Button::new("sc-advanced")
-                                    .cursor_pointer()
-                                    .small()
-                                    .ghost()
-                                    .icon(crate::icons::SETTINGS)
-                                    .label(if self.advanced {
-                                        "Hide snapshot"
-                                    } else {
-                                        "Snapshot"
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.advanced = !this.advanced;
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .text_sm()
-                                    .text_color(color)
-                                    .truncate()
-                                    .child(status),
-                            ),
-                    )
-                    .when(self.advanced, |this| {
-                        this.child(
-                            h_flex()
-                                .gap_2()
-                                .child(
-                                    Button::new("sc-snapshot")
-                                        .cursor_pointer()
-                                        .small()
-                                        .icon(crate::icons::SNAPSHOT)
-                                        .label("Save snapshot…")
-                                        .disabled(busy)
-                                        .pointer_if(!busy)
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.save_snapshot(window, cx)
-                                        })),
-                                )
-                                .child(div().w(px(300.)).child(Input::new(&self.file).small())),
-                        )
-                    }),
+        let empty = match &self.comparison {
+            None => Some(
+                "Differences show here after Compare: each object that differs, with \
+                 its source and target DDL side by side.",
+            ),
+            Some(c) if c.items.is_empty() => Some("The schemas match: there is nothing to change."),
+            Some(_) => None,
+        };
+        let result = empty.is_none().then(|| {
+            tool_ui::list_box("sc-result", cx).overflow_hidden().child(
+                h_flex()
+                    .size_full()
+                    .child(self.render_tree(cx))
+                    .child(self.render_ddl(cx)),
             )
-            .map(|this| {
-                let empty = match &self.comparison {
-                    None => Some(
-                        "Differences show here after Compare: each object that differs, with \
-                         its source and target DDL side by side.",
-                    ),
-                    Some(c) if c.items.is_empty() => {
-                        Some("The schemas match: there is nothing to change.")
-                    }
-                    Some(_) => None,
-                };
-                match empty {
-                    Some(text) => this.child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .px_6()
-                            .text_sm()
-                            .text_color(theme.muted_foreground)
-                            .child(text),
-                    ),
-                    None => this.child(
-                        h_flex()
-                            .flex_1()
-                            .min_h_0()
-                            .child(self.render_tree(cx))
-                            .child(self.render_ddl(cx)),
-                    ),
-                }
-            })
-            .child(
-                v_flex()
-                    .h(px(250.))
-                    .flex_none()
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .px_3()
-                            .py_1()
-                            .child(div().text_sm().font_semibold().child("Migration script"))
-                            .when(script_warnings > 0, |this| {
-                                this.child(div().text_xs().text_color(theme.danger).child(format!(
+        });
+        let script = empty.is_none().then(|| {
+            v_flex()
+                .h(px(200.))
+                .flex_none()
+                .gap_2()
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(tool_ui::heading("Migration script"))
+                        .when(script_warnings > 0, |this| {
+                            this.child(div().text_xs().text_color(Tone::Bad.color(cx)).child(
+                                format!(
                                     "⚠ {} may lose data — see WARNING lines",
                                     crate::results::plural(script_warnings, "selected object")
-                                )))
-                            })
-                            .child(div().flex_1())
+                                ),
+                            ))
+                        })
+                        .child(div().flex_1())
+                        .child(
+                            Button::new("sc-save")
+                                .cursor_pointer()
+                                .small()
+                                .icon(crate::icons::SAVE_SCRIPT)
+                                .label("Save script…")
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.save_script(window, cx)),
+                                ),
+                        )
+                        .child(
+                            Button::new("sc-console")
+                                .cursor_pointer()
+                                .small()
+                                .icon(crate::icons::TO_CONSOLE)
+                                .label("Open in console")
+                                .on_click(cx.listener(|this, _, _, cx| this.open_in_console(cx))),
+                        )
+                        .child(
+                            Button::new("sc-apply")
+                                .cursor_pointer()
+                                .small()
+                                .danger()
+                                .icon(crate::icons::APPLY)
+                                .label("Apply")
+                                .disabled(!can_apply || busy)
+                                .pointer_if(can_apply && !busy)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.confirm_apply(window, cx)
+                                })),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .child(Editor::new(&self.script).h_full()),
+                )
+        });
+        let footer = tool_ui::footer(cx).child(
+            tool_ui::status_row(status, tone, cx).child(
+                Button::new("sc-compare")
+                    .cursor_pointer()
+                    .small()
+                    .primary()
+                    .icon(crate::icons::COMPARE)
+                    .label("Compare")
+                    .disabled(busy)
+                    .pointer_if(!busy)
+                    .on_click(cx.listener(|this, _, window, cx| this.compare(window, cx))),
+            ),
+        );
+        tool_ui::page(
+            tool_ui::content()
+                .child(
+                    h_flex()
+                        .child(tool_ui::heading("Compare two schemas").flex_1())
+                        .child(
+                            tool_ui::more_options("sc-advanced", self.advanced).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.advanced = !this.advanced;
+                                    cx.notify();
+                                }),
+                            ),
+                        ),
+                )
+                .child(tool_ui::sides(
+                    self.source.side("Source", cx),
+                    self.target.side("Target", cx),
+                    cx,
+                ))
+                .when(self.advanced, |this| {
+                    this.child(
+                        tool_ui::options()
+                            .child(tool_ui::field(
+                                "File for the script or snapshot",
+                                div().w(px(360.)).child(Input::new(&self.file).small()),
+                                cx,
+                            ))
                             .child(
-                                Button::new("sc-save")
+                                Button::new("sc-snapshot")
                                     .cursor_pointer()
                                     .small()
-                                    .icon(crate::icons::SAVE_SCRIPT)
-                                    .label("Save script…")
-                                    .disabled(!has_result)
-                                    .pointer_if(has_result)
+                                    .icon(crate::icons::SNAPSHOT)
+                                    .label("Save source as snapshot…")
+                                    .disabled(busy)
+                                    .pointer_if(!busy)
                                     .on_click(cx.listener(|this, _, window, cx| {
-                                        this.save_script(window, cx)
-                                    })),
-                            )
-                            .child(
-                                Button::new("sc-console")
-                                    .cursor_pointer()
-                                    .small()
-                                    .icon(crate::icons::TO_CONSOLE)
-                                    .label("Open in console")
-                                    .disabled(!has_result)
-                                    .pointer_if(has_result)
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| this.open_in_console(cx)),
-                                    ),
-                            )
-                            .child(
-                                Button::new("sc-apply")
-                                    .cursor_pointer()
-                                    .small()
-                                    .danger()
-                                    .icon(crate::icons::APPLY)
-                                    .label("Apply")
-                                    .disabled(!can_apply || busy)
-                                    .pointer_if(!(!can_apply || busy))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.confirm_apply(window, cx)
+                                        this.save_snapshot(window, cx)
                                     })),
                             ),
                     )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .px_2()
-                            .pb_2()
-                            .child(Editor::new(&self.script).h_full()),
-                    ),
-            )
+                })
+                .children(empty.map(|text| tool_ui::empty_result(text, cx)))
+                .children(result)
+                .children(script),
+            footer,
+            cx,
+        )
     }
 }

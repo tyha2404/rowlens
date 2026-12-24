@@ -24,7 +24,7 @@ Rowlens is a desktop client written 100% in Rust. It has no Electron and no JVM,
 
 **Explorer**
 - One tree for every saved connection: databases, schemas, tables, partitions, views, routines, sequences, triggers, keys and columns
-- A toolbar with New connection, Locate (reveals the active console's table), a Databases filter, Collapse all and Refresh, and an always-visible search box (`Ctrl+Alt+F` jumps to it, `Esc` clears it). While you search, the matched part of each name is highlighted, the box shows how many rows matched, and a `↵` marks the row Enter opens. A hidden database is still found by search: click it (or press Enter) to make it the active database, highlighted like a table. It stays active after you clear the search
+- A toolbar with New connection, Locate (reveals the active console's table), a Databases filter, Collapse all and Refresh, and an always-visible search box (`Ctrl+K` jumps to it, `Esc` clears it). While you search, the matched part of each name is highlighted, the box shows how many rows matched, and a `↵` marks the row Enter opens. A hidden database is still found by search: click it (or press Enter) to make it the active database, highlighted like a table. It stays active after you clear the search
 - Arrows and indent guides show what is open and what belongs where; groups show their size (`Tables 12`), and a connection's icon shows its state (green dot connected, red dot failed)
 - Hover a row for its quick action: open a table's data, a new console on a connection or database, refresh a schema, or a new table in the Tables group
 - Long names are shortened with an ellipsis everywhere; hover shows the full text
@@ -107,16 +107,19 @@ On macOS use `Cmd` instead of `Ctrl` (except `Ctrl+Space` / `Alt+Space`).
 | `Ctrl+Enter` | Run the statement at the cursor |
 | `Ctrl+Shift+Enter` | Run the whole script |
 | `Ctrl+.` | Cancel the running query |
+| `Ctrl+Alt+Enter` / `Ctrl+Alt+Backspace` | Commit / roll back the open transaction |
+| `Ctrl+Z` / `Ctrl+Shift+Z` | Undo / redo in the editor (also `Ctrl+Y`, except on macOS) |
 | `Ctrl+Space` / `Alt+Space` | Autocomplete (`Alt+Space` on macOS) |
 | `Alt+Enter` | Quick fixes and refactorings |
 | `Shift+F6` | Rename symbol |
 | `Ctrl+Alt+L` | Format SQL |
 | `Ctrl+E` / `Ctrl+Shift+E` | Explain plan / Explain analyze |
 | `Ctrl+T` / `Ctrl+W` | New / close tab |
+| `Ctrl+Shift+PageUp` / `Ctrl+Shift+PageDown` | Move the tab left / right (or drag it; `Ctrl` on macOS too) |
 | `Ctrl+Shift+P` | Command palette: search every menu command |
 | `Ctrl+P` | Quick Open: jump to a table, view or saved query |
 | `Ctrl+D` | Save the selection or script as a saved query |
-| `Ctrl+Alt+F` | Jump to the Explorer search box |
+| `Ctrl+K` / `Ctrl+Alt+F` | Jump to the Explorer search box |
 | `Ctrl+Alt+E` | Query history |
 | `Ctrl+I` | AI assistant |
 | `Ctrl+,` | Settings |

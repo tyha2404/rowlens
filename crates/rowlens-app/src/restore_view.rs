@@ -9,13 +9,10 @@ use std::time::Duration;
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::InputState;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::select::{SearchableVec, SelectState};
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, StyledExt as _, h_flex, v_flex,
-};
+use gpui_kit::component::{Disableable as _, IndexPath, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rowlens_core::Environment;
@@ -23,6 +20,7 @@ use rowlens_transfer::{RestoreOptions, RestoreProgress, restore_sql_file};
 
 use crate::confirm::{TypedConfirm, confirm_typed};
 use crate::connection_manager::Choice;
+use crate::tool_ui::{self, Tone};
 use crate::tools::{ToolContext, ToolEvent};
 
 #[derive(Debug, Clone, Default)]
@@ -225,7 +223,7 @@ impl RestorePanel {
                             "Restored {} from {path_display}",
                             crate::results::plural(stats.statements_executed, "statement")
                         );
-                        this.status_note = Some((msg.clone(), Tone::Ok));
+                        this.status_note = Some((msg.clone(), Tone::Good));
                         Notification::success(msg)
                     }
                     Ok(stats) => {
@@ -250,7 +248,7 @@ impl RestorePanel {
                         } else {
                             format!("Restore failed: {e}. Statements before it may have run.")
                         };
-                        this.status_note = Some((msg.clone(), Tone::Err));
+                        this.status_note = Some((msg.clone(), Tone::Bad));
                         Notification::error(msg)
                     }
                 };
@@ -268,146 +266,107 @@ impl RestorePanel {
     }
 }
 
-#[derive(Clone, Copy)]
-enum Tone {
-    Ok,
-    Warn,
-    Err,
-}
-
 impl Render for RestorePanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
         let busy = self.progress.is_some();
-
-        let mut root = v_flex()
-            .size_full()
-            .p_4()
-            .gap_3()
-            .bg(theme.background)
+        let stopping = self
+            .cancel
+            .as_ref()
+            .is_some_and(|c| c.load(Ordering::Relaxed));
+        let (status, tone) = match (&self.progress, &self.status_note) {
+            (Some(p), _) => {
+                let done = p.statements_done.load(Ordering::Relaxed);
+                let mb = p.bytes_read.load(Ordering::Relaxed) as f64 / (1024.0 * 1024.0);
+                (
+                    format!(
+                        "{} run · {mb:.1} MB read",
+                        crate::results::plural(done, "statement")
+                    ),
+                    Tone::Normal,
+                )
+            }
+            (None, Some((note, tone))) => (note.clone(), *tone),
+            (None, None) => (
+                "Runs every statement of a .sql or .sql.gz file (from Dump, or any SQL script)."
+                    .to_string(),
+                Tone::Muted,
+            ),
+        };
+        let source = tool_ui::side("Restore from", None, cx).child(tool_ui::file_field(
+            "File",
+            &self.file_input,
+            tool_ui::browse_button("restore-browse")
+                .disabled(busy)
+                .pointer_if(!busy)
+                .on_click(cx.listener(|this, _, window, cx| this.browse_file(window, cx))),
+            cx,
+        ));
+        let target = tool_ui::side("Restore into", Some(self.ctx.source.environment), cx)
+            .child(tool_ui::fixed_connection(
+                self.ctx.source.display_name(),
+                cx,
+            ))
+            .child(tool_ui::field(
+                "Database",
+                crate::pick::select(&self.db_select),
+                cx,
+            ));
+        let options = tool_ui::options()
             .child(
-                h_flex()
-                    .gap_3()
-                    .items_center()
-                    .child(div().text_sm().font_semibold().child("Restore Database"))
-                    .child(div().flex_1())
-                    .when_some(self.progress.as_ref(), |this, p| {
-                        let stmts = p.statements_done.load(Ordering::Relaxed);
-                        let mb = p.bytes_read.load(Ordering::Relaxed) as f64 / (1024.0 * 1024.0);
-                        this.child(
-                            h_flex()
-                                .gap_2()
-                                .items_center()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(theme.muted_foreground)
-                                        .child(format!("Restoring {stmts} stmts · {mb:.1} MB")),
-                                )
-                                .child(
-                                    Button::new("restore-cancel")
-                                        .cursor_pointer()
-                                        .small()
-                                        .ghost()
-                                        .icon(crate::icons::STOP)
-                                        .label("Cancel")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.cancel_restore(cx);
-                                        })),
-                                ),
-                        )
-                    })
-                    .child(
+                tool_ui::check(
+                    "restore-tx",
+                    "Run in transaction (rollback on error)",
+                    self.transactional,
+                )
+                .disabled(busy)
+                .pointer_if(!busy)
+                .on_click(cx.listener(|this, v: &bool, _, cx| {
+                    this.transactional = *v;
+                    cx.notify();
+                })),
+            )
+            .child(
+                tool_ui::check(
+                    "restore-continue",
+                    "Continue on error",
+                    self.continue_on_error,
+                )
+                .disabled(busy)
+                .pointer_if(!busy)
+                .on_click(cx.listener(|this, v: &bool, _, cx| {
+                    this.continue_on_error = *v;
+                    cx.notify();
+                })),
+            );
+        let footer = tool_ui::footer(cx).child(
+            tool_ui::status_row(status, tone, cx)
+                .when(busy, |this| {
+                    this.child(
+                        tool_ui::stop_button("restore-cancel", stopping)
+                            .on_click(cx.listener(|this, _, _, cx| this.cancel_restore(cx))),
+                    )
+                })
+                .when(!busy, |this| {
+                    this.child(
                         Button::new("restore-start")
                             .cursor_pointer()
                             .small()
                             .primary()
                             .icon(crate::icons::RESTORE)
-                            .label("Start Restore")
-                            .disabled(busy)
-                            .pointer_if(!busy)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.start_restore(window, cx);
-                            })),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(
-                        div()
-                            .w(px(crate::pick::TOOLBAR_SELECT_WIDTH))
-                            .child(crate::pick::select(&self.db_select)),
+                            .label("Restore")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.start_restore(window, cx)),
+                            ),
                     )
-                    .child(div().flex_1().child(Input::new(&self.file_input).small()))
-                    .child(
-                        Button::new("restore-browse")
-                            .cursor_pointer()
-                            .small()
-                            .ghost()
-                            .icon(crate::icons::BROWSE)
-                            .label("Browse…")
-                            .disabled(busy)
-                            .pointer_if(!busy)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.browse_file(window, cx);
-                            })),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .gap_4()
-                    .items_center()
-                    .child(
-                        Checkbox::new("restore-tx")
-                            .cursor_pointer()
-                            .small()
-                            .label("Run in transaction (rollback on error)")
-                            .checked(self.transactional)
-                            .disabled(busy)
-                            .pointer_if(!busy)
-                            .on_click(cx.listener(|this, v: &bool, _, cx| {
-                                this.transactional = *v;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Checkbox::new("restore-continue")
-                            .cursor_pointer()
-                            .small()
-                            .label("Continue on error")
-                            .checked(self.continue_on_error)
-                            .disabled(busy)
-                            .pointer_if(!busy)
-                            .on_click(cx.listener(|this, v: &bool, _, cx| {
-                                this.continue_on_error = *v;
-                                cx.notify();
-                            })),
-                    ),
-            );
-
-        match &self.status_note {
-            Some((note, tone)) => {
-                let color = match tone {
-                    Tone::Ok => theme.success,
-                    Tone::Warn => theme.warning,
-                    Tone::Err => theme.danger,
-                };
-                root = root.child(div().text_sm().text_color(color).child(note.clone()));
-            }
-            None if !busy => {
-                root = root.child(div().text_sm().text_color(theme.muted_foreground).child(
-                    format!(
-                        "Runs every statement of a .sql or .sql.gz file (from Dump, or any SQL \
-                         script) on {}. Pick the file, then Start Restore.",
-                        self.ctx.source.display_name()
-                    ),
-                ));
-            }
-            None => {}
-        }
-
-        root
+                }),
+        );
+        tool_ui::page(
+            tool_ui::content()
+                .child(tool_ui::heading("Restore a database from a file"))
+                .child(tool_ui::sides(source, target, cx))
+                .child(options),
+            footer,
+            cx,
+        )
     }
 }

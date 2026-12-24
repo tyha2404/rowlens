@@ -12,10 +12,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use async_trait::async_trait;
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::InputState;
 use gpui_kit::component::select::{SearchableVec, SelectEvent, SelectState};
-use gpui_kit::component::{IndexPath, Sizable as _, StyledExt as _, h_flex, v_flex};
+use gpui_kit::component::{IndexPath, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rowlens_config::SecretStore;
@@ -26,6 +25,7 @@ use rowlens_transfer::RowSource;
 use crate::connection_manager::Choice;
 use crate::connections::{self, Connections, Source};
 use crate::settings::settings;
+use crate::tool_ui;
 use crate::tools::{ToolContext, dialect_of};
 
 /// Developer override: extra connections by URL (comma or whitespace
@@ -151,7 +151,8 @@ fn url_label(url: &str) -> String {
 pub fn endpoint_choices(with_snapshot: bool) -> Vec<Choice<EndpointId>> {
     let mut items = vec![Choice::new(EndpointId::Current, "Current connection")];
     let store = Connections::load();
-    for c in store.list() {
+    // The data tools read and write SQL tables.
+    for c in store.list().into_iter().filter(|c| c.kind.is_sql()) {
         items.push(Choice::new(
             EndpointId::Saved(c.id.clone()),
             format!("Saved: {}", c.display_name()),
@@ -188,6 +189,7 @@ pub struct EndpointPicker {
     pub snapshot: Option<Entity<InputState>>,
     id: &'static str,
     names: NamesCache,
+    config: RefCell<Option<(EndpointId, Option<ConnectionConfig>)>>,
     _watch: Subscription,
 }
 
@@ -273,6 +275,7 @@ impl EndpointPicker {
             snapshot,
             id,
             names: NamesCache::default(),
+            config: RefCell::default(),
             _watch,
         }
     }
@@ -296,32 +299,24 @@ impl EndpointPicker {
     /// connection (directly, or through a saved entry for the same server).
     pub fn is_current_place(&self, database: &str, schema: &str, cx: &App) -> bool {
         let here = config_place(&self.ctx.source, database);
-        self.place(cx) == Some(here)
-            && self
-                .schema
-                .read(cx)
-                .value()
-                .trim()
-                .eq_ignore_ascii_case(schema.trim())
+        let same = match self.place(cx) {
+            // A MySQL schema is a database: whichever one the session started
+            // in, the schema alone says where the tables are.
+            Some(place) if self.ctx.source.kind == DriverKind::MySql => place.0 == here.0,
+            place => place == Some(here),
+        };
+        same && self
+            .schema
+            .read(cx)
+            .value()
+            .trim()
+            .eq_ignore_ascii_case(schema.trim())
     }
 
     /// The server (or SQLite file) and database this picker points at, so
     /// "Saved: x" and the current connection to x count as one place.
     fn place(&self, cx: &App) -> Option<(String, String)> {
-        let id = self
-            .select
-            .read(cx)
-            .selected_value()
-            .cloned()
-            .unwrap_or(EndpointId::Current);
-        let config: ConnectionConfig = match id {
-            EndpointId::Snapshot => return None,
-            EndpointId::Current => (*self.ctx.source).clone(),
-            other => match config_endpoint(&other, cx) {
-                Ok(Endpoint::Config { config, .. }) => *config,
-                _ => return None,
-            },
-        };
+        let config = self.config(cx)?;
         Some(config_place(&config, &self.database.read(cx).value()))
     }
 
@@ -384,110 +379,162 @@ impl EndpointPicker {
         })
     }
 
-    pub fn render(&self, label: &'static str, cx: &mut App) -> AnyElement {
-        let snapshot = self.is_snapshot(cx);
-        let id = self.id;
-        h_flex()
-            .gap_2()
-            .items_center()
-            .child(div().w(px(56.)).text_sm().font_semibold().child(label))
-            .child(
-                div()
-                    .w(px(crate::pick::SELECT_WIDE_WIDTH))
-                    .child(crate::pick::select(&self.select)),
-            )
-            .when(!snapshot, |this| {
-                // Names of the current connection come from its loaded
-                // metadata; another connection is asked in the background.
-                let current = self
-                    .select
-                    .read(cx)
-                    .selected_value()
-                    .is_none_or(|v| *v == EndpointId::Current);
-                let pick = |source: pick::Source, key: fn(Option<String>, String) -> NamesKey| {
-                    if current {
-                        return source;
-                    }
-                    let (select, database, schema, cache) = (
-                        self.select.clone(),
-                        self.database.clone(),
-                        self.schema.clone(),
-                        self.names.clone(),
-                    );
-                    let remote: pick::Source = std::rc::Rc::new(move |cx: &mut App| {
-                        let Some(id) = select.read(cx).selected_value().cloned() else {
-                            return pick::Options::Loading;
-                        };
-                        let endpoint = match config_endpoint(&id, cx) {
-                            Ok(e) => e,
-                            Err(why) => return pick::Options::Unavailable(why),
-                        };
-                        let db = Some(database.read(cx).value().trim().to_owned())
-                            .filter(|d| !d.is_empty());
-                        let schema = schema.read(cx).value().trim().to_owned();
-                        if matches!(key(None, String::new()), NamesKey::Tables(..))
-                            && schema.is_empty()
-                        {
-                            return pick::Options::Unavailable("Pick a schema first".into());
-                        }
-                        remote_names(&cache, endpoint, format!("{id:?}"), key(db, schema), cx)
-                    });
-                    remote
+    /// Forget what is remembered about the picked connection (it may have been
+    /// edited since).
+    pub fn refresh(&self) {
+        self.config.borrow_mut().take();
+    }
+
+    /// Settings of the picked connection, read once per pick: this is asked
+    /// on every frame.
+    fn config(&self, cx: &App) -> Option<ConnectionConfig> {
+        let id = self
+            .select
+            .read(cx)
+            .selected_value()
+            .cloned()
+            .unwrap_or(EndpointId::Current);
+        match id {
+            EndpointId::Snapshot => None,
+            EndpointId::Current => Some((*self.ctx.source).clone()),
+            other => {
+                if let Some((known, config)) = &*self.config.borrow()
+                    && *known == other
+                {
+                    return config.clone();
+                }
+                let config = match config_endpoint(&other, cx) {
+                    Ok(Endpoint::Config { config, .. }) => Some(*config),
+                    _ => None,
                 };
-                this.child(pick::dropdown(
-                    SharedString::from(format!("{id}-db-pick")),
-                    &self.database,
-                    130.,
-                    "Pick a database",
-                    pick(pick::databases(&self.ctx), |_, _| NamesKey::Databases),
+                *self.config.borrow_mut() = Some((other, config.clone()));
+                config
+            }
+        }
+    }
+
+    pub fn kind(&self, cx: &App) -> Option<DriverKind> {
+        self.config(cx).map(|c| c.kind)
+    }
+
+    pub fn environment(&self, cx: &App) -> Option<rowlens_core::Environment> {
+        self.config(cx).map(|c| c.environment)
+    }
+
+    /// Name of the picked connection, for sentences.
+    pub fn name(&self, cx: &App) -> Option<String> {
+        self.config(cx).map(|c| c.display_name())
+    }
+
+    /// Names of the current connection come from its loaded metadata (`local`);
+    /// another connection is asked in the background.
+    fn names_of(
+        &self,
+        local: pick::Source,
+        key: fn(Option<String>, String) -> NamesKey,
+        cx: &App,
+    ) -> pick::Source {
+        let current = self
+            .select
+            .read(cx)
+            .selected_value()
+            .is_none_or(|v| *v == EndpointId::Current);
+        if current {
+            return local;
+        }
+        let (select, database, schema, cache) = (
+            self.select.clone(),
+            self.database.clone(),
+            self.schema.clone(),
+            self.names.clone(),
+        );
+        Rc::new(move |cx: &mut App| {
+            let Some(id) = select.read(cx).selected_value().cloned() else {
+                return pick::Options::Loading;
+            };
+            let endpoint = match config_endpoint(&id, cx) {
+                Ok(e) => e,
+                Err(why) => return pick::Options::Unavailable(why),
+            };
+            let db = Some(database.read(cx).value().trim().to_owned()).filter(|d| !d.is_empty());
+            let schema = schema.read(cx).value().trim().to_owned();
+            if matches!(key(None, String::new()), NamesKey::Tables(..)) && schema.is_empty() {
+                return pick::Options::Unavailable("Pick a schema first".into());
+            }
+            remote_names(&cache, endpoint, format!("{id:?}"), key(db, schema), cx)
+        })
+    }
+
+    fn database_dropdown(&self, cx: &App) -> Div {
+        pick::dropdown(
+            SharedString::from(format!("{}-db-pick", self.id)),
+            &self.database,
+            130.,
+            "Pick a database",
+            self.names_of(pick::databases(&self.ctx), |_, _| NamesKey::Databases, cx),
+            cx,
+        )
+    }
+
+    fn schema_dropdown(&self, cx: &App) -> Div {
+        pick::dropdown(
+            SharedString::from(format!("{}-schema-pick", self.id)),
+            &self.schema,
+            120.,
+            "Pick a schema",
+            self.names_of(
+                pick::schemas(&self.ctx, Some(self.database.clone())),
+                |db, _| NamesKey::Schemas(db),
+                cx,
+            ),
+            cx,
+        )
+    }
+
+    fn table_dropdown(&self, cx: &App) -> Option<Div> {
+        let table = self.table.as_ref()?;
+        Some(pick::dropdown_empty(
+            SharedString::from(format!("{}-table-pick", self.id)),
+            table,
+            150.,
+            "Pick a table",
+            self.names_of(
+                pick::tables(&self.ctx, Some(self.database.clone()), self.schema.clone()),
+                NamesKey::Tables,
+                cx,
+            ),
+            "Pick a table",
+            cx,
+        ))
+    }
+
+    /// The box of this side: its connection, then the place in it, or the
+    /// file when it is a snapshot.
+    pub fn side(&self, title: &'static str, cx: &App) -> Div {
+        let side = tool_ui::side(title, self.environment(cx), cx).child(tool_ui::field(
+            "Connection",
+            pick::select(&self.select),
+            cx,
+        ));
+        match self.snapshot.as_ref().filter(|_| self.is_snapshot(cx)) {
+            Some(file) => {
+                let target = file.clone();
+                side.child(tool_ui::file_field(
+                    "Snapshot file",
+                    file,
+                    tool_ui::browse_button(SharedString::from(format!("{}-browse", self.id)))
+                        .on_click(move |_, window, cx| pick_file_into(target.clone(), window, cx)),
                     cx,
                 ))
-                .child(pick::dropdown(
-                    SharedString::from(format!("{id}-schema-pick")),
-                    &self.schema,
-                    120.,
-                    "Pick a schema",
-                    pick(
-                        pick::schemas(&self.ctx, Some(self.database.clone())),
-                        |db, _| NamesKey::Schemas(db),
-                    ),
-                    cx,
-                ))
-                .when_some(self.table.as_ref(), |this, t| {
-                    this.child(pick::dropdown_empty(
-                        SharedString::from(format!("{id}-table-pick")),
-                        t,
-                        150.,
-                        "Pick a table",
-                        pick(
-                            pick::tables(
-                                &self.ctx,
-                                Some(self.database.clone()),
-                                self.schema.clone(),
-                            ),
-                            NamesKey::Tables,
-                        ),
-                        "Pick a table",
-                        cx,
-                    ))
-                })
-            })
-            .when_some(self.snapshot.as_ref().filter(|_| snapshot), |this, s| {
-                let target = s.clone();
-                this.child(div().w(px(300.)).child(Input::new(s).small()))
-                    .child(
-                        Button::new(SharedString::from(format!("{id}-browse")))
-                            .cursor_pointer()
-                            .small()
-                            .ghost()
-                            .icon(crate::icons::BROWSE)
-                            .label("Browse…")
-                            .on_click(move |_, window, cx| {
-                                pick_file_into(target.clone(), window, cx);
-                            }),
-                    )
-            })
-            .into_any_element()
+            }
+            None => side.children(tool_ui::place_fields(
+                self.kind(cx),
+                self.database_dropdown(cx),
+                self.schema_dropdown(cx),
+                self.table_dropdown(cx),
+                cx,
+            )),
+        }
     }
 }
 
@@ -748,6 +795,10 @@ impl Progress {
 
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);
+    }
+
+    pub fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
     }
 }
 

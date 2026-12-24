@@ -63,6 +63,26 @@ pub fn reusable_console(
         .or_else(|| consoles.iter().rposition(fits))
 }
 
+/// Move the tab at `from` to position `to` (past the end: last), and return
+/// where the `active` tab is afterwards, so the same tab stays shown.
+pub fn move_tab<T>(tabs: &mut Vec<T>, active: usize, from: usize, to: usize) -> usize {
+    if from >= tabs.len() {
+        return active;
+    }
+    let to = to.min(tabs.len() - 1);
+    let tab = tabs.remove(from);
+    tabs.insert(to, tab);
+    if active == from {
+        to
+    } else if from < active && active <= to {
+        active - 1
+    } else if to <= active && active < from {
+        active + 1
+    } else {
+        active
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedConsoles {
     #[serde(default)]
@@ -275,6 +295,26 @@ mod tests {
         );
         fs::write(&path, "consoles = 3").unwrap();
         assert_eq!(SavedConsoles::try_load(&path), None);
+    }
+
+    #[test]
+    fn moving_a_tab_keeps_the_same_one_active() {
+        for from in 0..4 {
+            for to in 0..6 {
+                for active in 0..4 {
+                    let mut tabs = vec!['a', 'b', 'c', 'd'];
+                    let (moved, shown) = (tabs[from], tabs[active]);
+                    let active = move_tab(&mut tabs, active, from, to);
+                    assert_eq!(tabs[to.min(3)], moved);
+                    assert_eq!(tabs[active], shown);
+                    tabs.retain(|t| *t != moved);
+                    assert!(tabs.is_sorted(), "the others keep their order");
+                }
+            }
+        }
+        let mut tabs = vec!['a'];
+        assert_eq!(move_tab(&mut tabs, 0, 3, 0), 0);
+        assert_eq!(tabs, ['a']);
     }
 
     #[test]

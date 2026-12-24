@@ -22,7 +22,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use rowlens_config::{ConsoleDrafts, ConsoleInfo, SavedConsole, SavedConsoles, reusable_console};
+use rowlens_config::{
+    ConsoleDrafts, ConsoleInfo, SavedConsole, SavedConsoles, move_tab, reusable_console,
+};
 use rowlens_core::{Connection, ConnectionConfig};
 
 use crate::ai::{AiChat, AiChatEvent};
@@ -68,18 +70,66 @@ use crate::settings::{self, SettingsEvent, SettingsPanel, settings};
 use crate::slots::{ConnectionSlot, ExplorerSlot, ExplorerSlotState, SourceState, slot_id};
 use crate::tools::{ToolContext, ToolEvent, ToolTab};
 use crate::{
-    AddBookmark, AskAi, CancelQuery, CheckForUpdates, CloseConsole, ExplainAnalyze, ExplainQuery,
-    FocusExplorerSearch, FormatSql, ImportConnections, MinimizeWindow, NewConsole,
-    OpenCommandPalette, OpenConnections, OpenDocs, OpenLogFile, OpenQuickOpen, OpenSettings, Quit,
-    RenameSymbol, ReportIssue, RunScript, RunStatement, ShowAbout, ShowHistory, ToggleAiPanel,
+    AddBookmark, AskAi, CancelQuery, CheckForUpdates, CloseConsole, CommitTransaction,
+    ExplainAnalyze, ExplainQuery, FocusExplorerSearch, FormatSql, ImportConnections,
+    MinimizeWindow, MoveTabLeft, MoveTabRight, NewConsole, OpenCommandPalette, OpenConnections,
+    OpenDocs, OpenLogFile, OpenQuickOpen, OpenSettings, Quit, RenameSymbol, ReportIssue,
+    RollbackTransaction, RunScript, RunStatement, ShowAbout, ShowHistory, ToggleAiPanel,
     ToggleFullScreen, ZoomWindow,
 };
+use gpui_kit::component::input::{Redo, Undo};
 
 /// The window size is saved this long after the last resize.
 const WINDOW_SAVE_DELAY: Duration = Duration::from_millis(1000);
 /// A tab never grows wider than this: a long title or connection name is
 /// shortened with an ellipsis (hover shows the whole text).
 const TAB_MAX_WIDTH: f32 = 300.;
+
+/// A console or data tab being dragged to another place in the strip.
+struct DraggedConsole {
+    console: Entity<ConsoleTab>,
+    ix: usize,
+    title: SharedString,
+}
+
+/// A tool tab being dragged. Its own type, so tools stay after the consoles.
+struct DraggedTool {
+    key: String,
+    ix: usize,
+    title: SharedString,
+}
+
+/// The tab title that follows the pointer during a drag.
+struct TabPreview(SharedString);
+
+impl Render for TabPreview {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        div()
+            .max_w(px(TAB_MAX_WIDTH))
+            .truncate()
+            .px_3()
+            .py_1()
+            .text_sm()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .shadow_md()
+            .child(self.0.clone())
+    }
+}
+
+/// Marks the edge of tab `ix` where the tab dragged from `from` will land.
+fn drop_edge(style: StyleRefinement, from: usize, ix: usize, color: Hsla) -> StyleRefinement {
+    match from.cmp(&ix) {
+        std::cmp::Ordering::Greater => style.border_l_2().border_color(color),
+        std::cmp::Ordering::Less => style.border_r_2().border_color(color),
+        std::cmp::Ordering::Equal => style,
+    }
+}
+
 /// `text` cut to `max` characters with a trailing ellipsis.
 fn ellipsize(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
@@ -741,6 +791,14 @@ impl Workspace {
         }
     }
 
+    /// The console on screen: `None` while a tool tab covers it.
+    fn shown_console(&self) -> Option<&Entity<ConsoleTab>> {
+        match self.active_tool {
+            Some(_) => None,
+            None => self.active_console(),
+        }
+    }
+
     /// `(title, text)` of every open console, in tab order.
     pub(crate) fn console_sources(&self, cx: &App) -> Vec<(String, String)> {
         self.consoles
@@ -781,6 +839,40 @@ impl Workspace {
         self.schedule_autosave(cx);
         self.sync_focus(cx);
         cx.notify();
+    }
+
+    /// Put a console or data tab at position `to`. The shown tab stays shown,
+    /// and the order is saved with the consoles.
+    fn move_console(&mut self, console: &Entity<ConsoleTab>, to: usize, cx: &mut Context<Self>) {
+        let Some(from) = self.consoles.iter().position(|c| c == console) else {
+            return; // closed during the drag
+        };
+        self.active = move_tab(&mut self.consoles, self.active, from, to);
+        self.schedule_autosave(cx);
+        cx.notify();
+    }
+
+    fn move_tool(&mut self, key: &str, to: usize, cx: &mut Context<Self>) {
+        let Some(from) = self.tools.iter().position(|t| t.key == key) else {
+            return;
+        };
+        let active = move_tab(&mut self.tools, self.active_tool.unwrap_or(0), from, to);
+        self.active_tool = self.active_tool.map(|_| active);
+        cx.notify();
+    }
+
+    /// Move the shown tab one place left or right.
+    fn move_active_tab(&mut self, right: bool, cx: &mut Context<Self>) {
+        let step = |ix: usize| {
+            if right { ix + 1 } else { ix.saturating_sub(1) }
+        };
+        if let Some(ix) = self.active_tool {
+            if let Some(key) = self.tools.get(ix).map(|t| t.key.clone()) {
+                self.move_tool(&key, step(ix), cx);
+            }
+        } else if let Some(console) = self.active_console().cloned() {
+            self.move_console(&console, step(self.active), cx);
+        }
     }
 
     /// The explorer and the assistant follow the active console's connection, database and table.
@@ -2611,12 +2703,31 @@ impl Workspace {
                         .xsmall()
                         .ghost()
                         .icon(IconName::Close)
+                        .tooltip("Close tab")
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             this.close_console(ix, window, cx);
                         })),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| this.activate(ix, cx)))
+                .on_drag(
+                    DraggedConsole {
+                        console: console.clone(),
+                        ix,
+                        title: c.title.clone(),
+                    },
+                    |drag, _, _, cx| {
+                        let title = drag.title.clone();
+                        cx.new(|_| TabPreview(title))
+                    },
+                )
+                .drag_over::<DraggedConsole>(move |style, drag, _, cx| {
+                    drop_edge(style, drag.ix, ix, cx.theme().primary)
+                })
+                .on_drop(cx.listener(move |this, drag: &DraggedConsole, _, cx| {
+                    cx.stop_propagation();
+                    this.move_console(&drag.console, ix, cx);
+                }))
                 // Middle click closes the tab, as in a browser.
                 .on_mouse_up(
                     MouseButton::Middle,
@@ -2663,12 +2774,31 @@ impl Workspace {
                         .xsmall()
                         .ghost()
                         .icon(IconName::Close)
+                        .tooltip("Close tab")
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             this.close_tool(ix, window, cx);
                         })),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| this.activate_tool(ix, cx)))
+                .on_drag(
+                    DraggedTool {
+                        key: tool.key.clone(),
+                        ix,
+                        title: tool.title.clone(),
+                    },
+                    |drag, _, _, cx| {
+                        let title = drag.title.clone();
+                        cx.new(|_| TabPreview(title))
+                    },
+                )
+                .drag_over::<DraggedTool>(move |style, drag, _, cx| {
+                    drop_edge(style, drag.ix, ix, cx.theme().primary)
+                })
+                .on_drop(cx.listener(move |this, drag: &DraggedTool, _, cx| {
+                    cx.stop_propagation();
+                    this.move_tool(&drag.key, ix, cx);
+                }))
                 .on_mouse_up(
                     MouseButton::Middle,
                     cx.listener(move |this, _, window, cx| this.close_tool(ix, window, cx)),
@@ -2701,6 +2831,13 @@ impl Workspace {
                     .min_w_0()
                     .overflow_x_scroll()
                     .track_scroll(&self.tab_scroll)
+                    // Dropped after the last tab: move it to the end.
+                    .on_drop(cx.listener(|this, drag: &DraggedConsole, _, cx| {
+                        this.move_console(&drag.console, usize::MAX, cx);
+                    }))
+                    .on_drop(cx.listener(|this, drag: &DraggedTool, _, cx| {
+                        this.move_tool(&drag.key, usize::MAX, cx);
+                    }))
                     .children(tabs.map(|t| t.flex_shrink_0()))
                     .children(tool_tabs.map(|t| t.flex_shrink_0())),
             )
@@ -3362,7 +3499,7 @@ impl Render for Workspace {
             .into_any_element(),
             None => match self.active_console() {
                 Some(console) => crate::motion::tab_enter(
-                    SharedString::from(format!("tab-console-{}", self.active)),
+                    SharedString::from(format!("tab-console-{}", console.entity_id())),
                     div().size_full().child(AnyView::from(console.clone())),
                 )
                 .into_any_element(),
@@ -3388,6 +3525,28 @@ impl Render for Workspace {
                     c.update(cx, |c, cx| c.cancel(cx));
                 }
             }))
+            .on_action(cx.listener(|this, _: &CommitTransaction, window, cx| {
+                if let Some(c) = this.shown_console().cloned() {
+                    c.update(cx, |c, cx| c.end_transaction_by_key(true, window, cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &RollbackTransaction, window, cx| {
+                if let Some(c) = this.shown_console().cloned() {
+                    c.update(cx, |c, cx| c.end_transaction_by_key(false, window, cx));
+                }
+            }))
+            // Only reached from the menu or the palette, when no text field has
+            // the focus: the shortcuts act on the focused field itself.
+            .on_action(cx.listener(|this, _: &Undo, window, cx| {
+                if let Some(c) = this.shown_console().cloned() {
+                    c.update(cx, |c, cx| c.dispatch_to_editor(Box::new(Undo), window, cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Redo, window, cx| {
+                if let Some(c) = this.shown_console().cloned() {
+                    c.update(cx, |c, cx| c.dispatch_to_editor(Box::new(Redo), window, cx));
+                }
+            }))
             .on_action(cx.listener(|this, _: &FocusExplorerSearch, window, cx| {
                 this.explorer
                     .update(cx, |explorer, cx| explorer.focus_search(window, cx))
@@ -3410,6 +3569,8 @@ impl Render for Workspace {
                     None => this.close_console(this.active, window, cx),
                 },
             ))
+            .on_action(cx.listener(|this, _: &MoveTabLeft, _, cx| this.move_active_tab(false, cx)))
+            .on_action(cx.listener(|this, _: &MoveTabRight, _, cx| this.move_active_tab(true, cx)))
             .on_action(cx.listener(|this, _: &FormatSql, window, cx| {
                 if let Some(c) = this.active_console().cloned() {
                     c.update(cx, |c, cx| c.format_sql(window, cx));
@@ -3702,5 +3863,70 @@ mod menu_action_tests {
             );
         })
         .unwrap();
+    }
+    #[gpui_kit::test]
+    fn tabs_are_reordered_by_dragging_and_by_keyboard(cx: &mut TestAppContext) {
+        let _serial = crate::test_support::serial();
+        let (handle, ws) = open(cx);
+        cx.update_window(handle.into(), |_, window, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.consoles.clear();
+                for title in ["a", "b", "c"] {
+                    ws.add_console(Some(title.into()), "", None, window, cx);
+                }
+                ws.activate(1, cx);
+            });
+            let focus = ws.read(cx).focus.clone();
+            focus.focus(window, cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        // The tabs in order, with the shown one last.
+        let state = |cx: &mut TestAppContext| {
+            cx.read_entity(&ws, |ws, cx| {
+                let saved = ws.saved_consoles(cx);
+                let titles: Vec<_> = saved.consoles.iter().map(|c| c.title.clone()).collect();
+                format!("{} {}", titles.concat(), titles[saved.active])
+            })
+        };
+        // On the title of tab `ix`: just left of its close button.
+        let title_at = |window: &gpui_kit::Window, ix: usize| {
+            let close = window.find(("close-console", ix)).bounds();
+            gpui_kit::point(close.left() - px(20.), close.center().y)
+        };
+        let drag = |cx: &mut TestAppContext, from: usize, to: usize| {
+            cx.update_window(handle.into(), |_, window, cx| {
+                let (from, to) = (title_at(window, from), title_at(window, to));
+                window.drag(from, to, cx);
+                window.render_frame(cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        assert_eq!(state(cx), "abc b");
+        drag(cx, 0, 2);
+        assert_eq!(state(cx), "bca b", "to the right, the shown tab stays");
+        drag(cx, 2, 0);
+        assert_eq!(state(cx), "abc b", "and back to the left");
+
+        // Dropped on the empty strip after the last tab.
+        cx.update_window(handle.into(), |_, window, cx| {
+            let from = title_at(window, 0);
+            let to = title_at(window, 2) + gpui_kit::point(px(100.), px(0.));
+            window.drag(from, to, cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(state(cx), "bca b", "to the end");
+
+        dispatch(cx, handle, crate::MoveTabRight);
+        assert_eq!(state(cx), "cba b");
+        for _ in 0..3 {
+            dispatch(cx, handle, crate::MoveTabRight);
+        }
+        assert_eq!(state(cx), "cab b", "stops at the end");
+        dispatch(cx, handle, crate::MoveTabLeft);
+        assert_eq!(state(cx), "cba b");
     }
 }

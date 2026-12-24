@@ -28,6 +28,7 @@ use rowlens_core::Product;
 use rowlens_import::{Import, Located, Origin, Scan, Source as App};
 
 use crate::connections::{Connections, environment_tag};
+use crate::pointer::PointerExt as _;
 use crate::runtime;
 
 pub struct ImportView {
@@ -626,10 +627,12 @@ impl ImportView {
                             .child(
                                 Button::new("search-again")
                                     .cursor_pointer()
-                                    .xsmall()
+                                    .small()
                                     .ghost()
+                                    .icon(crate::icons::REFRESH)
                                     .label("Search again")
                                     .disabled(self.scan.is_none())
+                                    .pointer_if(self.scan.is_some())
                                     .on_click(cx.listener(|this, _, _, cx| this.start_search(cx))),
                             ),
                     )
@@ -800,16 +803,18 @@ impl ImportView {
                     .child(
                         Button::new("select-all")
                             .cursor_pointer()
-                            .xsmall()
+                            .small()
                             .ghost()
+                            .icon(crate::icons::SELECT_ALL)
                             .label("Select all")
                             .on_click(cx.listener(|this, _, _, cx| this.set_all(true, cx))),
                     )
                     .child(
                         Button::new("select-none")
                             .cursor_pointer()
-                            .xsmall()
+                            .small()
                             .ghost()
+                            .icon(crate::icons::SELECT_NONE)
                             .label("Select none")
                             .on_click(cx.listener(|this, _, _, cx| this.set_all(false, cx))),
                     ),

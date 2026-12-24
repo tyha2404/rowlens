@@ -3053,6 +3053,7 @@ impl ResultsPanel {
                         .small()
                         .ghost()
                         .icon(IconName::ChevronLeft)
+                        .tooltip("Previous page")
                         .disabled(page == 0)
                         .pointer_if(!(page == 0))
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -3072,6 +3073,7 @@ impl ResultsPanel {
                         .small()
                         .ghost()
                         .icon(IconName::ChevronRight)
+                        .tooltip("Next page")
                         .disabled(last)
                         .pointer_if(!last)
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -3737,7 +3739,7 @@ impl ResultsPanel {
                         div()
                             .min_w_0()
                             .when(is_info, |this| this.text_color(theme.muted_foreground))
-                            .child(entry.text.clone()),
+                            .child(log_text(entry_ix, 0, entry.text.clone())),
                     )
                     .when(!status.is_empty(), |this| {
                         this.child(
@@ -3749,13 +3751,28 @@ impl ResultsPanel {
                                 .when(is_running, |row| {
                                     row.child(Spinner::new().xsmall().color(theme.primary))
                                 })
-                                .child(div().flex_1().min_w_0().text_color(color).child(status)),
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_color(color)
+                                        .child(log_text(entry_ix, 1, status)),
+                                ),
                         )
                     });
                 crate::motion::log_enter(SharedString::from(format!("log-{run}-{entry_ix}")), line)
                     .into_any_element()
             }))
     }
+}
+
+/// Text of the Output log, selectable with the mouse (`Ctrl+C` copies it).
+/// `part` is 0 for the statement and 1 for its outcome.
+fn log_text(entry: usize, part: usize, text: impl Into<SharedString>) -> impl IntoElement {
+    let order = entry * 2 + part;
+    div().cursor_text().child(
+        gpui_kit::base::SelectableText::new(("log-text", order), text).document_order(order as u64),
+    )
 }
 
 /// Stage a value for a cell of an existing or new row.

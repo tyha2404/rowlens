@@ -1140,6 +1140,42 @@ impl ConsoleTab {
         self.run_tx_control("ROLLBACK", window, cx);
     }
 
+    /// Commit or roll back from a shortcut or the menu, where nothing is
+    /// greyed out: say why when there is nothing to end.
+    pub fn end_transaction_by_key(
+        &mut self,
+        commit: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let why = if self.running.is_some() {
+            "Wait for the running statement, or cancel it, first."
+        } else if !self.in_transaction {
+            "There is no open transaction to commit or roll back."
+        } else if commit {
+            return self.commit(window, cx);
+        } else {
+            return self.rollback(window, cx);
+        };
+        window.push_notification(Notification::info(why), cx);
+    }
+
+    /// Focus the SQL editor and send it `action`. Does nothing in a data
+    /// view, whose SQL is generated, or when the editor already had its turn.
+    pub fn dispatch_to_editor(
+        &mut self,
+        action: Box<dyn Action>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let focused = self.editor.read(cx).focus_handle(cx).is_focused(window);
+        if self.table_view.is_some() || focused {
+            return;
+        }
+        self.focus_editor(window, cx);
+        window.dispatch_action(action, cx);
+    }
+
     /// COMMIT / ROLLBACK from the buttons: logged in Output, the result grids
     /// (and any edits staged on them) stay.
     fn run_tx_control(&mut self, sql: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -2176,6 +2212,7 @@ impl ConsoleTab {
                             .ghost()
                             .icon(IconName::Check)
                             .label("Commit")
+                            .tooltip(concat!("Commit (", crate::primary_label!("Alt+Enter"), ")"))
                             .disabled(!self.in_transaction || running)
                             .pointer_if(!(!self.in_transaction || running))
                             .on_click(cx.listener(|this, _, window, cx| this.commit(window, cx))),
@@ -2187,6 +2224,11 @@ impl ConsoleTab {
                             .ghost()
                             .icon(IconName::Undo2)
                             .label("Rollback")
+                            .tooltip(concat!(
+                                "Rollback (",
+                                crate::primary_label!("Alt+Backspace"),
+                                ")"
+                            ))
                             .disabled(!self.in_transaction || running)
                             .pointer_if(!(!self.in_transaction || running))
                             .on_click(cx.listener(|this, _, window, cx| this.rollback(window, cx))),

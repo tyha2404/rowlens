@@ -39,15 +39,34 @@ pub(crate) fn confirm_production(
         // updates that panel again (calling it now would panic).
         return window.defer(cx, move |window, cx| on_ok(window, cx));
     }
+    confirm_write(
+        window,
+        cx,
+        "Write to PRODUCTION?".into(),
+        description,
+        "Run",
+        on_ok,
+    );
+}
+
+/// Ask before something that changes or deletes data.
+pub(crate) fn confirm_write(
+    window: &mut Window,
+    cx: &mut App,
+    title: SharedString,
+    description: String,
+    ok: &'static str,
+    on_ok: impl Fn(&mut Window, &mut App) + 'static,
+) {
     let on_ok = std::rc::Rc::new(on_ok);
     window.open_alert_dialog(cx, move |alert, _, _| {
         let on_ok = on_ok.clone();
         alert
             .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
-            .title("Write to PRODUCTION?")
+            .title(title.clone())
             .description(description.clone())
             .show_cancel(true)
-            .ok_text("Run")
+            .ok_text(ok)
             .on_ok(move |_, window, cx| {
                 on_ok(window, cx);
                 true
@@ -102,14 +121,6 @@ pub(crate) async fn run_script(
         query(&*conn, "COMMIT").await?;
     }
     Ok(statements.len())
-}
-
-/// Build select choices for saved presets of `kind`.
-pub(crate) fn preset_choices(kind: &str) -> Vec<crate::connection_manager::Choice<String>> {
-    presets::list(kind)
-        .into_iter()
-        .map(|n| crate::connection_manager::Choice::new(n.clone(), n))
-        .collect()
 }
 
 /// Read a non-empty trimmed path from a text input field.

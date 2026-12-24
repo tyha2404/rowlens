@@ -30,7 +30,7 @@ use rowlens_core::DriverKind;
 use rowlens_meta::Partitioning;
 use rowlens_sql::TableMeta;
 
-use crate::connections::{environment_color, environment_tag};
+use crate::connections::{ENVIRONMENT_TAG_WIDTH, environment_color, environment_tag};
 use crate::icons;
 use crate::metadata::{MetaStatus, Metadata, ObjectsState};
 use crate::objects::{
@@ -306,8 +306,13 @@ fn node_id(tag: char, parts: &[&str]) -> String {
 impl Explorer {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let tree = cx.new(|cx| TreeState::new(cx));
-        let search =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Search tables, databases…"));
+        let search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(concat!(
+                "Search… (",
+                crate::primary_label!("K"),
+                ")"
+            ))
+        });
         let subscriptions = vec![
             crate::live_input::on_text_change(&search, window, cx, |this, input, _, cx| {
                 this.rebuild(cx);
@@ -2094,6 +2099,7 @@ impl Explorer {
                     .max_w(px(200.))
                     .child(
                         Button::new("explorer-empty-new")
+                            .cursor_pointer()
                             .small()
                             .primary()
                             .w_full()
@@ -2107,6 +2113,7 @@ impl Explorer {
                     )
                     .child(
                         Button::new("explorer-empty-import")
+                            .cursor_pointer()
                             .small()
                             .ghost()
                             .w_full()
@@ -2259,8 +2266,9 @@ fn active_bar(color: Hsla) -> Div {
 
 /// Buttons shown over the right end of a row while it is hovered. They sit
 /// on the row's own hover colour, so they cover the badges under them
-/// instead of taking room from the name.
-fn hover_actions(selected: bool, buttons: Vec<Button>, cx: &App) -> Div {
+/// instead of taking room from the name. `keep` is the room left free at the
+/// right end, for a badge that must stay readable.
+fn hover_actions(selected: bool, keep: Pixels, buttons: Vec<Button>, cx: &App) -> Div {
     let theme = cx.theme();
     let tint = match (selected, theme.list.active_highlight) {
         (true, true) => theme.list_active,
@@ -2271,8 +2279,8 @@ fn hover_actions(selected: bool, buttons: Vec<Button>, cx: &App) -> Div {
         .absolute()
         .top_0()
         .bottom_0()
-        .right_0()
-        .rounded_r_md()
+        .right(keep)
+        .when(keep == px(0.), |this| this.rounded_r_md())
         .invisible()
         .group_hover("explorer-row", |s| s.visible())
         .bg(theme.background)
@@ -2281,7 +2289,7 @@ fn hover_actions(selected: bool, buttons: Vec<Button>, cx: &App) -> Div {
                 .h_full()
                 .px_1()
                 .gap_0p5()
-                .rounded_r_md()
+                .when(keep == px(0.), |this| this.rounded_r_md())
                 .bg(tint)
                 .children(buttons),
         )
@@ -2718,7 +2726,7 @@ impl Render for Explorer {
                                     .when(is_hit, |this| this.child(key_hint("↵", cx))),
                             ))
                             .when(!actions.is_empty(), |this| {
-                                this.child(hover_actions(item_selected, actions, cx))
+                                this.child(hover_actions(item_selected, px(0.), actions, cx))
                             })
                             .when_some(target, |this, (conn_id, database, schema, table)| {
                                 this.cursor_pointer().on_click(move |event, window, cx| {
@@ -3045,7 +3053,13 @@ fn render_connection_row(
                 .children(environment_tag(slot.config.environment, cx)),
         )
         .when(!actions.is_empty(), |this| {
-            this.child(hover_actions(item_selected, actions, cx))
+            // The environment badge (its width, a gap and the row's padding)
+            // stays visible: it says where the buttons would act.
+            let keep = match environment_color(slot.config.environment, cx) {
+                Some(_) => px(ENVIRONMENT_TAG_WIDTH + 12.),
+                None => px(0.),
+            };
+            this.child(hover_actions(item_selected, keep, actions, cx))
         })
         .on_click(move |event, _, cx| {
             let cid = cid_click.clone();

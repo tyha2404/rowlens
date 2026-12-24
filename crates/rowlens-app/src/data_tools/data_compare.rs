@@ -5,16 +5,13 @@
 //! memory stays bounded whatever the table size: only differing rows are
 //! kept, up to the detail cap; beyond it the differences are still counted.
 
-use crate::pointer::PointerExt as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Editor, EditorState, Input, InputState};
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, h_flex, v_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rowlens_compare::{CompareProgress, DataDiff, DiffCounts, compare_streams, ordered_select};
@@ -25,6 +22,7 @@ use rowlens_meta::{Table, primary_key_columns, qual_name};
 use super::endpoint::{EndpointPicker, Resolved, grid, save_text};
 use super::logic::{changed_cells, parse_key_columns, sync_script};
 use crate::runtime;
+use crate::tool_ui::{self, Tone};
 use crate::tools::{ToolContext, ToolEvent};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,7 +84,7 @@ impl DataComparePanel {
                     .default_value(value.to_owned())
             })
         };
-        let keys = field("key: primary key", "", window, cx);
+        let keys = field("default: primary key", "", window, cx);
         let cap = field("detail cap", "100000", window, cx);
         let file = field("file path (or pick on Save)", "", window, cx);
         let script = cx.new(|cx| {
@@ -156,7 +154,12 @@ impl DataComparePanel {
         }
         let cap: usize = match self.cap.read(cx).value().trim().parse() {
             Ok(n) if n > 0 => n,
-            _ => return self.fail("The detail cap must be a positive number.".into(), cx),
+            _ => {
+                return self.fail(
+                    "The number of rows listed must be a positive number.".into(),
+                    cx,
+                );
+            }
         };
         let keys_text = self.keys.read(cx).value().to_string();
         let target_dialect = tgt.0.dialect();
@@ -371,13 +374,12 @@ fn key_types(table: &Table, keys: &[String]) -> Vec<(String, String)> {
 
 impl Render for DataComparePanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
         let busy = self.busy();
-        let (status, color) = match &self.status {
+        let (status, tone) = match &self.status {
             Status::Idle => (
                 "Pick the two tables; rows are matched by key. The script makes the target equal to the source."
                     .to_string(),
-                theme.muted_foreground,
+                Tone::Muted,
             ),
             Status::Busy(s) => (
                 match (&self.progress, self.started) {
@@ -393,10 +395,10 @@ impl Render for DataComparePanel {
                     }
                     _ => s.clone(),
                 },
-                theme.muted_foreground,
+                Tone::Muted,
             ),
-            Status::Info(s) => (s.clone(), theme.success),
-            Status::Error(s) => (s.clone(), theme.danger),
+            Status::Info(s) => (s.clone(), Tone::Good),
+            Status::Error(s) => (s.clone(), Tone::Bad),
         };
         let counts = self.outcome.as_ref().map(|o| {
             (
@@ -476,126 +478,124 @@ impl Render for DataComparePanel {
                     cx,
                 ))
         });
-        let src_row = self.source.render("Source", cx);
-        let tgt_row = self.target.render("Target", cx);
-        v_flex()
-            .size_full()
-            .bg(theme.background)
-            .child(
-                v_flex()
-                    .gap_1()
-                    .px_3()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .child(src_row)
-                    .child(tgt_row)
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(div().w(px(56.)))
-                            .child(div().w(px(240.)).child(Input::new(&self.keys).small()))
-                            .child(div().text_sm().child("Detail cap"))
-                            .child(crate::pick::dropdown(
+        let stopping = self.progress.as_ref().is_some_and(|p| p.cancelled());
+        let result = self.outcome.is_some().then(|| {
+            tool_ui::list_box("dc-result", cx)
+                .overflow_hidden()
+                .child(self.render_grid(cx))
+        });
+        let script = self.outcome.is_some().then(|| {
+            v_flex()
+                .h(px(200.))
+                .flex_none()
+                .gap_2()
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(tool_ui::heading("Sync script (target dialect)"))
+                        .child(div().flex_1())
+                        .child(div().w(px(260.)).child(Input::new(&self.file).small()))
+                        .child(
+                            Button::new("dc-save")
+                                .cursor_pointer()
+                                .small()
+                                .icon(crate::icons::SAVE_SCRIPT)
+                                .label("Save script…")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    let text = this.script.read(cx).value().to_string();
+                                    save_text(this.file_path(cx), "sync.sql", text, window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("dc-console")
+                                .cursor_pointer()
+                                .small()
+                                .icon(crate::icons::TO_CONSOLE)
+                                .label("Open in console")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let sql = this.script.read(cx).value().to_string();
+                                    cx.emit(ToolEvent::OpenInConsole {
+                                        title: Some("Data sync".into()),
+                                        sql,
+                                        run: false,
+                                        target: this.target.console_target(cx),
+                                    });
+                                })),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .child(Editor::new(&self.script).h_full()),
+                )
+        });
+        let footer = tool_ui::footer(cx).child(
+            tool_ui::status_row(status, tone, cx)
+                .when(busy, |this| {
+                    this.child(
+                        tool_ui::stop_button("dc-cancel", stopping)
+                            .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
+                    )
+                })
+                .when(!busy, |this| {
+                    this.child(
+                        Button::new("dc-compare")
+                            .cursor_pointer()
+                            .small()
+                            .primary()
+                            .icon(crate::icons::COMPARE)
+                            .label("Compare")
+                            .on_click(cx.listener(|this, _, window, cx| this.compare(window, cx))),
+                    )
+                }),
+        );
+        tool_ui::page(
+            tool_ui::content()
+                .child(tool_ui::heading("Compare the rows of two tables"))
+                .child(tool_ui::sides(
+                    self.source.side("Source", cx),
+                    self.target.side("Target", cx),
+                    cx,
+                ))
+                .child(
+                    tool_ui::options()
+                        .child(tool_ui::field(
+                            "Key columns",
+                            div().w(px(240.)).child(Input::new(&self.keys).small()),
+                            cx,
+                        ))
+                        .child(tool_ui::field(
+                            "Rows listed at most",
+                            crate::pick::dropdown(
                                 "dc-cap-pick",
                                 &self.cap,
-                                90.,
+                                160.,
                                 "Most differing rows listed in detail",
                                 crate::pick::fixed(&["1000", "10000", "100000", "1000000"]),
                                 cx,
-                            ))
-                            .child(
-                                Button::new("dc-compare")
-                                    .cursor_pointer()
-                                    .small()
-                                    .primary()
-                                    .icon(crate::icons::COMPARE)
-                                    .label("Compare")
-                                    .disabled(busy)
-                                    .pointer_if(!busy)
-                                    .on_click(
-                                        cx.listener(|this, _, window, cx| this.compare(window, cx)),
-                                    ),
-                            )
-                            .child(
-                                Button::new("dc-cancel")
-                                    .cursor_pointer()
-                                    .small()
-                                    .icon(crate::icons::STOP)
-                                    .label("Cancel")
-                                    .disabled(!busy)
-                                    .pointer_if(busy)
-                                    .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
                             ),
-                    )
-                    .child(div().text_sm().text_color(color).child(status))
-                    .when_some(info, |this, i| {
-                        this.child(div().text_xs().text_color(theme.muted_foreground).child(i))
-                    }),
-            )
-            .when_some(tabs, |this, tabs| {
-                this.child(div().px_3().py_1().child(tabs))
-            })
-            .child(div().flex_1().min_h_0().px_2().child(self.render_grid(cx)))
-            .child(
-                v_flex()
-                    .h(px(220.))
-                    .flex_none()
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .px_3()
-                            .py_1()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_semibold()
-                                    .child("Sync script (target dialect)"),
-                            )
-                            .child(div().flex_1())
-                            .child(div().w(px(260.)).child(Input::new(&self.file).small()))
-                            .child(
-                                Button::new("dc-save")
-                                    .cursor_pointer()
-                                    .small()
-                                    .icon(crate::icons::SAVE_SCRIPT)
-                                    .label("Save script…")
-                                    .disabled(self.outcome.is_none())
-                                    .pointer_if(!(self.outcome.is_none()))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        let text = this.script.read(cx).value().to_string();
-                                        save_text(this.file_path(cx), "sync.sql", text, window, cx);
-                                    })),
-                            )
-                            .child(
-                                Button::new("dc-console")
-                                    .cursor_pointer()
-                                    .small()
-                                    .icon(crate::icons::TO_CONSOLE)
-                                    .label("Open in console")
-                                    .disabled(self.outcome.is_none())
-                                    .pointer_if(!(self.outcome.is_none()))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let sql = this.script.read(cx).value().to_string();
-                                        cx.emit(ToolEvent::OpenInConsole {
-                                            title: Some("Data sync".into()),
-                                            sql,
-                                            run: false,
-                                            target: this.target.console_target(cx),
-                                        });
-                                    })),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .px_2()
-                            .pb_2()
-                            .child(Editor::new(&self.script).h_full()),
-                    ),
-            )
+                            cx,
+                        )),
+                )
+                .children(tabs)
+                .children(info.map(|i| {
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(i)
+                }))
+                .children(result)
+                .children(script)
+                .when(self.outcome.is_none(), |this| {
+                    this.child(tool_ui::empty_result(
+                        "The rows that differ show here after Compare, with the script that \
+                         makes the target equal to the source.",
+                        cx,
+                    ))
+                }),
+            footer,
+            cx,
+        )
     }
 }

@@ -39,7 +39,6 @@ pub const SELECT_NONE: IconName = IconName::ListX;
 
 // ----- files and data movement ------------------------------------------------
 pub const BROWSE: IconName = IconName::FolderOpen;
-pub const OPEN_FILE: IconName = IconName::FolderOpen;
 pub const IMPORT: IconName = IconName::FileInput;
 pub const EXPORT: IconName = IconName::FileOutput;
 pub const SAVE_SCRIPT: IconName = IconName::FileCode;

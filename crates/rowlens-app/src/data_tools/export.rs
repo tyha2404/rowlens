@@ -4,26 +4,23 @@
 //! and format options (delimiter, header, NULL text, gzip, SQL table name).
 
 use crate::pick;
-use crate::pointer::PointerExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Editor, EditorState, Input, InputState};
 use gpui_kit::component::select::{SearchableVec, SelectEvent, SelectState};
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, StyledExt as _, h_flex, v_flex,
-};
+use gpui_kit::component::{IndexPath, Sizable as _};
 use gpui_kit::*;
-use rowlens_core::Error;
+use rowlens_core::{DriverKind, Error};
 use rowlens_export::{Format, Options};
 use rowlens_transfer::{DriverSource, ExportSink, TransferOptions, run_transfer};
 
 use super::endpoint::{Progress, Tracked, current_defaults};
 use crate::connection_manager::Choice;
 use crate::runtime;
+use crate::tool_ui::{self, Tone};
 use crate::tools::{ToolContext, ToolEvent};
 
 /// Rows fetched and written per batch.
@@ -380,150 +377,157 @@ impl ExportPanel {
 
 impl Render for ExportPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
         let busy = self.busy();
         let format = self.selected_format(cx);
         let rows = self.progress.as_ref().map_or(0, Progress::rows);
-        let (status, color) = match &self.status {
+        let (status, tone) = match &self.status {
             Status::Idle => (
                 "Every row of the statement is exported (re-run on a new session), streamed to the file."
                     .to_string(),
-                theme.muted_foreground,
+                Tone::Muted,
             ),
             Status::Busy => {
                 let secs = self.started.map_or(0.0, |s| s.elapsed().as_secs_f64());
                 let rate = if secs > 0.0 { rows as f64 / secs } else { 0.0 };
                 (
                     format!("Exporting… {} written · {secs:.0} s · {rate:.0} rows/s", crate::results::plural(rows, "row")),
-                    theme.muted_foreground,
+                    Tone::Muted,
                 )
             }
-            Status::Done(s) => (s.clone(), theme.success),
-            Status::Error(s) => (s.clone(), theme.danger),
+            Status::Done(s) => (s.clone(), Tone::Good),
+            Status::Error(s) => (s.clone(), Tone::Bad),
         };
-        let label = |t: &'static str| div().text_sm().child(t);
         let delimited = matches!(format, Format::Csv | Format::Tsv);
         let sql_format = matches!(format, Format::SqlInsert | Format::SqlUpsert);
-        v_flex()
-            .size_full()
-            .bg(theme.background)
-            .child(
-                v_flex()
-                    .gap_1()
-                    .px_3()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(div().w(px(70.)).text_sm().font_semibold().child("Source"))
-                            .child(div().w(px(240.)).text_sm().truncate().child(format!(
-                                "Current: {}",
-                                self.ctx.source.display_name()
-                            )))
-                            .child(label("Database"))
-                            .child(pick::dropdown("exp-db-pick", &self.database, 150., "Pick a database", pick::databases(&self.ctx), cx)),
+        let stopping = self.progress.as_ref().is_some_and(Progress::cancelled);
+        let source = tool_ui::side("Export from", Some(self.ctx.source.environment), cx)
+            .child(tool_ui::fixed_connection(
+                self.ctx.source.display_name(),
+                cx,
+            ))
+            .when(self.ctx.kind() != DriverKind::Sqlite, |this| {
+                this.child(tool_ui::field(
+                    "Database",
+                    pick::dropdown(
+                        "exp-db-pick",
+                        &self.database,
+                        150.,
+                        "Pick a database",
+                        pick::databases(&self.ctx),
+                        cx,
                     )
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(div().w(px(70.)).text_sm().font_semibold().child("Format"))
-                            .child(div().w(px(crate::pick::SELECT_SHORT_WIDTH)).child(crate::pick::select(&self.format)))
-                            .child(
-                                Checkbox::new("exp-header").cursor_pointer().small()
-                                    .label("Header")
-                                    .checked(self.header)
-                                    .disabled(!delimited && format != Format::Xlsx).pointer_if(!(!delimited && format != Format::Xlsx))
-                                    .on_click(cx.listener(|this, v: &bool, _, cx| {
-                                        this.header = *v;
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(label("Delimiter"))
-                            .child(if format == Format::Csv {
-                                pick::dropdown("exp-delim-pick", &self.delimiter, 72., "Pick a delimiter", pick::labeled(pick::DELIMITERS), cx)
-                            } else {
-                                div().w(px(72.)).child(Input::new(&self.delimiter).small().disabled(true))
-                            })
-                            .child(label("NULL as"))
-                            .child(if delimited {
-                                pick::dropdown_empty("exp-null-pick", &self.null_text, 100., "How NULL is written", pick::labeled(pick::NULL_TEXTS), "(empty)", cx)
-                            } else {
-                                div().w(px(100.)).child(Input::new(&self.null_text).small().disabled(true))
-                            })
-                            .child(
-                                Checkbox::new("exp-gzip").cursor_pointer().small()
-                                    .label("gzip (.gz)")
-                                    .checked(self.gzip)
-                                    .disabled(format == Format::Xlsx).pointer_if(!(format == Format::Xlsx))
-                                    .on_click(cx.listener(|this, v: &bool, window, cx| {
-                                        this.gzip = *v;
-                                        let f = this.selected_format(cx);
-                                        this.update_extension(f, window, cx);
-                                    })),
-                            )
-                            // Only SQL output names a table: hide it otherwise.
-                            .when(sql_format, |this| {
-                                this.child(label("SQL table")).child(
-                                    div().w(px(150.)).child(Input::new(&self.table).small()),
-                                )
-                            }),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(div().w(px(70.)).text_sm().font_semibold().child("File"))
-                            .child(div().w(px(520.)).child(Input::new(&self.path).small()))
-                            .child(
-                                Button::new("exp-browse").cursor_pointer()
-                                    .small()
-                                    .ghost()
-                                    .icon(crate::icons::BROWSE)
-                                    .label("Browse…")
-                                    .on_click(cx.listener(|this, _, window, cx| this.browse(window, cx))),
-                            )
-                            .child(
-                                Button::new("exp-run").cursor_pointer()
-                                    .small()
-                                    .primary()
-                                    .icon(crate::icons::EXPORT)
-                                    .label("Export all rows")
-                                    .disabled(busy).pointer_if(!busy)
-                                    .on_click(cx.listener(|this, _, window, cx| this.run(window, cx))),
-                            )
-                            .child(
-                                Button::new("exp-cancel").cursor_pointer()
-                                    .small()
-                                    .icon(crate::icons::STOP)
-                                    .label("Cancel")
-                                    .disabled(!busy).pointer_if(busy)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        if let Some(p) = &this.progress {
-                                            p.cancel();
-                                        }
-                                        cx.notify();
-                                    })),
-                            ),
-                    )
-                    .child(div().text_sm().text_color(color).child(status))
-                    .child(div().text_xs().text_color(theme.muted_foreground).child(
-                        if format == Format::Xlsx {
-                            "Excel: written in constant-memory mode; a new sheet starts every 1,048,576 rows."
-                        } else {
-                            "Memory stays bounded: rows are fetched and written in batches of 5,000."
+                    .w_full(),
+                    cx,
+                ))
+            });
+        let target = tool_ui::side("Save to", None, cx)
+            .child(tool_ui::file_field(
+                "File",
+                &self.path,
+                tool_ui::browse_button("exp-browse")
+                    .on_click(cx.listener(|this, _, window, cx| this.browse(window, cx))),
+                cx,
+            ))
+            .child(tool_ui::field("Format", pick::select(&self.format), cx));
+        // Only the options the chosen format has.
+        let options = tool_ui::options()
+            .when(format == Format::Csv, |this| {
+                this.child(tool_ui::field(
+                    "Delimiter",
+                    pick::dropdown(
+                        "exp-delim-pick",
+                        &self.delimiter,
+                        160.,
+                        "Pick a delimiter",
+                        pick::labeled(pick::DELIMITERS),
+                        cx,
+                    ),
+                    cx,
+                ))
+            })
+            .when(delimited, |this| {
+                this.child(tool_ui::field(
+                    "NULL as",
+                    pick::dropdown_empty(
+                        "exp-null-pick",
+                        &self.null_text,
+                        160.,
+                        "How NULL is written",
+                        pick::labeled(pick::NULL_TEXTS),
+                        "(empty)",
+                        cx,
+                    ),
+                    cx,
+                ))
+            })
+            .when(sql_format, |this| {
+                this.child(tool_ui::field(
+                    "Table name in the SQL",
+                    div().w(px(240.)).child(Input::new(&self.table).small()),
+                    cx,
+                ))
+            })
+            .when(delimited || format == Format::Xlsx, |this| {
+                this.child(
+                    tool_ui::check("exp-header", "Header row", self.header).on_click(cx.listener(
+                        |this, v: &bool, _, cx| {
+                            this.header = *v;
+                            cx.notify();
                         },
                     )),
-            )
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .p_2()
-                    .gap_1()
-                    .child(div().text_sm().font_semibold().child("Statement"))
-                    .child(div().flex_1().min_h_0().child(Editor::new(&self.sql).h_full())),
-            )
+                )
+            })
+            .when(format != Format::Xlsx, |this| {
+                this.child(
+                    tool_ui::check("exp-gzip", "gzip (.gz)", self.gzip).on_click(cx.listener(
+                        |this, v: &bool, window, cx| {
+                            this.gzip = *v;
+                            let f = this.selected_format(cx);
+                            this.update_extension(f, window, cx);
+                        },
+                    )),
+                )
+            });
+        let footer =
+            tool_ui::footer(cx).child(
+                tool_ui::status_row(status, tone, cx)
+                    .when(busy, |this| {
+                        this.child(tool_ui::stop_button("exp-cancel", stopping).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                if let Some(p) = &this.progress {
+                                    p.cancel();
+                                }
+                                cx.notify();
+                            }),
+                        ))
+                    })
+                    .when(!busy, |this| {
+                        this.child(
+                            Button::new("exp-run")
+                                .cursor_pointer()
+                                .small()
+                                .primary()
+                                .icon(crate::icons::EXPORT)
+                                .label("Export all rows")
+                                .on_click(cx.listener(|this, _, window, cx| this.run(window, cx))),
+                        )
+                    }),
+            );
+        tool_ui::page(
+            tool_ui::content()
+                .child(tool_ui::heading("Export every row to a file"))
+                .child(tool_ui::sides(source, target, cx))
+                .child(options)
+                .child(tool_ui::heading("Statement"))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .child(Editor::new(&self.sql).h_full()),
+                ),
+            footer,
+            cx,
+        )
     }
 }
 

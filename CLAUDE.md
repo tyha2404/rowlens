@@ -62,6 +62,10 @@ The Cargo workspace is in `crates/`. Library crates hold the pure logic and have
 
 Every `Button`, `Input`, `Select` and `Checkbox` uses `.small()`, so controls share one height across the app. The only exception is an icon-only button inside a dense row (a tab's close ×, a tree or grid row action), which uses `.xsmall()` so the row does not grow.
 
+### Tool tab layout
+
+Tool tabs that take settings and then run something (transfer, import, export, compare, dump, restore) are built from `tool_ui.rs`: heading, `sides` (from → to), `options`, content, and a `footer` with the status on the left and the main button last on the right. Do not restyle these parts in a single tool. Views that are mostly an editor or a canvas (DDL, SQL Diff, ER diagram, table designer) keep a toolbar on top instead.
+
 ### Threading model
 
 Drivers run on a dedicated Tokio runtime, and the UI runs on GPUI's main-thread executor. UI code must not block:

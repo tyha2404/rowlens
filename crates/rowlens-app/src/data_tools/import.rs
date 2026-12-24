@@ -3,7 +3,7 @@
 //! conversion (or a new table with inferred types) → batched import with
 //! progress: append, truncate first or upsert by key; stop at the first bad
 //! row (all or nothing) or skip bad rows (listed with row number and reason,
-//! savable as CSV). Configurations can be saved as presets and re-run.
+//! savable as CSV). Configurations can be saved as presets.
 
 use crate::pick;
 use crate::pointer::PointerExt as _;
@@ -11,11 +11,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Editor, EditorState, Input, InputState};
 use gpui_kit::component::select::{SearchableVec, SelectState};
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, StyledExt as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -32,6 +31,7 @@ use super::logic::{Inferred, auto_map, create_table_sql, infer_types, normalize_
 use super::presets::{self, ImportPreset, MappedColumn};
 use crate::connection_manager::Choice;
 use crate::runtime;
+use crate::tool_ui::{self, Tone};
 use crate::tools::{ToolContext, ToolEvent};
 
 const PREVIEW_ROWS: usize = 100;
@@ -133,12 +133,11 @@ pub struct ImportPanel {
     batch: Entity<InputState>,
     keys: Entity<InputState>,
     preset_name: Entity<InputState>,
-    preset: Entity<SelectState<SearchableVec<Choice<String>>>>,
     create: bool,
     mode: Mode,
     skip_bad: bool,
-    /// Batch size and presets stay folded away until asked for.
-    advanced: bool,
+    /// Batch size stays folded away until asked for.
+    more_options: bool,
     ddl: Entity<EditorState>,
     file_columns: Vec<String>,
     preview: Vec<Row>,
@@ -147,7 +146,7 @@ pub struct ImportPanel {
     mapping: Vec<(MapSelect, ConvSelect)>,
     /// Mapping of a loaded preset, applied once the columns are known.
     pending_mapping: Option<Vec<MappedColumn>>,
-    /// Run as soon as a loaded preset's columns are known.
+    /// Run as soon as the file's and the table's columns are known.
     run_when_ready: bool,
     status: Status,
     progress: Option<Progress>,
@@ -212,7 +211,6 @@ impl ImportPanel {
             cx,
         );
         let sheet = select(Vec::new(), 0, window, cx);
-        let preset = select(super::preset_choices(presets::IMPORT), 0, window, cx);
         let ddl = cx.new(|cx| {
             EditorState::new(window, cx)
                 .line_number(true)
@@ -236,11 +234,10 @@ impl ImportPanel {
             batch,
             keys,
             preset_name,
-            preset,
             create: false,
             mode: Mode::Append,
             skip_bad: false,
-            advanced: false,
+            more_options: false,
             ddl,
             file_columns: Vec::new(),
             preview: Vec::new(),
@@ -813,28 +810,29 @@ impl ImportPanel {
         let name = self.text(&self.preset_name, cx);
         let preset = self.current_preset(cx);
         match presets::save(presets::IMPORT, &name, &preset) {
-            Ok(path) => {
-                let items = super::preset_choices(presets::IMPORT);
-                let ix = items.iter().position(|c| c.value == name);
-                self.preset.update(cx, |s, cx| {
-                    s.set_items(items, window, cx);
-                    s.set_selected_index(ix.map(IndexPath::new), window, cx);
-                });
-                notify(
-                    window,
-                    cx,
-                    format!("Saved preset {}", path.display()),
-                    false,
-                );
+            Ok(_) => {
+                window.close_dialog(cx);
+                notify(window, cx, format!("Saved preset “{name}”"), false);
             }
             Err(e) => notify(window, cx, e, true),
         }
     }
 
-    fn load_preset(&mut self, run: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(name) = self.preset.read(cx).selected_value().cloned() else {
-            return self.fail("Choose a preset (save one first).", cx);
-        };
+    fn ask_preset_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        tool_ui::ask_preset_name(
+            &self.preset_name,
+            "Keeps the file path, target table, column mapping and options.",
+            move |window, cx| {
+                this.update(cx, |this, cx| this.save_preset(window, cx))
+                    .ok();
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn load_preset(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
         let p: ImportPreset = match presets::load(presets::IMPORT, &name) {
             Ok(p) => p,
             Err(e) => return self.fail(e, cx),
@@ -866,7 +864,7 @@ impl ImportPanel {
         self.table_columns.clear();
         self.mapping.clear();
         self.pending_mapping = Some(p.mapping);
-        self.run_when_ready = run;
+        self.run_when_ready = false;
         self.preview(window, cx);
     }
 }
@@ -917,39 +915,33 @@ impl Render for ImportPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let busy = self.busy();
-        let (status, color) = match &self.status {
+        let (status, tone) = match &self.status {
             Status::Idle => (
-                "1. Pick a file and Preview · 2. Choose the target table (map columns and conversions, or create it) · 3. Run"
+                "Pick a file, then the table to import it into. Preview shows the first rows."
                     .to_string(),
-                theme.muted_foreground,
+                Tone::Muted,
             ),
             Status::Busy(s) => (
                 match &self.progress {
                     Some(p) => format!("{s} {} read", crate::results::plural(p.rows(), "row")),
                     None => s.clone(),
                 },
-                theme.muted_foreground,
+                Tone::Muted,
             ),
-            Status::Info(s) => (s.clone(), theme.success),
-            Status::Error(s) => (s.clone(), theme.danger),
+            Status::Info(s) => (s.clone(), Tone::Good),
+            Status::Error(s) => (s.clone(), Tone::Bad),
         };
         let path = self.path.clone();
-        let label = |t: &'static str| div().text_sm().child(t);
         let is_excel = self.file_kind(cx) == FileKind::Excel;
 
-        let mut right = v_flex().gap_1().p_2().size_full();
+        let mut right = v_flex().gap_2().size_full();
         if self.create {
             right =
                 right
                     .child(
                         h_flex()
                             .gap_2()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_semibold()
-                                    .child("New table (edit as needed)"),
-                            )
+                            .child(tool_ui::heading("New table (edit as needed)"))
                             .child(div().flex_1())
                             .child(
                                 Button::new("imp-gen")
@@ -972,12 +964,7 @@ impl Render for ImportPanel {
             right = right.child(
                 h_flex()
                     .gap_2()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_semibold()
-                            .child("Column mapping · conversion"),
-                    )
+                    .child(tool_ui::heading("Column mapping · conversion"))
                     .child(div().flex_1())
                     .child(
                         Button::new("imp-load")
@@ -997,9 +984,15 @@ impl Render for ImportPanel {
                 .iter()
                 .zip(&self.mapping)
                 .map(|(f, (sel, conv))| {
-                    h_flex()
-                        .gap_2()
-                        .child(div().w(px(140.)).text_sm().truncate().child(f.clone()))
+                    tool_ui::list_row(cx)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_sm()
+                                .truncate()
+                                .child(f.clone()),
+                        )
                         .child(div().text_sm().child("→"))
                         .child(
                             div()
@@ -1022,20 +1015,9 @@ impl Render for ImportPanel {
                     "Pick the target table to map the file's columns to it."
                 });
             right = right.child(
-                div()
-                    .id("imp-mapping")
-                    .flex_1()
-                    .overflow_y_scroll()
-                    .when_some(empty, |this, text| {
-                        this.child(
-                            div()
-                                .pt_2()
-                                .text_sm()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(text),
-                        )
-                    })
-                    .child(v_flex().gap_1().children(rows)),
+                tool_ui::list_box("imp-mapping", cx)
+                    .children(empty.map(|text| tool_ui::list_note(text, Tone::Muted, cx)))
+                    .child(v_flex().children(rows)),
             );
         }
 
@@ -1057,321 +1039,345 @@ impl Render for ImportPanel {
             .collect();
 
         let mode_button = |id: &'static str, text: &'static str, mode: Mode, current: Mode| {
-            Checkbox::new(id)
-                .cursor_pointer()
-                .small()
-                .label(text)
-                .checked(current == mode)
-                .on_click(cx.listener(move |this, _: &bool, _, cx| {
+            tool_ui::check(id, text, current == mode).on_click(cx.listener(
+                move |this, _: &bool, _, cx| {
                     this.mode = mode;
                     cx.notify();
-                }))
+                },
+            ))
         };
 
-        v_flex()
-            .size_full()
-            .bg(theme.background)
-            .child(
-                v_flex()
-                    .gap_1()
-                    .px_3()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(label("File"))
-                            .child(div().w(px(380.)).child(Input::new(&self.path).small()))
-                            .child(
-                                Button::new("imp-browse").cursor_pointer()
-                                    .small()
-                                    .ghost()
-                                    .icon(crate::icons::BROWSE)
-                                    .label("Browse…")
-                                    .on_click(move |_, window, cx| pick_file_into(path.clone(), window, cx)),
-                            )
-                            .child(div().w(px(crate::pick::SELECT_SHORT_WIDTH)).child(crate::pick::select(&self.kind)))
-                            .when(is_excel, |this| {
-                                this.child(label("Sheet"))
-                                    .child(div().w(px(crate::pick::SELECT_SHORT_WIDTH)).child(crate::pick::select(&self.sheet)))
-                            })
-                            .child(
-                                Button::new("imp-preview").cursor_pointer()
-                                    .small()
-                                    .icon(crate::icons::PREVIEW)
-                                    .label("Preview")
-                                    .disabled(busy).pointer_if(!busy)
-                                    .on_click(cx.listener(|this, _, window, cx| this.preview(window, cx))),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(label("Target"))
-                            .child(pick::dropdown("imp-db-pick", &self.database, 130., "Pick a database", pick::databases(&self.ctx), cx))
-                            .child(pick::dropdown(
-                                "imp-schema-pick",
-                                &self.schema,
-                                120.,
-                                "Pick a schema",
-                                pick::schemas(&self.ctx, Some(self.database.clone())), cx))
-                            .child(if self.create {
-                                // A new table: any name.
-                                div().w(px(160.)).child(Input::new(&self.table).small())
-                            } else {
-                                pick::dropdown_empty(
-                                    "imp-table-pick",
-                                    &self.table,
-                                    160.,
-                                    "Pick an existing table",
-                                    pick::tables(&self.ctx, Some(self.database.clone()), self.schema.clone()),
-                                    "Pick a table",
-                                    cx,
-                                )
-                            })
-                            .child(
-                                Checkbox::new("imp-create").cursor_pointer().small()
-                                    .label("Create new table")
-                                    .checked(self.create)
-                                    .on_click(cx.listener(|this, v: &bool, window, cx| {
-                                        this.create = *v;
-                                        if *v && !this.file_columns.is_empty() {
-                                            this.generate_ddl(window, cx);
-                                        }
-                                        cx.notify();
-                                    })),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(label("Mode"))
-                            .child(mode_button("imp-append", "Append", Mode::Append, self.mode))
-                            .child(mode_button("imp-truncate", "Truncate first", Mode::Truncate, self.mode))
-                            .child(mode_button("imp-upsert", "Upsert by key", Mode::Upsert, self.mode))
-                            .when(self.mode == Mode::Upsert, |this| {
-                                this.child(div().w(px(220.)).child(pick::input_multi(
-                                    "imp-keys-pick",
-                                    &self.keys,
-                                    "Pick the key columns that identify a row",
-                                    pick::columns(
-                                        &self.ctx,
-                                        Some(self.database.clone()),
-                                        self.schema.clone(),
-                                        self.table.clone(),
-                                    ),
-                                )))
-                            })
-                            .child(div().w(px(12.)))
-                            .child(label("On error"))
-                            .child(
-                                Checkbox::new("imp-stop").cursor_pointer().small()
-                                    .label("Stop (all or nothing)")
-                                    .checked(!self.skip_bad)
-                                    .on_click(cx.listener(|this, _: &bool, _, cx| {
-                                        this.skip_bad = false;
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                Checkbox::new("imp-skip").cursor_pointer().small()
-                                    .label("Skip bad rows")
-                                    .checked(self.skip_bad)
-                                    .on_click(cx.listener(|this, _: &bool, _, cx| {
-                                        this.skip_bad = true;
-                                        cx.notify();
-                                    })),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                Button::new("imp-run").cursor_pointer()
-                                    .small()
-                                    .primary()
-                                    .icon(crate::icons::IMPORT)
-                                    .label("Run import")
-                                    .disabled(busy).pointer_if(!busy)
-                                    .on_click(cx.listener(|this, _, window, cx| this.run(window, cx))),
-                            )
-                            .child(
-                                Button::new("imp-cancel").cursor_pointer()
-                                    .small()
-                                    .icon(crate::icons::STOP)
-                                    .label("Cancel")
-                                    .disabled(!busy || self.progress.is_none()).pointer_if(!(!busy || self.progress.is_none()))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        if let Some(p) = &this.progress {
-                                            p.cancel();
-                                        }
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                Button::new("imp-advanced").cursor_pointer()
-                                    .small()
-                                    .ghost()
-                                    .icon(crate::icons::SETTINGS)
-                                    .label(if self.advanced { "Hide advanced" } else { "Advanced" })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.advanced = !this.advanced;
-                                        cx.notify();
-                                    })),
-                            ),
-                    )
-                    .when(self.advanced, |this| {
-                        this.child(
-                            h_flex()
-                                .gap_2()
-                                .child(label("Batch"))
-                                .child(pick::dropdown("imp-batch-pick", &self.batch, 70., "Rows per INSERT batch", pick::fixed(pick::BATCH_SIZES), cx))
-                                .child(div().w(px(16.)))
-                                .child(label("Preset"))
-
-                            .child(div().w(px(150.)).child(Input::new(&self.preset_name).small()))
-                            .child(
-                                Button::new("imp-preset-save").cursor_pointer()
-                                    .small()
-                                    .icon(crate::icons::SAVE)
-                                    .label("Save")
-                                    .on_click(cx.listener(|this, _, window, cx| this.save_preset(window, cx))),
-                            )
-                            .child(div().w(px(crate::pick::SELECT_SHORT_WIDTH)).child(crate::pick::select(&self.preset)))
-                            .child(
-                                Button::new("imp-preset-load").cursor_pointer()
-                                    .small()
-                                    .icon(crate::icons::OPEN_FILE)
-                                    .label("Load")
-                                    .disabled(busy).pointer_if(!busy)
-                                    .on_click(cx.listener(|this, _, window, cx| this.load_preset(false, window, cx))),
-                            )
-                            .child(
-                                Button::new("imp-preset-run").cursor_pointer()
-                                    .small()
-                                    .icon(crate::icons::RUN)
-                                    .label("Run preset")
-                                    .disabled(busy).pointer_if(!busy)
-                                    .on_click(cx.listener(|this, _, window, cx| this.load_preset(true, window, cx))),
-                            )
-                        )
-                    })
-                    .child(div().text_sm().text_color(color).child(status))
-                    // The status line already gives the counts; only an
-                    // incomplete run needs saying.
-                    .when(
-                        self.outcome.as_ref().is_some_and(|o| !o.stats.is_complete()),
-                        |this| {
-                            this.child(div().text_xs().text_color(theme.warning).child(
-                                "Not every row reached the table: see the skipped rows below.",
-                            ))
-                        },
-                    ),
-            )
+        let stopping = self.progress.as_ref().is_some_and(Progress::cancelled);
+        let can_stop = busy && self.progress.is_some();
+        // The status line already gives the counts; only an incomplete run
+        // needs saying.
+        let incomplete = self
+            .outcome
+            .as_ref()
+            .is_some_and(|o| !o.stats.is_complete());
+        let source = tool_ui::side("Import from", None, cx)
+            .child(tool_ui::file_field(
+                "File",
+                &self.path,
+                tool_ui::browse_button("imp-browse")
+                    .on_click(move |_, window, cx| pick_file_into(path.clone(), window, cx)),
+                cx,
+            ))
             .child(
                 h_flex()
-                    .flex_1()
-                    .min_h_0()
+                    .gap_2()
+                    .items_end()
+                    .child(tool_ui::field("Format", pick::select(&self.kind), cx).flex_1())
+                    .when(is_excel, |this| {
+                        this.child(tool_ui::field("Sheet", pick::select(&self.sheet), cx).flex_1())
+                    })
                     .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .p_1()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(if self.types.is_empty() {
-                                        "Preview: the file's first rows show here after Preview."
-                                            .to_string()
-                                    } else {
-                                        format!(
-                                            "Preview — inferred: {}",
-                                            self.file_columns
-                                                .iter()
-                                                .zip(&self.types)
-                                                .map(|(c, (t, _))| format!(
-                                                    "{c} {}",
-                                                    t.sql_type(self.ctx.dialect())
-                                                ))
-                                                .collect::<Vec<_>>()
-                                                .join(", ")
-                                        )
-                                    }),
-                            )
-                            .child(div().flex_1().min_h_0().child(grid(
-                                "imp-grid",
-                                &self.file_columns,
-                                &self
-                                    .preview
-                                    .iter()
-                                    .map(|r| (None, r, Vec::new()))
-                                    .collect::<Vec<_>>(),
-                                cx,
-                            )))
-                            .when(failed_total > 0, |this| {
-                                this.child(
-                                    h_flex()
-                                        .gap_2()
-                                        .pt_1()
-                                        .child(div().text_sm().font_semibold().text_color(theme.danger).child(
-                                            format!("Skipped rows: {failed_total} (row = data row number in the file)"),
-                                        ))
-                                        .child(div().flex_1())
-                                        .child(
-                                            Button::new("imp-save-failures").cursor_pointer()
-                                                .small()
-                                                .icon(crate::icons::EXPORT)
-                                                .label("Save as CSV")
-                                                .on_click(cx.listener(|this, _, window, cx| {
-                                                    this.save_failures(window, cx)
-                                                })),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .id("imp-failures")
-                                        .h(px(200.))
-                                        .flex_none()
-                                        .overflow_y_scroll()
-                                        .border_t_1()
-                                        .border_color(theme.border)
-                                        .children(failure_rows.iter().map(|r| {
-                                            h_flex()
-                                                .gap_2()
-                                                .border_b_1()
-                                                .border_color(theme.border)
-                                                .child(
-                                                    div()
-                                                        .w(px(70.))
-                                                        .flex_none()
-                                                        .text_xs()
-                                                        .child(format!("row {}", r[0].display())),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .text_xs()
-                                                        .text_color(theme.danger)
-                                                        .child(r[1].display().into_owned()),
-                                                )
-                                        })),
-                                )
-                            }),
+                        Button::new("imp-preview")
+                            .cursor_pointer()
+                            .small()
+                            .icon(crate::icons::PREVIEW)
+                            .label("Preview")
+                            .disabled(busy)
+                            .pointer_if(!busy)
+                            .on_click(cx.listener(|this, _, window, cx| this.preview(window, cx))),
+                    ),
+            );
+        let table = if self.create {
+            // A new table: any name.
+            div().child(Input::new(&self.table).small())
+        } else {
+            pick::dropdown_empty(
+                "imp-table-pick",
+                &self.table,
+                160.,
+                "Pick an existing table",
+                pick::tables(&self.ctx, Some(self.database.clone()), self.schema.clone()),
+                "Pick a table",
+                cx,
+            )
+        };
+        let target = tool_ui::side("Import into", Some(self.ctx.source.environment), cx)
+            .child(tool_ui::fixed_connection(
+                self.ctx.source.display_name(),
+                cx,
+            ))
+            .children(tool_ui::place_fields(
+                Some(self.ctx.kind()),
+                pick::dropdown(
+                    "imp-db-pick",
+                    &self.database,
+                    130.,
+                    "Pick a database",
+                    pick::databases(&self.ctx),
+                    cx,
+                ),
+                pick::dropdown(
+                    "imp-schema-pick",
+                    &self.schema,
+                    120.,
+                    "Pick a schema",
+                    pick::schemas(&self.ctx, Some(self.database.clone())),
+                    cx,
+                ),
+                Some(table),
+                cx,
+            ));
+        let options = tool_ui::options()
+            .child(
+                tool_ui::check("imp-create", "Create new table", self.create).on_click(
+                    cx.listener(|this, v: &bool, window, cx| {
+                        this.create = *v;
+                        if *v && !this.file_columns.is_empty() {
+                            this.generate_ddl(window, cx);
+                        }
+                        cx.notify();
+                    }),
+                ),
+            )
+            .child(tool_ui::field(
+                "Rows",
+                h_flex()
+                    .gap_3()
+                    .child(mode_button("imp-append", "Append", Mode::Append, self.mode))
+                    .child(mode_button(
+                        "imp-truncate",
+                        "Delete existing rows first",
+                        Mode::Truncate,
+                        self.mode,
+                    ))
+                    .child(mode_button(
+                        "imp-upsert",
+                        "Upsert by key",
+                        Mode::Upsert,
+                        self.mode,
+                    )),
+                cx,
+            ))
+            .when(self.mode == Mode::Upsert, |this| {
+                this.child(tool_ui::field(
+                    "Key columns",
+                    div().w(px(240.)).child(pick::input_multi(
+                        "imp-keys-pick",
+                        &self.keys,
+                        "Pick the key columns that identify a row",
+                        pick::columns(
+                            &self.ctx,
+                            Some(self.database.clone()),
+                            self.schema.clone(),
+                            self.table.clone(),
+                        ),
+                    )),
+                    cx,
+                ))
+            })
+            .child(tool_ui::field(
+                "On error",
+                h_flex()
+                    .gap_3()
+                    .child(
+                        tool_ui::check("imp-stop", "Stop (all or nothing)", !self.skip_bad)
+                            .on_click(cx.listener(|this, _: &bool, _, cx| {
+                                this.skip_bad = false;
+                                cx.notify();
+                            })),
                     )
                     .child(
-                        div()
-                            .w(px(500.))
-                            .flex_none()
-                            .h_full()
-                            .border_l_1()
-                            .border_color(theme.border)
-                            .child(right),
+                        tool_ui::check("imp-skip", "Skip bad rows", self.skip_bad).on_click(
+                            cx.listener(|this, _: &bool, _, cx| {
+                                this.skip_bad = true;
+                                cx.notify();
+                            }),
+                        ),
                     ),
+                cx,
+            ))
+            .when(self.more_options, |this| {
+                this.child(tool_ui::field(
+                    "Rows per batch",
+                    pick::dropdown(
+                        "imp-batch-pick",
+                        &self.batch,
+                        160.,
+                        "Rows sent in one INSERT",
+                        pick::fixed(pick::BATCH_SIZES),
+                        cx,
+                    ),
+                    cx,
+                ))
+            });
+        let (load, save) = (cx.entity().downgrade(), cx.entity().downgrade());
+        let presets_menu = tool_ui::presets_menu(
+            "imp-presets",
+            busy,
+            || presets::list(presets::IMPORT),
+            move |name, window, cx| {
+                load.update(cx, |this, cx| this.load_preset(name, window, cx))
+                    .ok();
+            },
+            move |window, cx| {
+                save.update(cx, |this, cx| this.ask_preset_name(window, cx))
+                    .ok();
+            },
+        );
+        let types = (!self.types.is_empty()).then(|| {
+            format!(
+                "Inferred: {}",
+                self.file_columns
+                    .iter()
+                    .zip(&self.types)
+                    .map(|(c, (t, _))| format!("{c} {}", t.sql_type(self.ctx.dialect())))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             )
+        });
+        let preview = if self.file_columns.is_empty() {
+            tool_ui::list_box("imp-preview-box", cx).child(tool_ui::list_note(
+                "The file's first rows show here after Preview.",
+                Tone::Muted,
+                cx,
+            ))
+        } else {
+            tool_ui::list_box("imp-preview-box", cx)
+                .overflow_hidden()
+                .child(grid(
+                    "imp-grid",
+                    &self.file_columns,
+                    &self
+                        .preview
+                        .iter()
+                        .map(|r| (None, r, Vec::new()))
+                        .collect::<Vec<_>>(),
+                    cx,
+                ))
+        };
+        let left = v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .gap_2()
+            .child(
+                h_flex()
+                    .h(px(24.))
+                    .gap_2()
+                    .child(tool_ui::heading("File preview").flex_none())
+                    .children(types.map(|t| {
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(t)
+                    })),
+            )
+            .child(preview)
+            .when(failed_total > 0, |this| {
+                this.child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            tool_ui::heading(format!(
+                                "Skipped rows: {failed_total} (row = data row number in the file)"
+                            ))
+                            .text_color(theme.danger),
+                        )
+                        .child(div().flex_1())
+                        .child(
+                            Button::new("imp-save-failures")
+                                .cursor_pointer()
+                                .small()
+                                .icon(crate::icons::EXPORT)
+                                .label("Save as CSV")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.save_failures(window, cx)
+                                })),
+                        ),
+                )
+                .child(
+                    tool_ui::list_box("imp-failures", cx).children(failure_rows.iter().map(|r| {
+                        tool_ui::list_row(cx)
+                            .child(
+                                div()
+                                    .w(px(70.))
+                                    .flex_none()
+                                    .text_xs()
+                                    .child(format!("row {}", r[0].display())),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_xs()
+                                    .text_color(theme.danger)
+                                    .child(r[1].display().into_owned()),
+                            )
+                    })),
+                )
+            });
+        let footer = tool_ui::footer(cx)
+            .when(incomplete, |this| {
+                this.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.warning)
+                        .child("Not every row reached the table: see the skipped rows above."),
+                )
+            })
+            .child(
+                tool_ui::status_row(status, tone, cx)
+                    .when(can_stop, |this| {
+                        this.child(tool_ui::stop_button("imp-cancel", stopping).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                if let Some(p) = &this.progress {
+                                    p.cancel();
+                                }
+                                cx.notify();
+                            }),
+                        ))
+                    })
+                    .when(!can_stop, |this| {
+                        this.child(
+                            Button::new("imp-run")
+                                .cursor_pointer()
+                                .small()
+                                .primary()
+                                .icon(crate::icons::IMPORT)
+                                .label("Import")
+                                .disabled(busy)
+                                .pointer_if(!busy)
+                                .on_click(cx.listener(|this, _, window, cx| this.run(window, cx))),
+                        )
+                    }),
+            );
+        tool_ui::page(
+            tool_ui::content()
+                .child(
+                    h_flex()
+                        .child(tool_ui::heading("Import a file into a table").flex_1())
+                        .child(
+                            tool_ui::more_options("imp-more", self.more_options).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.more_options = !this.more_options;
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                        .child(presets_menu),
+                )
+                .child(tool_ui::sides(source, target, cx))
+                .child(options)
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_h_0()
+                        .gap_4()
+                        .items_stretch()
+                        .child(left)
+                        .child(div().w(px(500.)).flex_none().h_full().child(right)),
+                ),
+            footer,
+            cx,
+        )
     }
 }
 

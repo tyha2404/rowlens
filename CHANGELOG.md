@@ -3,6 +3,32 @@
 Packages for every version are on the
 [Releases](https://github.com/tyha2404/rowlens/releases) page.
 
+## 1.4.0 - 2026-12-24
+
+- Drag console, data and tool tabs to reorder them, or use
+  `Ctrl+Shift+PageUp` / `Ctrl+Shift+PageDown`. The order of console and data
+  tabs is kept after a restart.
+- Simpler Data Transfer: source and target side by side, tables listed right
+  away with search, progress per table, and a clear reason when the copy cannot
+  start. The SQL preview opens only when asked for and includes the `DELETE`s.
+- Data Transfer always asks before it deletes existing rows, not only on
+  Production connections.
+- "Run preset" is gone: load a preset from the Presets menu, then copy.
+- The data tools no longer offer MongoDB and Redis connections as a target.
+- Import, Export, Schema Compare, Data Compare, Dump and Restore now share the
+  layout of Data Transfer: source and target side by side, options below, and
+  the status with the main button at the bottom.
+- Import has the same Presets menu as Data Transfer; its "Run preset" is gone
+  too. The table list of Dump can be searched.
+- New shortcuts: `Ctrl+K` jumps to the Explorer search, `Ctrl+Alt+Enter`
+  commits and `Ctrl+Alt+Backspace` rolls back the open transaction, and
+  `Ctrl+Shift+Z` redoes. Undo, Redo, Commit and Rollback are in the menus too.
+- Text in the Output log, error messages included, can be selected and copied.
+- The buttons on a hovered connection in the Explorer no longer cover its
+  environment badge.
+- Releases build both macOS architectures in one job again, and run again by
+  themselves when GitHub had no macOS runner free.
+
 ## 1.3.1 - 2026-12-23
 
 - Packages include the license and the licenses of third-party software.

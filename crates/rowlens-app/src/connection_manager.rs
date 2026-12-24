@@ -927,6 +927,7 @@ impl ConnectionManager {
                             .small()
                             .ghost()
                             .icon(IconName::Copy)
+                            .tooltip("Duplicate this connection")
                             .disabled(self.editing.is_none())
                             .pointer_if(!(self.editing.is_none()))
                             .on_click(
@@ -939,6 +940,7 @@ impl ConnectionManager {
                             .small()
                             .ghost()
                             .icon(IconName::Trash)
+                            .tooltip("Delete this connection")
                             .disabled(self.editing.is_none())
                             .pointer_if(!(self.editing.is_none()))
                             .on_click(cx.listener(|this, _, window, cx| this.delete(window, cx))),
@@ -1000,7 +1002,7 @@ impl ConnectionManager {
                                 .child(
                                     Button::new(("save-unsaved", ix))
                                         .cursor_pointer()
-                                        .xsmall()
+                                        .small()
                                         .ghost()
                                         .icon(IconName::Plus)
                                         .label("Save")

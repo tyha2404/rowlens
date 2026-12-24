@@ -14,13 +14,10 @@ use std::time::Duration;
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::select::{SearchableVec, SelectEvent, SelectState};
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, StyledExt as _, h_flex, v_flex,
-};
+use gpui_kit::component::{Disableable as _, IndexPath, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rowlens_core::{DriverKind, TableKind};
@@ -32,6 +29,7 @@ use rowlens_transfer::{
 };
 
 use crate::connection_manager::Choice;
+use crate::tool_ui::{self, Tone, matches_filter};
 use crate::tools::{ToolContext, ToolEvent};
 
 #[derive(Debug, Clone, Default)]
@@ -53,7 +51,10 @@ pub struct DumpPanel {
     loading_tables: bool,
     progress: Option<Arc<DumpProgress>>,
     cancel: Option<Arc<AtomicBool>>,
-    status_note: Option<String>,
+    /// Outcome of the last run (or load) and how it went.
+    status_note: Option<(String, Tone)>,
+    /// Narrows the table list by name.
+    filter: Entity<InputState>,
     _load_task: Option<Task<()>>,
     _run_task: Option<Task<()>>,
     _subs: Vec<Subscription>,
@@ -155,6 +156,13 @@ impl DumpPanel {
             },
         ));
 
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Search tables…"));
+        subs.push(cx.subscribe(&filter, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        }));
+
         let mut panel = Self {
             ctx,
             db_select,
@@ -168,6 +176,7 @@ impl DumpPanel {
             progress: None,
             cancel: None,
             status_note: None,
+            filter,
             _load_task: None,
             _run_task: None,
             _subs: subs,
@@ -259,7 +268,7 @@ impl DumpPanel {
                         this.apply_loaded_tables(tables, &preselect);
                     }
                     Err(e) => {
-                        this.status_note = Some(format!("Failed to load tables: {e}"));
+                        this.status_note = Some((format!("Failed to load tables: {e}"), Tone::Bad));
                     }
                 }
                 cx.notify();
@@ -298,7 +307,9 @@ impl DumpPanel {
                 this.loading_tables = false;
                 match res {
                     Ok(tables) => this.apply_loaded_tables(tables, &preselect),
-                    Err(e) => this.status_note = Some(format!("Failed to load tables: {e}")),
+                    Err(e) => {
+                        this.status_note = Some((format!("Failed to load tables: {e}"), Tone::Bad))
+                    }
                 }
                 cx.notify();
             })
@@ -591,7 +602,7 @@ impl DumpPanel {
                                 String::new()
                             }
                         );
-                        this.status_note = Some(msg.clone());
+                        this.status_note = Some((msg.clone(), Tone::Good));
                         Notification::success(msg)
                     }
                     Ok((summary, _, _)) => {
@@ -601,17 +612,17 @@ impl DumpPanel {
                             summary.failed.len(),
                             summary.failed[0].1
                         );
-                        this.status_note = Some(msg.clone());
+                        this.status_note = Some((msg.clone(), Tone::Warn));
                         Notification::warning(msg)
                     }
                     Err(rowlens_core::Error::Cancelled) => {
                         let msg = "Dump cancelled. No file was written.".to_string();
-                        this.status_note = Some(msg.clone());
+                        this.status_note = Some((msg.clone(), Tone::Warn));
                         Notification::warning(msg)
                     }
                     Err(e) => {
                         let msg = format!("Dump failed: {e}");
-                        this.status_note = Some(msg.clone());
+                        this.status_note = Some((msg.clone(), Tone::Bad));
                         Notification::error(msg)
                     }
                 };
@@ -629,209 +640,196 @@ impl DumpPanel {
     }
 }
 
-impl Render for DumpPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let busy = self.progress.is_some();
-
-        let mut root = v_flex()
-            .size_full()
-            .p_4()
-            .gap_3()
-            .bg(theme.background)
+impl DumpPanel {
+    fn render_tables(&self, cx: &mut Context<Self>) -> Div {
+        let filter = self.filter.read(cx).value().to_string();
+        let shown: Vec<String> = self
+            .available_tables
+            .iter()
+            .filter(|t| matches_filter(t, &filter))
+            .cloned()
+            .collect();
+        let shown_on = shown
+            .iter()
+            .filter(|t| self.selected_tables.contains(*t))
+            .count();
+        let all = !shown.is_empty() && shown_on == shown.len();
+        let note = if self.loading_tables && self.available_tables.is_empty() {
+            Some("Reading the tables…".to_string())
+        } else if self.available_tables.is_empty() {
+            Some("There are no tables here. Pick another database or schema.".to_string())
+        } else if shown.is_empty() {
+            Some(format!("No table matches “{filter}”."))
+        } else {
+            None
+        };
+        let rows: Vec<Div> = shown
+            .iter()
+            .enumerate()
+            .map(|(ix, name)| {
+                let table = name.clone();
+                tool_ui::list_row(cx).child(
+                    tool_ui::check(
+                        ("dump-tbl", ix),
+                        name.clone(),
+                        self.selected_tables.contains(name),
+                    )
+                    .on_click(cx.listener(move |this, v: &bool, _, cx| {
+                        if *v {
+                            this.selected_tables.insert(table.clone());
+                        } else {
+                            this.selected_tables.remove(&table);
+                        }
+                        cx.notify();
+                    })),
+                )
+            })
+            .collect();
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .gap_2()
             .child(
                 h_flex()
-                    .gap_3()
-                    .items_center()
+                    .gap_2()
                     .child(
-                        div()
-                            .text_sm()
-                            .font_semibold()
-                            .child("Dump / Backup Database"),
+                        tool_ui::check(
+                            "dump-all",
+                            format!(
+                                "{} of {} tables selected",
+                                self.selected_tables.len(),
+                                self.available_tables.len()
+                            ),
+                            all,
+                        )
+                        .indeterminate(!all && shown_on > 0)
+                        .disabled(shown.is_empty())
+                        .on_click(cx.listener(
+                            move |this, _: &bool, _, cx| {
+                                for t in &shown {
+                                    if all {
+                                        this.selected_tables.remove(t);
+                                    } else {
+                                        this.selected_tables.insert(t.clone());
+                                    }
+                                }
+                                cx.notify();
+                            },
+                        )),
                     )
                     .child(div().flex_1())
-                    .when_some(self.progress.as_ref(), |this, p| {
-                        let done = p.tables_done.load(Ordering::Relaxed);
-                        let total = p.tables_total.load(Ordering::Relaxed);
-                        let mb = p.bytes_written.load(Ordering::Relaxed) as f64 / (1024.0 * 1024.0);
-                        this.child(
-                            h_flex()
-                                .gap_2()
-                                .items_center()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(theme.muted_foreground)
-                                        .child(format!("Dumping {done}/{total} · {mb:.1} MB")),
-                                )
-                                .child(
-                                    Button::new("dump-cancel")
-                                        .cursor_pointer()
-                                        .small()
-                                        .ghost()
-                                        .icon(crate::icons::STOP)
-                                        .label("Cancel")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.cancel_dump(cx);
-                                        })),
-                                ),
-                        )
-                    })
                     .child(
+                        div()
+                            .w(px(200.))
+                            .child(Input::new(&self.filter).small().cleanable(true)),
+                    ),
+            )
+            .child(
+                tool_ui::list_box("dump-table-list", cx)
+                    .child(v_flex().children(rows))
+                    .children(note.map(|n| tool_ui::list_note(n, Tone::Muted, cx))),
+            )
+    }
+}
+
+impl Render for DumpPanel {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let busy = self.progress.is_some();
+        let stopping = self
+            .cancel
+            .as_ref()
+            .is_some_and(|c| c.load(Ordering::Relaxed));
+        let (status, tone) = match (&self.progress, &self.status_note) {
+            (Some(p), _) => {
+                let done = p.tables_done.load(Ordering::Relaxed);
+                let total = p.tables_total.load(Ordering::Relaxed);
+                let mb = p.bytes_written.load(Ordering::Relaxed) as f64 / (1024.0 * 1024.0);
+                (
+                    format!("{done} of {total} tables done · {mb:.1} MB"),
+                    Tone::Normal,
+                )
+            }
+            (None, Some((note, tone))) => (note.clone(), *tone),
+            (None, None) => (
+                "Writes the selected tables to one .sql file that Restore can run.".to_string(),
+                Tone::Muted,
+            ),
+        };
+        let source = tool_ui::side("Dump from", Some(self.ctx.source.environment), cx)
+            .child(tool_ui::fixed_connection(
+                self.ctx.source.display_name(),
+                cx,
+            ))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        tool_ui::field("Database", crate::pick::select(&self.db_select), cx)
+                            .flex_1(),
+                    )
+                    .when(self.ctx.kind().per_database_sessions(), |this| {
+                        this.child(
+                            tool_ui::field("Schema", crate::pick::select(&self.schema_select), cx)
+                                .flex_1(),
+                        )
+                    }),
+            );
+        let target = tool_ui::side("Save to", None, cx)
+            .child(tool_ui::file_field(
+                "File",
+                &self.output_input,
+                tool_ui::browse_button("dump-browse")
+                    .disabled(busy)
+                    .pointer_if(!busy)
+                    .on_click(cx.listener(|this, _, window, cx| this.browse_output(window, cx))),
+                cx,
+            ))
+            .child(tool_ui::field(
+                "Content",
+                crate::pick::select(&self.content_select),
+                cx,
+            ));
+        let options = tool_ui::options().child(
+            tool_ui::check("dump-gzip", "gzip (.gz)", self.gzip)
+                .disabled(busy)
+                .pointer_if(!busy)
+                .on_click(cx.listener(|this, v: &bool, window, cx| {
+                    this.gzip = *v;
+                    this.sync_default_extension(window, cx);
+                    cx.notify();
+                })),
+        );
+        let footer = tool_ui::footer(cx).child(
+            tool_ui::status_row(status, tone, cx)
+                .when(busy, |this| {
+                    this.child(
+                        tool_ui::stop_button("dump-cancel", stopping)
+                            .on_click(cx.listener(|this, _, _, cx| this.cancel_dump(cx))),
+                    )
+                })
+                .when(!busy, |this| {
+                    this.child(
                         Button::new("dump-start")
                             .cursor_pointer()
                             .small()
                             .primary()
                             .icon(crate::icons::DUMP)
-                            .label("Start Dump")
-                            .disabled(busy)
-                            .pointer_if(!busy)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.start_dump(window, cx);
-                            })),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .flex_wrap()
-                    .child(
-                        div()
-                            .w(px(crate::pick::TOOLBAR_SELECT_WIDTH))
-                            .child(crate::pick::select(&self.db_select)),
+                            .label("Dump")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.start_dump(window, cx)),
+                            ),
                     )
-                    .when(self.ctx.kind().per_database_sessions(), |this| {
-                        this.child(
-                            div()
-                                .w(px(crate::pick::TOOLBAR_SELECT_WIDTH))
-                                .child(crate::pick::select(&self.schema_select)),
-                        )
-                    })
-                    .child(
-                        div()
-                            .w(px(crate::pick::SELECT_WIDE_WIDTH))
-                            .child(crate::pick::select(&self.content_select)),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(div().flex_1().child(Input::new(&self.output_input).small()))
-                    .child(
-                        Checkbox::new("dump-gzip")
-                            .cursor_pointer()
-                            .small()
-                            .label("gzip (.gz)")
-                            .checked(self.gzip)
-                            .disabled(busy)
-                            .pointer_if(!busy)
-                            .on_click(cx.listener(|this, v: &bool, window, cx| {
-                                this.gzip = *v;
-                                this.sync_default_extension(window, cx);
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("dump-browse")
-                            .cursor_pointer()
-                            .small()
-                            .ghost()
-                            .icon(crate::icons::BROWSE)
-                            .label("Browse…")
-                            .disabled(busy)
-                            .pointer_if(!busy)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.browse_output(window, cx);
-                            })),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(div().text_xs().font_semibold().child(format!(
-                        "Tables ({}/{})",
-                        self.selected_tables.len(),
-                        self.available_tables.len()
-                    )))
-                    .child(
-                        Button::new("dump-sel-all")
-                            .cursor_pointer()
-                            .xsmall()
-                            .ghost()
-                            .icon(crate::icons::SELECT_ALL)
-                            .label("Select all")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.selected_tables =
-                                    this.available_tables.iter().cloned().collect();
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("dump-sel-none")
-                            .cursor_pointer()
-                            .xsmall()
-                            .ghost()
-                            .icon(crate::icons::SELECT_NONE)
-                            .label("Clear")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.selected_tables.clear();
-                                cx.notify();
-                            })),
-                    )
-                    .when(self.loading_tables, |this| {
-                        this.child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child("Loading tables…"),
-                        )
-                    }),
-            );
-
-        let mut list = v_flex()
-            .id("dump-table-list")
-            .flex_1()
-            .overflow_y_scroll()
-            .border_1()
-            .border_color(theme.border)
-            .rounded(px(4.))
-            .p_2()
-            .gap_1();
-
-        for (ix, name) in self.available_tables.iter().enumerate() {
-            let checked = self.selected_tables.contains(name);
-            let table_name = name.clone();
-            list = list.child(
-                Checkbox::new(("dump-tbl", ix))
-                    .cursor_pointer()
-                    .small()
-                    .label(name.clone())
-                    .checked(checked)
-                    .on_click(cx.listener(move |this, v: &bool, _, cx| {
-                        if *v {
-                            this.selected_tables.insert(table_name.clone());
-                        } else {
-                            this.selected_tables.remove(&table_name);
-                        }
-                        cx.notify();
-                    })),
-            );
-        }
-
-        root = root.child(list);
-
-        if let Some(note) = &self.status_note {
-            root = root.child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(note.clone()),
-            );
-        }
-
-        root
+                }),
+        );
+        tool_ui::page(
+            tool_ui::content()
+                .child(tool_ui::heading("Dump a database to a file"))
+                .child(tool_ui::sides(source, target, cx))
+                .child(options)
+                .child(self.render_tables(cx)),
+            footer,
+            cx,
+        )
     }
 }
 

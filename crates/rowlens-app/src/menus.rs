@@ -13,14 +13,17 @@
 
 use gpui_kit::{Action, App, Menu, MenuItem, SystemMenuType};
 
+use gpui_kit::component::input::{Redo, Undo};
+
 use crate::{
-    AddBookmark, AskAi, CancelQuery, CheckForUpdates, CloseConsole, CopySelection, DumpDatabase,
-    EditCell, ExplainAnalyze, ExplainQuery, FocusExplorerSearch, FormatSql, HideApp, HideOtherApps,
-    ImportConnections, ImportData, MinimizeWindow, NewConsole, OpenCommandPalette, OpenConnections,
-    OpenDashboard, OpenDataCompare, OpenDataTransfer, OpenDocs, OpenErDiagram, OpenLogFile,
-    OpenQueryBuilder, OpenQuickOpen, OpenSavedQueries, OpenSchemaCompare, OpenSettings,
-    OpenSqlDiff, PasteRows, Quit, RenameSymbol, ReportIssue, RestoreDatabase, RunScript,
-    RunStatement, ShowAbout, ShowHistory, SubmitEdits, ToggleAiPanel, ToggleFullScreen, ZoomWindow,
+    AddBookmark, AskAi, CancelQuery, CheckForUpdates, CloseConsole, CommitTransaction,
+    CopySelection, DumpDatabase, EditCell, ExplainAnalyze, ExplainQuery, FocusExplorerSearch,
+    FormatSql, HideApp, HideOtherApps, ImportConnections, ImportData, MinimizeWindow, MoveTabLeft,
+    MoveTabRight, NewConsole, OpenCommandPalette, OpenConnections, OpenDashboard, OpenDataCompare,
+    OpenDataTransfer, OpenDocs, OpenErDiagram, OpenLogFile, OpenQueryBuilder, OpenQuickOpen,
+    OpenSavedQueries, OpenSchemaCompare, OpenSettings, OpenSqlDiff, PasteRows, Quit, RenameSymbol,
+    ReportIssue, RestoreDatabase, RollbackTransaction, RunScript, RunStatement, ShowAbout,
+    ShowHistory, SubmitEdits, ToggleAiPanel, ToggleFullScreen, ZoomWindow,
 };
 
 /// Set the menus of the app. On platforms without a native menu bar they are
@@ -73,6 +76,9 @@ pub fn app_menus(macos: bool) -> Vec<Menu> {
     menus.push(Menu::new("File").items(file));
 
     menus.push(Menu::new("Edit").items([
+        MenuItem::action("Undo", Undo),
+        MenuItem::action("Redo", Redo),
+        MenuItem::separator(),
         MenuItem::action("Copy", CopySelection),
         MenuItem::action("Paste Rows", PasteRows),
         MenuItem::separator(),
@@ -87,6 +93,9 @@ pub fn app_menus(macos: bool) -> Vec<Menu> {
         MenuItem::action("Run Statement", RunStatement),
         MenuItem::action("Run Script", RunScript),
         MenuItem::action("Cancel", CancelQuery),
+        MenuItem::separator(),
+        MenuItem::action("Commit", CommitTransaction),
+        MenuItem::action("Rollback", RollbackTransaction),
         MenuItem::separator(),
         MenuItem::action("Explain", ExplainQuery),
         MenuItem::action("Explain Analyze", ExplainAnalyze),
@@ -118,6 +127,9 @@ pub fn app_menus(macos: bool) -> Vec<Menu> {
     menus.push(Menu::new("View").items([
         MenuItem::action("Command Palette…", OpenCommandPalette),
         MenuItem::action("Quick Open…", OpenQuickOpen),
+        MenuItem::separator(),
+        MenuItem::action("Move Tab Left", MoveTabLeft),
+        MenuItem::action("Move Tab Right", MoveTabRight),
         MenuItem::separator(),
         MenuItem::action("Toggle AI Panel", ToggleAiPanel),
         MenuItem::action("Toggle Full Screen", ToggleFullScreen),

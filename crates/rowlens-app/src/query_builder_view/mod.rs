@@ -937,6 +937,7 @@ impl QueryBuilderPanel {
                             .xsmall()
                             .ghost()
                             .icon(IconName::Close)
+                            .tooltip("Remove this join")
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 if i < this.raw_joins.len() {
                                     this.raw_joins.remove(i);
@@ -1160,6 +1161,7 @@ impl QueryBuilderPanel {
                     .xsmall()
                     .ghost()
                     .icon(IconName::Close)
+                    .tooltip("Remove this condition")
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.remove_condition(which, p.clone(), window, cx)
                     }))

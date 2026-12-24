@@ -293,6 +293,9 @@ pub fn environment_badge(env: Environment) -> Option<&'static str> {
     }
 }
 
+/// Width of [`environment_tag`].
+pub const ENVIRONMENT_TAG_WIDTH: f32 = 26.;
+
 /// The `DEV` / `STG` / `PROD` badge shown in the explorer and consoles.
 /// Fixed width, so badges line up in a column whatever the label.
 pub fn environment_tag(env: Environment, cx: &App) -> Option<gpui::Div> {
@@ -301,7 +304,7 @@ pub fn environment_tag(env: Environment, cx: &App) -> Option<gpui::Div> {
     Some(
         gpui::div()
             .flex_shrink_0()
-            .w(gpui::px(26.))
+            .w(gpui::px(ENVIRONMENT_TAG_WIDTH))
             .flex()
             .justify_center()
             .rounded_sm()

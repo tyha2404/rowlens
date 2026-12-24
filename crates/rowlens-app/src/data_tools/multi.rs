@@ -39,19 +39,6 @@ pub enum TableState {
     Skipped(String),
 }
 
-impl TableState {
-    pub fn label(&self) -> String {
-        match self {
-            TableState::Pending => "pending".into(),
-            TableState::Creating => "creating".into(),
-            TableState::Copying => "copying".into(),
-            TableState::Done => "done".into(),
-            TableState::Failed(e) => format!("failed: {e}"),
-            TableState::Skipped(e) => format!("skipped: {e}"),
-        }
-    }
-}
-
 /// Live status of one table (shared with the UI).
 #[derive(Debug, Clone)]
 pub struct TableStatus {
@@ -146,11 +133,32 @@ impl Plan {
         let mut out = String::new();
         let levels = dependency_levels(&self.source);
         let order: Vec<usize> = levels.into_iter().flatten().collect();
+        if options.truncate {
+            // As in `run`: children before parents.
+            for &i in order.iter().rev() {
+                let name = &self.target[i].name;
+                if self.existing.contains(name) {
+                    let q = rowlens_sql::quote_ident(self.to, name);
+                    let table = match options.target_schema.as_str() {
+                        "" => q,
+                        schema => format!("{}.{q}", rowlens_sql::quote_ident(self.to, schema)),
+                    };
+                    out.push_str(&format!("DELETE FROM {table};\n"));
+                }
+            }
+        }
         for &i in &order {
             let t = &self.target[i];
             if self.existing.contains(&t.name) {
                 out.push_str(&format!(
-                    "-- {} exists on the target: rows appended\n",
+                    "-- {} exists on the target: rows are added to it\n",
+                    t.name
+                ));
+                continue;
+            }
+            if !options.create_missing {
+                out.push_str(&format!(
+                    "-- {} is missing on the target: skipped\n",
                     t.name
                 ));
                 continue;
@@ -162,7 +170,7 @@ impl Plan {
             ));
             out.push_str("\n\n");
         }
-        if options.foreign_keys {
+        if options.foreign_keys && options.create_missing {
             let available = self.available();
             for &i in &order {
                 if self.existing.contains(&self.target[i].name) {
@@ -353,6 +361,11 @@ pub async fn run(
         .buffer_unordered(parallel);
         while stream.next().await.is_some() {}
         if state.cancel.load(Ordering::Relaxed) {
+            for t in state.tables.lock().unwrap().iter_mut() {
+                if t.state == TableState::Pending {
+                    t.state = TableState::Skipped("stopped before it started".into());
+                }
+            }
             break;
         }
     }
@@ -488,6 +501,93 @@ mod tests {
                 Ok((conn, Arc::new(()) as Arc<dyn std::any::Any + Send + Sync>))
             })
         })
+    }
+
+    /// SQLite → SQLite: the preview says what the run then does.
+    #[tokio::test]
+    async fn the_preview_matches_the_run() {
+        let dir = std::env::temp_dir().join(format!("rowlens-transfer-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let url = |name: &str| {
+            let path = dir.join(name);
+            std::fs::remove_file(&path).ok();
+            std::fs::File::create(&path).unwrap();
+            format!("sqlite://{}", path.display())
+        };
+        let (from, to) = (opener(url("from.db")), opener(url("to.db")));
+        let (src, _a) = from().await.unwrap();
+        let (tgt, _b) = to().await.unwrap();
+        for sql in [
+            "CREATE TABLE parent (id INTEGER PRIMARY KEY)",
+            "CREATE TABLE child (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES parent(id))",
+            "CREATE TABLE extra (id INTEGER PRIMARY KEY)",
+            "INSERT INTO parent VALUES (1), (2)",
+            "INSERT INTO child VALUES (1, 1), (2, 2), (3, 2)",
+            "INSERT INTO extra VALUES (1)",
+        ] {
+            query(&*src, sql).await.unwrap();
+        }
+        for sql in [
+            "CREATE TABLE parent (id INTEGER PRIMARY KEY)",
+            "CREATE TABLE child (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES parent(id))",
+            "INSERT INTO parent VALUES (1)",
+            "INSERT INTO child VALUES (1, 1)",
+        ] {
+            query(&*tgt, sql).await.unwrap();
+        }
+        let mut options = MultiOptions {
+            source_schema: "main".into(),
+            target_schema: "main".into(),
+            tables: ["child", "extra", "parent"].map(String::from).to_vec(),
+            batch_size: 100,
+            create_missing: false,
+            truncate: true,
+            foreign_keys: true,
+            parallel: 1,
+        };
+        let script = plan(&*src, &*tgt, &options).await.unwrap().script(&options);
+        let at = |needle: &str| {
+            script
+                .find(needle)
+                .unwrap_or_else(|| panic!("{needle} is not in:\n{script}"))
+        };
+        assert!(at("DELETE FROM \"main\".\"child\";") < at("DELETE FROM \"main\".\"parent\";"));
+        assert!(script.contains("-- extra is missing on the target: skipped"));
+        assert!(!script.contains("CREATE TABLE"), "{script}");
+
+        let state = MultiRun::default();
+        run(from.clone(), to.clone(), options.clone(), state.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            count(&*tgt, "child").await.unwrap(),
+            3,
+            "emptied, then copied"
+        );
+        assert_eq!(count(&*tgt, "parent").await.unwrap(), 2);
+        assert!(count(&*tgt, "extra").await.is_err(), "not created");
+
+        // Without emptying, the preview announces no DELETE and does create.
+        options.truncate = false;
+        options.create_missing = true;
+        options.tables = vec!["extra".into()];
+        let script = plan(&*src, &*tgt, &options).await.unwrap().script(&options);
+        assert!(!script.contains("DELETE"), "{script}");
+        assert!(script.contains("CREATE TABLE"), "{script}");
+
+        // Stopped before anything is copied: no table is left "waiting".
+        let state = MultiRun::default();
+        state.cancel.store(true, Ordering::Relaxed);
+        run(from, to, options, state.clone()).await.unwrap();
+        assert!(
+            state
+                .tables
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|t| !t.ok() && t.state != TableState::Pending)
+        );
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// MySQL → PostgreSQL: 4 FK-linked tables into a new schema.

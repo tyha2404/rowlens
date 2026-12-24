@@ -44,6 +44,7 @@ mod slots;
 mod table_designer;
 #[cfg(test)]
 mod test_support;
+mod tool_ui;
 mod tools;
 mod updater;
 mod workspace;
@@ -63,8 +64,12 @@ gpui_kit::actions!(
         RunStatement,
         RunScript,
         CancelQuery,
+        CommitTransaction,
+        RollbackTransaction,
         NewConsole,
         CloseConsole,
+        MoveTabLeft,
+        MoveTabRight,
         CopySelection,
         PasteRows,
         EditCell,
@@ -221,8 +226,16 @@ fn main() {
                 KeyBinding::new(primary!("enter"), RunStatement, Some("Workspace")),
                 KeyBinding::new(primary!("shift-enter"), RunScript, Some("Workspace")),
                 KeyBinding::new(primary!("."), CancelQuery, Some("Workspace")),
+                KeyBinding::new(primary!("alt-enter"), CommitTransaction, Some("Workspace")),
+                KeyBinding::new(
+                    primary!("alt-backspace"),
+                    RollbackTransaction,
+                    Some("Workspace"),
+                ),
                 KeyBinding::new(primary!("t"), NewConsole, Some("Workspace")),
                 KeyBinding::new(primary!("w"), CloseConsole, Some("Workspace")),
+                KeyBinding::new("ctrl-shift-pageup", MoveTabLeft, Some("Workspace")),
+                KeyBinding::new("ctrl-shift-pagedown", MoveTabRight, Some("Workspace")),
                 KeyBinding::new(primary!("alt-e"), ShowHistory, Some("Workspace")),
                 KeyBinding::new(primary!(","), OpenSettings, Some("Workspace")),
                 KeyBinding::new(primary!("alt-l"), FormatSql, Some("Workspace")),
@@ -231,6 +244,7 @@ fn main() {
                 KeyBinding::new("shift-f6", RenameSymbol, Some("Workspace")),
                 KeyBinding::new(primary!("i"), AskAi, Some("Workspace")),
                 KeyBinding::new(primary!("d"), AddBookmark, Some("Workspace")),
+                KeyBinding::new(primary!("k"), FocusExplorerSearch, Some("Workspace")),
                 KeyBinding::new(primary!("alt-f"), FocusExplorerSearch, Some("Workspace")),
                 KeyBinding::new(primary!("shift-p"), OpenCommandPalette, Some("Workspace")),
                 KeyBinding::new(primary!("p"), OpenQuickOpen, Some("Workspace")),
@@ -239,6 +253,13 @@ fn main() {
                 KeyBinding::new("f2", EditCell, Some("ResultGrid")),
                 KeyBinding::new(primary!("s"), SubmitEdits, Some("ResultGrid")),
                 KeyBinding::new("escape", CancelCellEdit, Some("ResultGrid > Input")),
+                // Built in on macOS; elsewhere only Ctrl+Y is.
+                #[cfg(not(target_os = "macos"))]
+                KeyBinding::new(
+                    "ctrl-shift-z",
+                    gpui_kit::component::input::Redo,
+                    Some("Input"),
+                ),
                 // Quick fixes and refactorings (Alt+Enter).
                 KeyBinding::new(
                     "alt-enter",
