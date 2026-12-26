@@ -185,7 +185,7 @@
         <article class="rounded-xl border border-rule bg-surface p-6">
           <svg class="ico text-select"><use href="#i-shield"/></svg>
           <h3 class="mt-4 font-medium text-[17px]">Safe by design</h3>
-          <p class="mt-2 text-[15px] leading-relaxed text-ink-soft">Preview the SQL of every edit and commit in one transaction. Production connections ask before each write, read-only mode is a switch, and every committed change has undo SQL. Errors name the constraint and tables.</p>
+          <p class="mt-2 text-[15px] leading-relaxed text-ink-soft">Preview the SQL of every edit and commit in one transaction. Production connections ask before each write, and read-only mode is a switch. Grid edits, and console UPDATE or DELETE on one table with a primary key (up to 1,000 rows), are logged with undo SQL. Errors name the constraint and tables.</p>
         </article>
         <article class="rounded-xl border border-rule bg-surface p-6">
           <svg class="ico text-select"><use href="#i-tree"/></svg>
@@ -225,7 +225,7 @@
       <div class="mx-auto max-w-6xl px-5 py-16 sm:py-20 grid gap-10 lg:grid-cols-[1fr_1.4fr] lg:items-center">
         <div>
           <h2 class="font-mono font-bold tracking-[-0.03em] text-[28px] sm:text-[34px] leading-tight">Built for big tables</h2>
-          <p class="mt-3 text-[17px] leading-relaxed text-ink-soft max-w-[48ch]">Rows are streamed in batches and drawn on the GPU, so a million-row result scrolls like a small one. The row-number column even widens to fit the count.</p>
+          <p class="mt-3 text-[17px] leading-relaxed text-ink-soft max-w-[48ch]">Rows are streamed in batches and drawn on the GPU, so large results do not freeze the grid. The row-number column even widens to fit the count.</p>
           <ul class="mt-5 space-y-2 text-[15px] text-ink-soft">
             <li class="flex gap-2"><svg class="ico text-emerald-600 shrink-0" style="width:18px;height:18px;margin-top:3px"><use href="#i-check"/></svg>Server-side filtering, sorting and paging</li>
             <li class="flex gap-2"><svg class="ico text-emerald-600 shrink-0" style="width:18px;height:18px;margin-top:3px"><use href="#i-check"/></svg>Drag, Shift-click or click the corner to select rows</li>
