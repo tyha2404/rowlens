@@ -1,0 +1,13 @@
+{
+  "suites": {
+    "rust": { "runner": "cargo", "command": "cargo test", "all": ["--workspace"] }
+  },
+  "gate": [
+    "cargo fmt --all --check",
+    "scripts/third-party-licenses.py --check",
+    "scripts/spec-coverage.py",
+    "cargo clippy --workspace --all-targets -- -D warnings"
+  ],
+  "setup": "for group in up compat mssql nosql; do vars=$(scripts/test-db.sh $group); eval \"$vars\"; done",
+  "skip_patterns": ["skipping: ROWLENS_TEST_", "ROWLENS_TEST_.*skipping"]
+}

@@ -9,13 +9,13 @@
       "installed_at": "2026-12-26T11:41:16.817162+00:00",
       "updated_at": "2026-12-26T11:41:16.817167+00:00"
     },
-    "rowlens-feature": {
-      "name": "Rowlens feature (SDD + TDD)",
-      "version": "1.1.0",
+    "sdd-tdd": {
+      "name": "Feature (SDD + TDD)",
+      "version": "1.0.0",
       "description": "Spec, plan and test-first tasks with review gates, then red-green-refactor and the full quality gate",
-      "source": "scripts/speckit/rowlens-feature",
-      "installed_at": "2026-12-26T11:48:27.433505+00:00",
-      "updated_at": "2026-12-26T11:48:27.433719+00:00"
+      "source": "sdd-tdd",
+      "installed_at": "2026-12-26T17:25:14.664517+00:00",
+      "updated_at": "2026-12-26T17:25:14.664709+00:00"
     }
   }
 }

@@ -110,11 +110,51 @@ directories captured above]
 | [e.g., 4th project] | [current need] | [why 3 projects insufficient] |
 | [e.g., Repository pattern] | [specific problem] | [why direct DB access insufficient] |
 
+## Test Strategy *(mandatory)*
+
+<!--
+  At least one row per acceptance scenario and edge case of spec.md. A scenario
+  can need several levels: the rule in a unit test, its query in an integration
+  test, the way to it in an e2e test.
+
+  - unit: one piece of logic, no database, network or browser.
+  - integration: parts working together with the real service they need
+    (database, queue, file system), not a mock of it.
+  - e2e: the user's path through the product's real entrance: a browser or app
+    window, HTTP requests to a running API, a command line, a library's public
+    API. It checks what the user sees and what was stored.
+    Every user story has at least one.
+  - manual: only what no test can show (looks, native dialogs, other companies'
+    services).
+
+  "Suite" is a name listed by `scripts/tdd suites`. If a level has no suite yet,
+  name the framework to add.
+
+  To leave a level out, write a line of its own under the table; scripts/tdd
+  check reads it, and the reviewer of the plan decides whether it holds:
+    No unit tests: [reason]
+    No integration tests: [reason]
+    No e2e tests: [reason]           (or for one story: No e2e tests (US2): [reason])
+  The same for a scenario or edge case that gets no test and no manual check:
+    No test (EC1): [reason]
+-->
+
+| Behavior | Level | Suite | Test file | Needs |
+|---|---|---|---|---|
+| US1 main path | e2e | [@suite] | [path] | [running server, database, … or –] |
+| US1/AC1 | [unit / integration / e2e / manual] | [@suite] | [path] | [… or –] |
+| EC1 [edge case] | [unit / integration / e2e / manual] | [@suite] | [path] | [… or –] |
+
 ## Rowlens Layout
 
 <!--
   Use this instead of Options 1-3 above, and delete them. Name the real files.
   Logic goes in a library crate; crates/rowlens-app only holds UI and wiring.
+
+  In the Test Strategy, "Needs" names the databases: every one the behavior is
+  for (PG, MySQL, SQL Server, SQLite, CockroachDB, TiDB, MongoDB, Redis).
+  e2e means a real view in a GPUI test window, usually on SQLite. Manual is for
+  looks, native menus and dialogs.
 -->
 
 ```text
@@ -123,31 +163,3 @@ crates/<crate>/tests/<file>.rs              # integration tests on real database
 crates/rowlens-app/src/<file>.rs            # UI and wiring
 crates/rowlens-app/src/<area>_ui_tests.rs   # e2e tests
 ```
-
-## Test Strategy *(mandatory)*
-
-<!--
-  At least one row per acceptance scenario and edge case of spec.md. A scenario
-  can need several levels: the rule in a unit test, its SQL in an integration
-  test, the way to it in an e2e test.
-
-  - unit: one piece of logic, no database, window or network.
-  - integration: crates working together on a real database, on every database
-    the behavior is for: drivers, introspection, transfer, generated SQL.
-  - e2e: the user's path. A real view in a GPUI test window, driven by clicks
-    and keys, on a real connection; it checks what is on screen and what is in
-    the database. Model: crates/rowlens-app/src/console_ui_tests.rs.
-    Every user story has at least one.
-  - manual: only what no test can show (looks, native menus and dialogs).
-
-  To leave a level out, write a line of its own under the table; scripts/tdd.sh
-  check reads it, and the reviewer of the plan decides whether it holds:
-    No unit tests: [reason]
-    No integration tests: [reason]
-    No e2e tests: [reason]           (or for one story: No e2e tests (US2): [reason])
--->
-
-| Behavior | Level | Test file | Databases |
-|---|---|---|---|
-| US1 main path | e2e | crates/rowlens-app/src/[area]_ui_tests.rs | SQLite |
-| US1/AC1 | [unit / integration / e2e / manual] | [crates/…/file.rs] | [PG, MySQL, … or –] |

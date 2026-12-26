@@ -36,24 +36,14 @@ Packaging: `scripts/package.sh` builds Linux/macOS packages into `dist/`, `scrip
 
 Runtime env vars: `ROWLENS_DATABASE_URL` connects at startup without saving the connection; `ROWLENS_CONFIG_DIR` overrides the config directory.
 
-## Workflow: spec first, test first
+## Tests and specs in Rowlens
 
-New features and changes to what the user sees go through Spec Kit, with TDD inside it (`docs/sdd-tdd.md`, in Vietnamese): `/speckit-specify` → `/speckit-plan` → `/speckit-tasks` → `/speckit-analyze` → `/speckit-implement` → `/speckit-converge`. Wait for the user's review after the spec, the plan and the tasks. `.specify/memory/constitution.md` holds the principles.
+The workflow itself is in the last section of this file and in `docs/sdd-tdd.md` (in Vietnamese). What is special here:
 
-```sh
-scripts/tdd.sh red   T004 -p rowlens-sql my_test   # the new test must fail (recorded in specs/<feature>/tdd.md)
-scripts/tdd.sh green T004 -p rowlens-sql my_test   # the same test must pass
-scripts/tdd.sh gate                                # red/green for every test task + everything CI runs
-scripts/tests/tdd-test.sh                          # tests of tdd.sh itself
-```
-
-Tests have three levels, and a feature needs all of them unless `plan.md` gives a reason (`tdd.sh check` enforces this): **unit** (logic, in the library crate), **integration** (`crates/*/tests/`, on real databases) and **e2e** (`crates/rowlens-app/src/*_ui_tests.rs`: a real view in a GPUI test window, driven by clicks and keys, on a real connection; at least one per user story).
-
-Features older than this workflow have no `specs/` folder: `SPEC.md` is their spec and `docs/test-coverage.md` lists the tests and gaps of each requirement (`scripts/spec-coverage.py` checks it, and CI runs it). Before changing one, write `Characterize:` tests for the gaps you are about to touch, and update its row.
-
-A bug fix needs no spec: write a test that reproduces the bug, see it fail, then fix it. Docs, packaging and pure styling are done directly.
-
-The `speckit-*` skills and `.specify/` are generated. Change the Rowlens parts in `scripts/speckit/`, then run `scripts/speckit/install.sh`.
+- `scripts/tdd` takes the arguments of `cargo test`: `scripts/tdd red T004 -p rowlens-sql my_test`. `scripts/tdd gate` also starts every test database; stop them with `scripts/test-db.sh down`.
+- **unit** tests are in the library crate, next to the logic; **integration** tests in `crates/*/tests/`, on every real database the behavior is for; **e2e** tests in `crates/rowlens-app/src/*_ui_tests.rs`: a real view in a GPUI test window, driven by clicks and keys, on a real connection.
+- Features older than this workflow have no `specs/` folder: `SPEC.md` is their spec and `docs/test-coverage.md` lists the tests and gaps of each requirement (`scripts/spec-coverage.py` checks it, and CI runs it). Before changing one, write `Characterize:` tests for the gaps you are about to touch, and update its row.
+- The Rowlens rules for the `speckit-*` steps and templates are in `.specify/project/`. After changing them, or to update the workflow, run `sdd-tdd init` (`uv tool install git+https://github.com/tyha2404/sdd-tdd`).
 
 ## Architecture
 
@@ -107,3 +97,29 @@ Every write the app performs must produce SQL that the user can preview. It must
 - each report states what was and was not manually verified in the running UI.
 
 `docs/index.html` is the GitHub Pages landing site. `docs/LAUNCH_KIT.md`, written in Vietnamese, holds go-to-market and launch material such as the demo script and post copy. It does not describe the code.
+
+<!-- sdd-tdd:start -->
+## Workflow: spec first, test first
+
+New features and changes to what the user sees go through Spec Kit, with TDD inside it (`docs/sdd-tdd.md`):
+`/speckit-specify` → `/speckit-plan` → `/speckit-tasks` → `/speckit-analyze` → `/speckit-implement` →
+`/speckit-converge`. Wait for the user's review after the spec, the plan and the tasks.
+`.specify/memory/constitution.md` holds the principles.
+
+```sh
+scripts/tdd suites                        # the test suites of this project (.specify/tdd.json)
+scripts/tdd red   T004 [@suite] <test>    # the new test must fail (recorded in specs/<feature>/tdd.md)
+scripts/tdd green T004 [@suite] <test>    # the same test must pass
+scripts/tdd gate                          # red and green for every test task, linters, every suite
+scripts/tdd gate --no-feature             # the same without a feature: bug fixes, refactoring, CI
+```
+
+A feature needs unit, integration and e2e tests, unless `plan.md` gives a reason (`scripts/tdd check` enforces this).
+
+A bug fix needs no spec: write a test that reproduces the bug, record it with `scripts/tdd red BUG-12 [@suite] <test>`, fix the
+bug, then record `green` with the same id and arguments. The id is the ticket's, or a short name such as `BUG-empty-cart`. Docs,
+packaging and pure styling are done directly.
+
+The `speckit-*` skills, `scripts/tdd` and `.specify/` (except `memory/`, `project/` and `tdd.json`) are installed by `sdd-tdd`. Do
+not edit them by hand: rules of this project for a step or template go into `.specify/project/`, then run `sdd-tdd init` again.
+<!-- sdd-tdd:end -->

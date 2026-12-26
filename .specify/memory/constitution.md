@@ -14,7 +14,7 @@ These principles govern every feature. CLAUDE.md describes the architecture and 
 
 ### II. Test First (NON-NEGOTIABLE)
 
-- No production code is written before a test that needs it has been seen to fail. `scripts/tdd.sh` records the red and
+- No production code is written before a test that needs it has been seen to fail. `scripts/tdd` records the red and
   the green run of every test task.
 - A feature is tested at three levels: unit tests for its logic, integration tests on real databases, and at least one
   e2e test per user story that drives the real view and checks the result in the database. Leaving a level out needs a
@@ -54,7 +54,7 @@ These principles govern every feature. CLAUDE.md describes the architecture and 
 
 ## Quality Gate
 
-`scripts/tdd.sh gate` MUST pass before a feature is called finished: red and green runs for every test task, formatting,
+`scripts/tdd gate` MUST pass before a feature is called finished: red and green runs for every test task, formatting,
 license list, clippy without warnings, and all tests with every test database running. README.md, SPEC.md and
 CHANGELOG.md are updated. The final report says what was and was not checked in the running app.
 
@@ -64,4 +64,4 @@ This constitution goes before other working habits. A plan that breaks a princip
 Tracking, and the user decides. Changes to this file raise its version: major for a removed or redefined principle,
 minor for a new one, patch for wording.
 
-**Version**: 1.1.0 | **Ratified**: 2026-12-26 | **Last Amended**: 2026-12-26
+**Version**: 1.1.1 | **Ratified**: 2026-12-26 | **Last Amended**: 2026-12-27

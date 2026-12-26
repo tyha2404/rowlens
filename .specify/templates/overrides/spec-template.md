@@ -33,8 +33,8 @@
 
 **Acceptance Scenarios**:
 
-1. **Given** [initial state], **When** [action], **Then** [expected outcome]
-2. **Given** [initial state], **When** [action], **Then** [expected outcome]
+1. **US1/AC1** **Given** [initial state], **When** [action], **Then** [expected outcome]
+2. **US1/AC2** **Given** [initial state], **When** [action], **Then** [expected outcome]
 
 ---
 
@@ -48,7 +48,7 @@
 
 **Acceptance Scenarios**:
 
-1. **Given** [initial state], **When** [action], **Then** [expected outcome]
+1. **US2/AC1** **Given** [initial state], **When** [action], **Then** [expected outcome]
 
 ---
 
@@ -62,7 +62,7 @@
 
 **Acceptance Scenarios**:
 
-1. **Given** [initial state], **When** [action], **Then** [expected outcome]
+1. **US3/AC1** **Given** [initial state], **When** [action], **Then** [expected outcome]
 
 ---
 
@@ -75,8 +75,8 @@
   Fill them out with the right edge cases.
 -->
 
-- What happens when [boundary condition]?
-- How does system handle [error scenario]?
+- **EC1** What happens when [boundary condition]?
+- **EC2** How does system handle [error scenario]?
 
 ## Requirements *(mandatory)*
 
@@ -129,6 +129,19 @@
 - [Assumption about scope boundaries, e.g., "Mobile support is out of scope for v1"]
 - [Assumption about data/environment, e.g., "Existing authentication system will be reused"]
 - [Dependency on existing system/service, e.g., "Requires access to the existing user profile API"]
+
+## Checks *(mandatory)*
+
+<!-- Write "Not affected" with a reason where a line does not apply. -->
+
+- **Data and permissions**: [What is written or deleted, who may do it, what happens when it is refused or fails halfway]
+- **States**: [For a UI: loading, empty, error and smallest-screen behavior. For an API or CLI: error responses]
+- **Compatibility**: [Existing data, API clients or settings that must keep working]
+
+<!--
+  Every acceptance scenario keeps its id (US1/AC1) and every edge case too (EC1), in bold at the start of its list item.
+  Give new ones the next free number, and never reuse or renumber an id: scripts/tdd check looks for a test of each.
+-->
 
 ## Rowlens Checks *(mandatory)*
 

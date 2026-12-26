@@ -1,10 +1,10 @@
 {
   "schema_version": "1.0",
   "presets": {
-    "rowlens-tdd": {
-      "version": "1.1.0",
+    "sdd-tdd": {
+      "version": "1.0.0",
       "source": "local",
-      "manifest_hash": "sha256:dbe225ce28c48e924241601b0a4f7f4a3e54284ddcd8c868f24f2c243b9f39e2",
+      "manifest_hash": "sha256:8f333f62258015b495403d64224ee42f22860be2a9e019af13a929ab4cb9af85",
       "enabled": true,
       "priority": 5,
       "registered_commands": {
@@ -21,7 +21,7 @@
           "speckit-converge"
         ]
       },
-      "installed_at": "2026-12-26T11:48:26.687431+00:00"
+      "installed_at": "2026-12-26T17:25:13.961799+00:00"
     }
   }
 }

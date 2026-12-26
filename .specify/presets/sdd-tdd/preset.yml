@@ -1,11 +1,11 @@
 schema_version: "1.0"
 
 preset:
-  id: "rowlens-tdd"
-  name: "Rowlens SDD + TDD"
-  version: "1.1.0"
-  description: "Makes every Spec Kit feature test-driven, with red and green runs recorded by scripts/tdd.sh"
-  author: "Rowlens"
+  id: "sdd-tdd"
+  name: "SDD + TDD"
+  version: "1.0.0"
+  description: "Makes every Spec Kit feature test-driven, with red and green runs recorded by scripts/tdd"
+  author: "sdd-tdd"
   license: "Apache-2.0"
 
 requires:
@@ -31,4 +31,3 @@ provides:
 
 tags:
   - "tdd"
-  - "rust"

@@ -30,8 +30,6 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
       - run: cargo fmt --all --check
-      - name: Test the TDD script
-        run: scripts/tests/tdd-test.sh
       - name: Every requirement of SPEC.md is in the test table
         run: scripts/spec-coverage.py
       - name: Third-party license list is current

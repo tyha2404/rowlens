@@ -1,0 +1,583 @@
+#!/usr/bin/env python3
+"""Test-driven steps for a feature built with Spec Kit (docs/sdd-tdd.md).
+
+  scripts/tdd red   T010 [@suite] <test arguments>   the new test must fail
+  scripts/tdd green T010 [@suite] <test arguments>   the same test must pass
+  scripts/tdd check                                  every test task, level and scenario is there
+  scripts/tdd gate [--no-feature]                    check + linters + every suite
+  scripts/tdd suites                                 list the suites of this project
+
+red and green add the arguments to the suite's command, run it, and note the
+result in specs/<feature>/tdd.md. T010 is the id of the test task in tasks.md.
+For a bug fix, use an id such as BUG-12 or PAY-42 instead: it needs no feature,
+and is noted in specs/bugs/<id>.md. gate --no-feature leaves out check, for CI
+and for work without a spec; it still wants every bug fix red, then green.
+@suite may be left out when the project has one suite. Suites and gate commands
+are in .specify/tdd.json.
+
+Installed by sdd-tdd. Needs only Python 3.9+.
+"""
+import hashlib
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+CONFIG = ROOT / ".specify" / "tdd.json"
+BUGS = ROOT / "specs" / "bugs"
+LEVELS = ("unit", "integration", "e2e")
+
+
+class Stop(Exception):
+    """A refusal, with what to do about it."""
+
+
+# --- configuration -----------------------------------------------------------
+
+
+def load_config():
+    if not CONFIG.is_file():
+        raise Stop(".specify/tdd.json is missing: run `sdd-tdd init`")
+    try:
+        config = json.loads(CONFIG.read_text(encoding="utf-8"))
+    except ValueError as error:
+        raise Stop(f".specify/tdd.json is not valid JSON: {error}")
+    suites = config.get("suites", {}) if isinstance(config, dict) else None
+    if not isinstance(suites, dict) or not all(isinstance(suite, dict) for suite in suites.values()):
+        raise Stop('.specify/tdd.json must look like {"suites": {"unit": {"runner": ..., "command": ...}}}: see docs/sdd-tdd.md')
+    for name, suite in suites.items():
+        if suite.get("runner") not in RUNNERS:
+            raise Stop(f"suite {name}: runner must be one of {', '.join(sorted(RUNNERS))}")
+        if not suite.get("command"):
+            raise Stop(f"suite {name} has no command")
+    return config
+
+
+def pick_suite(config, args):
+    """Take a leading @suite off the arguments."""
+    suites = config.get("suites", {})
+    if not suites:
+        raise Stop("no test suite yet. Set up a test framework, then run `sdd-tdd init` again or edit .specify/tdd.json")
+    names = " ".join("@" + name for name in suites)
+    if args and args[0].startswith("@"):
+        name = args[0][1:]
+        if name not in suites:
+            raise Stop(f"no suite named {name}. Suites: {names}")
+        return name, args[1:]
+    if len(suites) > 1:
+        raise Stop(f"say which suite, before the test arguments: {names}")
+    return next(iter(suites)), args
+
+
+def feature_dir():
+    value = os.environ.get("SPECIFY_FEATURE_DIRECTORY", "")
+    if not value:
+        try:
+            value = json.loads((ROOT / ".specify/feature.json").read_text(encoding="utf-8")).get("feature_directory")
+        except (OSError, ValueError, AttributeError):
+            pass
+    if not value or not (ROOT / value).is_dir():
+        raise Stop("no active feature: start one with /speckit-specify. "
+                   "For a bug fix use an id such as BUG-12, and in CI `scripts/tdd gate --no-feature`")
+    return ROOT / value
+
+
+# --- running tests -----------------------------------------------------------
+
+
+def environment(cwd, base=None):
+    """Put project-local tools on PATH, as npm scripts and an active venv do."""
+    env = dict(os.environ if base is None else base)
+    found, folder = [], cwd
+    while True:
+        for name in ("node_modules/.bin", ".venv/bin", "venv/bin", ".venv/Scripts", "venv/Scripts"):
+            if (folder / name).is_dir():
+                found.append(str(folder / name))
+        if folder == ROOT or folder == folder.parent:
+            break
+        folder = folder.parent
+    env["PATH"] = os.pathsep.join(found + [env.get("PATH", "")])
+    return env
+
+
+def folder_of(entry, what):
+    cwd = (ROOT / entry.get("dir", ".")).resolve()
+    if not cwd.is_dir():
+        raise Stop(f"{what}: folder {entry.get('dir')} does not exist")
+    return cwd
+
+
+class Result:
+    def __init__(self):
+        self.passed = self.failed = self.skipped = self.status = 0
+        self.broken = ""  # why the tests could not run at all
+        self.output = ""
+
+
+def stream(command, cwd, env, show=lambda line: line):
+    """Run a command, print its output as it comes, and return (status, output)."""
+    program = shutil.which(command[0], path=env["PATH"])
+    if program is None and (cwd / command[0]).is_file():
+        program = str(cwd / command[0])
+    if program is None:
+        raise Stop(f"{command[0]} is not installed. Install the project's dependencies first.")
+    process = subprocess.Popen(
+        [program] + command[1:], cwd=str(cwd), env=env, stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
+    )
+    lines = []
+    for line in process.stdout:
+        lines.append(line)
+        sys.stdout.write(show(line))
+        sys.stdout.flush()
+    return process.wait(), "".join(lines)
+
+
+def run_cargo(suite, command, args, cwd, env, report, result):
+    # Output of passing tests is shown, because a test that skips itself says so there.
+    tail = ["--show-output"] if "--" in args else ["--", "--show-output"]
+    result.status, result.output = stream(command + args + tail, cwd, env)
+    for line in re.finditer(r"^test result:.*? (\d+) passed; (\d+) failed; (\d+) ignored", result.output, re.M):
+        result.passed += int(line[1])
+        result.failed += int(line[2])
+        result.skipped += int(line[3])
+    if "could not compile" in result.output:
+        result.broken = "the code does not compile. Add the missing items with todo!() bodies"
+
+
+def run_go(suite, command, args, cwd, env, report, result):
+    outcome, text = {}, []
+
+    def show(line):
+        try:
+            event = json.loads(line)
+        except ValueError:
+            event = None
+        if not isinstance(event, dict):
+            text.append(line)
+            return line
+        if event.get("Test") and event.get("Action") in ("pass", "fail", "skip"):
+            outcome[(event.get("Package"), event["Test"])] = event["Action"]
+        if event.get("Action") == "build-fail":
+            result.broken = "build"
+        text.append(event.get("Output", ""))
+        return event.get("Output", "")
+
+    result.status, _ = stream(command + ["-json", "-count=1"] + args, cwd, env, show)
+    result.output = "".join(text)
+    parents = {(pkg, name[:i]) for pkg, name in outcome for i, char in enumerate(name) if char == "/"}
+    counted = [action for key, action in outcome.items() if key not in parents]
+    result.passed, result.failed, result.skipped = (counted.count(a) for a in ("pass", "fail", "skip"))
+    if result.broken or re.search(r"\[(build|setup) failed\]", result.output):
+        result.broken = 'the code does not compile. Add the missing items with panic("not implemented") bodies'
+
+
+def read_json(report):
+    try:
+        return json.loads(report.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def jest_report(report, result):
+    """The JSON that Jest and Vitest both write."""
+    data = read_json(report)
+    if data is None:
+        if not re.search(r"No tests? (files )?found", result.output):
+            result.broken = "the test runner stopped before it ran a test"
+        return
+    result.passed = data.get("numPassedTests", 0)
+    result.failed = data.get("numFailedTests", 0)
+    result.skipped = data.get("numPendingTests", 0) + data.get("numTodoTests", 0)
+    for file in data.get("testResults", []):
+        if file.get("status") == "failed" and not file.get("assertionResults"):
+            result.broken = (
+                f"{Path(file.get('name', 'a test file')).name} does not load. "
+                "Add the missing modules and exports with bodies that throw 'not implemented'"
+            )
+
+
+def run_vitest(suite, command, args, cwd, env, report, result):
+    flags = ["--reporter=default", "--reporter=json", f"--outputFile.json={report}"]
+    result.status, result.output = stream(command + flags + args, cwd, env)
+    jest_report(report, result)
+
+
+def run_jest(suite, command, args, cwd, env, report, result):
+    result.status, result.output = stream(command + ["--json", f"--outputFile={report}"] + args, cwd, env)
+    jest_report(report, result)
+
+
+def run_playwright(suite, command, args, cwd, env, report, result):
+    env = dict(env, PLAYWRIGHT_JSON_OUTPUT_NAME=str(report), PLAYWRIGHT_JSON_OUTPUT_FILE=str(report))
+    result.status, result.output = stream(command + ["--reporter=list,json"] + args, cwd, env)
+    data = read_json(report)
+    if data is None:
+        result.broken = "Playwright stopped before it ran a test"
+        return
+    stats = data.get("stats", {})
+    result.passed = stats.get("expected", 0) + stats.get("flaky", 0)
+    result.failed = stats.get("unexpected", 0)
+    result.skipped = stats.get("skipped", 0)
+    errors = [e.get("message", "") for e in data.get("errors", []) if "No tests found" not in e.get("message", "")]
+    if errors:
+        result.broken = "Playwright could not run the tests (a test file, the configuration or the web server)"
+
+
+def junit_report(report, result):
+    try:
+        cases = list(ET.parse(str(report)).getroot().iter("testcase"))
+    except (OSError, ET.ParseError):
+        return None
+    errors = []
+    for case in cases:
+        if case.find("error") is not None:
+            errors.append(case)
+        elif case.find("failure") is not None:
+            result.failed += 1
+        elif case.find("skipped") is not None:
+            result.skipped += 1
+        else:
+            result.passed += 1
+    if errors:
+        result.broken = f"{errors[0].get('name') or 'a test file'} stopped with an error outside its test body"
+    return cases
+
+
+def run_pytest(suite, command, args, cwd, env, report, result):
+    result.status, result.output = stream(command + [f"--junitxml={report}", "-rs"] + args, cwd, env)
+    cases = junit_report(report, result)
+    if result.status == 4 and not result.broken:  # also the status for a named test whose file does not load
+        result.broken = "pytest did not accept the arguments: check the path and the test name"
+    elif cases is None:
+        result.broken = "pytest stopped before it ran a test"
+    elif result.broken:
+        result.broken += (
+            ". Look for a missing import or fixture, and add the missing names with "
+            "bodies that raise NotImplementedError"
+        )
+
+
+def run_node(suite, command, args, cwd, env, report, result):
+    flags = ["--test-reporter=spec", "--test-reporter-destination=stdout",
+             "--test-reporter=junit", f"--test-reporter-destination={report}"]
+    result.status, result.output = stream(command + flags + args, cwd, env)
+    cases = junit_report(report, result)
+    if cases is None:
+        if not re.search(r"Could not find", result.output):
+            result.broken = "node stopped before it ran a test"
+        return
+    for case in cases:
+        # A file without a matching test is reported as a passed test named after
+        # the file, and one that throws while loading as a failed test.
+        name = case.get("name", "")
+        if not re.search(r"\.[cm]?[jt]sx?$", name) or not (cwd / name).is_file():
+            continue
+        if case.find("failure") is None:
+            result.passed -= 1
+        else:
+            result.broken = (
+                f"{Path(name).name} does not load. "
+                "Add the missing modules and exports with bodies that throw 'not implemented'"
+            )
+
+
+def run_junit(suite, command, args, cwd, env, report, result):
+    if not any("{report}" in part for part in command):
+        raise Stop("a junit suite needs {report} in its command, where the JUnit XML file goes")
+    result.status, result.output = stream([p.replace("{report}", str(report)) for p in command] + args, cwd, env)
+    if junit_report(report, result) is None:
+        result.broken = "no JUnit report was written: the code may not compile"
+
+
+def run_exit(suite, command, args, cwd, env, report, result):
+    # Only the exit status is known, so a wrong test name or a build error can pass for a failure.
+    result.status, result.output = stream(command + args, cwd, env)
+    result.passed, result.failed = (1, 0) if result.status == 0 else (0, 1)
+
+
+RUNNERS = {
+    "cargo": run_cargo, "go": run_go, "vitest": run_vitest, "jest": run_jest, "playwright": run_playwright,
+    "pytest": run_pytest, "node": run_node, "junit": run_junit, "exit": run_exit,
+}
+# These report only tests that were asked for, so a skipped one was meant to run.
+# The others also count tests that the name filter left out.
+SKIPS_ARE_REAL = ("go", "pytest")
+
+
+def run_suite(config, name, args, env=None):
+    suite = config["suites"][name]
+    cwd = folder_of(suite, f"suite {name}")
+    result = Result()
+    with tempfile.TemporaryDirectory(prefix="tdd-") as folder:
+        report = Path(folder) / "report"
+        RUNNERS[suite["runner"]](
+            suite, shlex.split(suite["command"]), list(args), cwd, environment(cwd, env), report, result)
+    if result.broken:
+        raise Stop(f"{result.broken}.")
+    for pattern in config.get("skip_patterns", []):
+        if re.search(pattern, result.output):
+            raise Stop(f"a test skipped itself (its output matches \"{pattern}\"). Start what it needs, then run it again.")
+    if result.status != 0 and not result.failed and result.passed + result.skipped:
+        raise Stop("the run failed outside the tests: read the output above")
+    return result
+
+
+# --- red and green -----------------------------------------------------------
+
+
+def cell(command):
+    return command.replace("|", "\\|").replace("`", "'").replace("\n", " ")
+
+
+def read_log(log):
+    """Rows of the log as (task, step, command)."""
+    if not log.is_file():
+        return []
+    rows = re.findall(r"^\| ([\w-]+) \| (RED|GREEN) \| [^|]* \| `(.*)` \| [^|]* \|$", log.read_text(encoding="utf-8"), re.M)
+    return [tuple(row) for row in rows]
+
+
+def record(log, step, task, command, result):
+    if not log.exists():
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text(
+            "# TDD log\n\nWritten by `scripts/tdd`; do not edit by hand.\n\n"
+            "| Task | Step | Time (UTC) | Command | Result |\n|---|---|---|---|---|\n", encoding="utf-8")
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
+    with log.open("a", encoding="utf-8") as file:
+        file.write(f"| {task} | {step} | {now} | `{command}` | {result.passed} passed, {result.failed} failed |\n")
+
+
+def cycle_problem(task, rows):
+    """What is missing from the red and green runs of a task, if anything."""
+    steps = [(step, command) for name, step, command in rows if name == task]
+    reds = [i for i, (step, _) in enumerate(steps) if step == "RED"]
+    if not reds:
+        return f"{task} has no RED run"
+    if ("GREEN", steps[reds[-1]][1]) not in steps[reds[-1]:]:
+        return f"{task} has no GREEN run after its last RED run"
+    return ""
+
+
+def cycle(step, args):
+    feature_task = args and re.fullmatch(r"T\d+", args[0])
+    if not feature_task and not (args and re.fullmatch(r"[A-Z][A-Z0-9]*-[A-Za-z0-9][\w-]*", args[0], re.A)):
+        raise Stop(f"usage: scripts/tdd {step} T010 [@suite] <test arguments>, or BUG-12 instead of T010 for a bug fix")
+    task, config = args[0], load_config()
+    name, rest = pick_suite(config, args[1:])
+    if not rest:
+        raise Stop("name the test to run: a file, a test name or both")
+    log = feature_dir() / "tdd.md" if feature_task else BUGS / f"{task}.md"
+    command = cell(f"@{name} {' '.join(shlex.quote(arg) for arg in rest)}")
+    if step == "green" and (task, "RED", command) not in read_log(log):
+        raise Stop(f"{task} has no red run of `{command}`: see the test fail first")
+
+    result = run_suite(config, name, rest)
+    if not result.passed + result.failed:
+        raise Stop("no test ran: the name matches nothing, or every match is skipped")
+    if result.skipped and config["suites"][name]["runner"] in SKIPS_ARE_REAL:
+        raise Stop("a test was skipped, which proves nothing. Start what it needs, or name only the test you mean.")
+
+    if step == "red":
+        if not result.failed:
+            raise Stop("the test already passes, so it proves nothing new. "
+                       "Fix the test, or drop the task if the behavior exists.")
+        record(log, "RED", task, command, result)
+        print(f"tdd: {task} is red. Check that it fails for the expected reason, "
+              "then write the least code that passes.")
+    else:
+        if result.status or result.failed:
+            raise Stop(f"{task} is still red")
+        record(log, "GREEN", task, command, result)
+        print(f"tdd: {task} is green. Refactor now, with the tests passing.")
+
+
+# --- check and gate ----------------------------------------------------------
+
+
+def scenario_problems(spec, tasks, plan):
+    """Acceptance scenarios (US1/AC1) and edge cases (EC1) of spec.md that no test task names.
+
+    A spec from before there were ids has none, and is left alone.
+    """
+    spec = re.sub(r"<!--.*?-->", "", spec, flags=re.S)
+    ids = re.findall(r"^(?:[-*]|\d+\.) \*\*(US\d+/AC\d+|EC\d+)\b", spec, re.M)
+    if not ids:
+        return []
+    edge_cases = re.search(r"^### Edge Cases.*?(?=^#{1,3} |\Z)", spec, re.M | re.S)
+    unnamed = re.findall(r"^(?:[-*]|\d+\.) (\*\*Given\b.*)", spec, re.M)
+    unnamed += re.findall(r"^[-*] (?!\*\*EC\d)(.*)", edge_cases[0] if edge_cases else "", re.M)
+    problems = [f"spec.md has a scenario without an id: {text[:60]}" for text in unnamed]
+    problems += [f"{name} is used twice in spec.md" for name in sorted(set(ids)) if ids.count(name) > 1]
+    covered = "\n".join(re.findall(
+        r"^- \[[ xX]\] T\d+ (?:\[[^\]]*\] )*(?:Test(?: \([^)]*\))?|Characterize): (.*)", tasks, re.M))
+    for name in dict.fromkeys(ids):
+        manual = re.search(rf"^\|[^|]*\b{name}\b[^|]*\|\s*manual\s*\|", plan, re.M)
+        reason = re.search(rf"^No test \({name}\):[ \t]*[^\[\s]", plan, re.M)
+        if not (manual or reason or re.search(rf"\b{name}\b", covered)):
+            problems.append(f'{name} has no test. Name it in a test task, mark it "manual" in the Test Strategy, '
+                            f'or write "No test ({name}): <reason>" in plan.md')
+    return problems
+
+
+def check():
+    folder = feature_dir()
+    if not (folder / "tasks.md").is_file():
+        raise Stop(f"{folder.name}/tasks.md is missing: run /speckit-tasks")
+    tasks = (folder / "tasks.md").read_text(encoding="utf-8")
+    plan = (folder / "plan.md").read_text(encoding="utf-8") if (folder / "plan.md").is_file() else ""
+    rows, problems, found, e2e_stories = read_log(folder / "tdd.md"), [], set(), set()
+
+    def excused(what):  # plan.md may say why a level is left out; "[reason]" is the empty template
+        return re.search(rf"^No {re.escape(what)}:[ \t]*[^\[\s]", plan, re.M)
+
+    tests = re.findall(r"^- \[([ xX])\] (T\d+) ((?:\[[^\]]*\] )*)Test(?: \(([^)]*)\))?: ", tasks, re.M)
+    if not tests:
+        raise Stop('tasks.md has no "Test (level):" task: every behavior starts with one')
+    for mark, task, labels, level in tests:
+        if level not in LEVELS:
+            problems.append(f"{task} has no level: write Test (unit, integration or e2e): ...")
+        found.add(level)
+        if level == "e2e":
+            e2e_stories.update(re.findall(r"\[(US\d+)\]", labels))
+        if mark == " ":
+            problems.append(f"{task} is still open")
+        if cycle_problem(task, rows):
+            problems.append(cycle_problem(task, rows))
+
+    if (folder / "spec.md").is_file():
+        problems += scenario_problems((folder / "spec.md").read_text(encoding="utf-8"), tasks, plan)
+    for level in ("unit", "integration"):
+        if level not in found and not excused(f"{level} tests"):
+            problems.append(f'no {level} test. Add one, or write "No {level} tests: <reason>" in plan.md')
+    if not excused("e2e tests"):
+        if "e2e" not in found:
+            problems.append('no e2e test. Add one, or write "No e2e tests: <reason>" in plan.md')
+        labels = re.findall(r"^- \[[ xX]\] T\d+ ((?:\[[^\]]*\] )+)", tasks, re.M)
+        for story in sorted(set(re.findall(r"\[(US\d+)\]", "".join(labels))) - e2e_stories):
+            if not excused(f"e2e tests ({story})"):
+                problems.append(f'{story} has no e2e test. Add one, or write "No e2e tests ({story}): <reason>" in plan.md')
+    if problems:
+        raise Stop("\ntdd: ".join(problems))
+    print("tdd: every test task was red, then green, at the levels the plan asks for")
+
+
+def check_bugs():
+    problems = [f"{problem} ({log.relative_to(ROOT)})" for log in sorted(BUGS.glob("*.md"))
+                for problem in [cycle_problem(log.stem, read_log(log))] if problem and read_log(log)]
+    if problems:
+        raise Stop("\ntdd: ".join(problems))
+
+
+def shell(command, cwd, env):
+    print(f"tdd: $ {command}", flush=True)
+    bash = shutil.which("bash") or "sh"
+    if subprocess.run([bash, "-c", command], cwd=str(cwd), env=env).returncode:
+        raise Stop(f"gate failed: {command}")
+
+
+def gate(feature=True):
+    if feature:
+        check()
+    check_bugs()
+    config, env = load_config(), dict(os.environ)
+    if not config.get("suites"):
+        pick_suite(config, [])
+    if config.get("setup"):
+        # Runs in bash; what it exports is there for the commands and suites below.
+        with tempfile.TemporaryDirectory(prefix="tdd-") as folder:
+            dump = Path(folder) / "env"
+            save = f"{shlex.quote(sys.executable)} -c 'import json, os, sys; json.dump(dict(os.environ), open(sys.argv[1], \"w\"))' {shlex.quote(str(dump))}"
+            print(f"tdd: $ {config['setup']}", flush=True)
+            if subprocess.run(["bash", "-c", f"set -e\n{config['setup']}\n{save}"], cwd=str(ROOT)).returncode:
+                raise Stop("gate failed: setup")
+            env = json.loads(dump.read_text())
+    for entry in config.get("gate", []):
+        entry = {"run": entry} if isinstance(entry, str) else entry
+        cwd = folder_of(entry, "gate")
+        shell(entry["run"], cwd, environment(cwd, env))
+    passed = skipped = 0
+    for name, suite in config["suites"].items():
+        if suite.get("gate") is False:
+            print(f"tdd: suite {name} is left out of the gate by .specify/tdd.json")
+            continue
+        print(f"tdd: suite {name}", flush=True)
+        result = run_suite(config, name, suite.get("all", []), env)
+        if result.status or result.failed:
+            raise Stop(f"gate failed: suite {name}")
+        if not result.passed:
+            raise Stop(f"gate failed: suite {name} ran no test")
+        passed, skipped = passed + result.passed, skipped + result.skipped
+    note = f", {skipped} skipped" if skipped else ""
+    print(f"tdd: gate passed ({passed} tests{note})")
+
+
+def suites():
+    for name, suite in load_config().get("suites", {}).items():
+        print(f"@{name}\t{suite['runner']}\t{suite.get('dir', '.')}\t{suite['command']}")
+
+
+# --- reminder for coding agents ----------------------------------------------
+
+CODE = re.compile(r"\.(c|cc|cpp|cs|dart|ex|exs|go|h|hpp|java|js|jsx|cjs|mjs|kt|php|py|rb|rs|scala|svelte|swift|ts|tsx|vue)$")
+TEST = re.compile(r"(^|/)(tests?|specs?|__tests__|e2e|testdata|fixtures)/|(^|/)(test_|conftest\.)|[._-](test|spec)\.|Tests?\.\w+$")
+
+
+def hook():
+    """A Claude Code PreToolUse hook: remind, once per red-green cycle, that a test comes first. It never blocks."""
+    try:
+        call = json.load(sys.stdin)
+        name = Path(call["tool_input"]["file_path"]).resolve().relative_to(ROOT).as_posix()
+        if name.startswith(".") or TEST.search(name) or not CODE.search(name):
+            return
+        logs = sorted(BUGS.glob("*.md"))
+        try:
+            logs.append(feature_dir() / "tdd.md")
+        except Stop:
+            pass
+        rows = [row for log in logs for row in read_log(log)]
+        if any(step == "RED" and cycle_problem(task, rows) for task, step, _ in rows):
+            return
+        key = hashlib.sha256(f"{ROOT} {call.get('session_id')} {len(rows)}".encode()).hexdigest()[:16]
+        with open(Path(tempfile.gettempdir()) / f"sdd-tdd-{key}", "x"):
+            pass  # exists already: this reminder was given
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": (
+        f"{name} was edited while no test is recorded as red. New behavior and bug fixes start with a failing test: "
+        "`scripts/tdd red T004 [@suite] <test>` for a task of the feature, `scripts/tdd red BUG-12 [@suite] <test>` for a bug. "
+        "Stubs for that test, refactoring with the tests green, and pure styling need none. See docs/sdd-tdd.md.")}}))
+
+
+def main(argv):
+    command, args = (argv[0] if argv else ""), argv[1:]
+    try:
+        if command in ("red", "green"):
+            cycle(command, args)
+        elif command == "gate" and args == ["--no-feature"]:
+            gate(feature=False)
+        elif command in ("check", "gate", "hook", "suites") and not args:
+            {"check": check, "gate": gate, "hook": hook, "suites": suites}[command]()
+        else:
+            print(__doc__.strip())
+            return 0 if command in ("-h", "--help", "help") else 2
+    except Stop as stop:
+        sys.stdout.flush()
+        print(f"tdd: {stop}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        return 130
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
