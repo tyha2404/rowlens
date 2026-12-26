@@ -655,3 +655,12 @@ async fn join_suggestions_cross_schemas() {
     };
     check_joins_across_schemas(&*conn, "jcs").await;
 }
+
+#[tokio::test]
+async fn join_suggestions_after_table_hints() {
+    let _turn = turn().await;
+    let Some(conn) = connect_env(VAR).await else {
+        return;
+    };
+    check_joins_after_table_hints(&*conn, "jh").await;
+}

@@ -65,3 +65,10 @@ Written by `scripts/tdd.sh`; do not edit by hand.
 | T056 | GREEN | 2026-12-26 17:08 | `cargo test -p rowlens-app suggestions_keep_their_width_near_the_window_edge` | 1 passed, 0 failed |
 | T058 | RED | 2026-12-26 17:15 | `cargo test -p rowlens-sql --lib a_comma_starts_a_new_join_scope` | 0 passed, 1 failed |
 | T058 | GREEN | 2026-12-26 17:15 | `cargo test -p rowlens-sql --lib a_comma_starts_a_new_join_scope` | 1 passed, 0 failed |
+| T065 | RED | 2026-12-26 17:31 | `@rust -p rowlens-sql --lib table_hints_are_not_aliases` | 0 passed, 1 failed |
+| T067 | RED | 2026-12-26 17:31 | `@rust -p rowlens-sql --lib no_join_inside_an_open_quote` | 0 passed, 1 failed |
+| T064 | RED | 2026-12-26 17:32 | `@rust -p rowlens-drivers --no-fail-fast join_suggestions_after_table_hints` | 1 passed, 2 failed |
+| T067 | GREEN | 2026-12-26 17:32 | `@rust -p rowlens-sql --lib no_join_inside_an_open_quote` | 1 passed, 0 failed |
+| T064 | GREEN | 2026-12-26 17:32 | `@rust -p rowlens-drivers --no-fail-fast join_suggestions_after_table_hints` | 3 passed, 0 failed |
+| T065 | RED | 2026-12-26 17:32 | `@rust -p rowlens-sql --lib table_hints_are_not_aliases` | 0 passed, 1 failed |
+| T065 | GREEN | 2026-12-26 17:32 | `@rust -p rowlens-sql --lib table_hints_are_not_aliases` | 1 passed, 0 failed |

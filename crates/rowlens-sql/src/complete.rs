@@ -206,6 +206,9 @@ pub fn complete_in(
         };
     }
     let (qualifier, context_end) = qualifier_before(sql, prefix_start);
+    // `JOIN "cu`: what is inserted lands inside the quotes, so only a plain
+    // name fits.
+    let open_quote = sql[..prefix_start].ends_with(['"', '`', '[']);
 
     // Tokens of the statement around the cursor.
     let scope = scope_at(sql, offset, prefix_start, dialect);
@@ -235,7 +238,7 @@ pub fn complete_in(
         Context::Qualified
     } else if expects_table(sql, &before) {
         let next = words.iter().find(|t| t.range.end > offset);
-        if joins::takes_whole_join(sql, &before, next) {
+        if !open_quote && joins::takes_whole_join(sql, &before, next) {
             // Without the name being typed.
             let others: Vec<&Token> = words
                 .iter()
@@ -256,7 +259,7 @@ pub fn complete_in(
         }
         Context::Table
     } else {
-        if let Some((new, earlier)) = joins::joined(sql, &before, &ctes) {
+        if !open_quote && let Some((new, earlier)) = joins::joined(sql, &before, &ctes) {
             out.join_conditions(&new, &earlier);
         }
         for r in &refs {
@@ -493,6 +496,7 @@ fn table_refs(sql: &str, words: &[&Token]) -> Vec<TableRef> {
             if let Some(w) = words.get(j)
                 && let Some(name) = ident(sql, w)
                 && (w.kind == TokenKind::QuotedIdent || !is_clause_word(&name))
+                && !is_table_hint(sql, words, j)
                 && starter != "INTO"
             {
                 alias = Some(name);
@@ -519,6 +523,15 @@ fn table_refs(sql: &str, words: &[&Token]) -> Vec<TableRef> {
         i = j.max(i + 1);
     }
     refs
+}
+
+/// Whether an optimizer hint starts at `words[i]`, where an alias could be:
+/// `WITH (NOLOCK)` on SQL Server, `INDEXED BY i` on SQLite. (MySQL's `USE
+/// INDEX` begins with a clause word.)
+fn is_table_hint(sql: &str, words: &[&Token], i: usize) -> bool {
+    let next = words.get(i + 1);
+    words[i].is_word(sql, "WITH") && is_punct(sql, next, "(")
+        || words[i].is_word(sql, "INDEXED") && next.is_some_and(|t| t.is_word(sql, "BY"))
 }
 
 /// `a.b.c` starting at `words[i]`: the parts and the index after them.

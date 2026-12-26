@@ -114,4 +114,9 @@ Unit test ở `crates/rowlens-sql/src/complete/joins.rs` trừ khi ghi khác. "M
 | FR-012 tắt tự bật, phím tắt vẫn mở được | e2e | crates/rowlens-app/src/console_ui_tests.rs | SQLite |
 | Điều kiện dài được rút gọn ở giữa | unit | joins.rs | – |
 | SC-003 10.000 bảng và 10.000 khoá ngoại | unit | crates/rowlens-sql/tests/stress.rs | – |
+| EC11 dấu phẩy trong `FROM` | unit | joins.rs | – |
+| EC12 `UPDATE … JOIN` | unit | joins.rs | – |
+| EC13 danh sách gần mép phải cửa sổ | e2e | crates/rowlens-app/src/console_ui_tests.rs | SQLite |
+| EC14 gợi ý tối ưu sau tên bảng | unit + integration | joins.rs; crates/rowlens-drivers/tests/ | SQL Server, MySQL, SQLite (CSDL khác không có cú pháp này) |
+| EC15 dấu nháy chưa đóng | unit | joins.rs | – |
 | Danh sách ở cửa sổ 800×500, giao diện sáng và tối | manual | – | SQLite |

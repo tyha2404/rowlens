@@ -641,6 +641,56 @@ mod tests {
     }
 
     #[test]
+    fn table_hints_are_not_aliases() {
+        let joins = |sql: &str, dialect| inserts(&at_in(sql, dialect, &shop())).join("; ");
+        for (dialect, hint) in [
+            (Dialect::SqlServer, "WITH (NOLOCK)"),
+            (Dialect::MySql, "USE INDEX (PRIMARY)"),
+            (Dialect::MySql, "FORCE INDEX (PRIMARY)"),
+            (Dialect::MySql, "IGNORE KEY (PRIMARY)"),
+            (Dialect::Sqlite, "INDEXED BY orders_idx"),
+            (Dialect::Sqlite, "NOT INDEXED"),
+        ] {
+            let sql = format!("SELECT * FROM orders {hint} JOIN |");
+            assert_eq!(
+                joins(&sql, dialect),
+                "customers c ON c.id = orders.customer_id; order_items oi ON oi.order_id = orders.id",
+                "{hint}"
+            );
+            let sql = format!("SELECT * FROM orders o JOIN customers {hint} ON |");
+            assert_eq!(
+                joins(&sql, dialect),
+                "customers.id = o.customer_id",
+                "{hint}"
+            );
+        }
+        // Without what makes it a hint, the word is a name.
+        assert_eq!(
+            joins(
+                "SELECT * FROM orders indexed JOIN customers c ON |",
+                Dialect::Postgres
+            ),
+            "c.id = indexed.customer_id"
+        );
+    }
+
+    #[test]
+    fn no_join_inside_an_open_quote() {
+        for (dialect, sql) in [
+            (Dialect::Postgres, "SELECT * FROM orders o JOIN \"|"),
+            (Dialect::Postgres, "SELECT * FROM orders o JOIN \"cu|"),
+            (
+                Dialect::Postgres,
+                "SELECT * FROM orders o JOIN customers c ON \"c|",
+            ),
+            (Dialect::MySql, "SELECT * FROM orders o JOIN `cu|"),
+            (Dialect::SqlServer, "SELECT * FROM orders o JOIN [cu|"),
+        ] {
+            assert!(inserts(&at_in(sql, dialect, &shop())).is_empty(), "{sql}");
+        }
+    }
+
+    #[test]
     fn no_join_where_on_does_not_fit() {
         for sql in [
             "SELECT * FROM orders o CROSS JOIN |",

@@ -29,10 +29,10 @@ Mỗi task cài đặt chỉ viết **ít code nhất** cho test ngay trước n
 
 ## Phase 2: Foundational (blocks every story)
 
-- [X] T003 Test (unit): gom các dòng driver thành khoá ngoại, khoá nhiều cột giữ thứ tự, bỏ khoá thiếu tên cột và khoá trùng, `groups_rows_into_foreign_keys` in crates/rowlens-sql/src/complete/joins.rs
+- [X] T003 Test (unit): EC10 gom các dòng driver thành khoá ngoại, khoá nhiều cột giữ thứ tự, bỏ khoá thiếu tên cột và khoá trùng, `groups_rows_into_foreign_keys` in crates/rowlens-sql/src/complete/joins.rs
 - [X] T004 Thêm `ForeignKeyMeta`, `ForeignKeyColumn`, `ForeignKeyMeta::group` theo data-model.md (`ForeignKeyMeta.columns`) trong crates/rowlens-sql/src/complete/joins.rs và export ở crates/rowlens-sql/src/lib.rs (makes T003 pass)
 - [X] T005 Thêm trường `foreign_keys` theo data-model.md (`Catalog.foreign_keys`) trong crates/rowlens-sql/src/complete.rs; thêm `..Default::default()` ở những chỗ dựng `Catalog` không còn biên dịch, không đổi kết quả mong đợi nào
-- [X] T006 Characterize: US1/AC7, US2/AC4, khoá ngoại chưa tải, sau dấu chấm và sau `AND`: kết quả giống hệt khi `foreign_keys` rỗng, `unrelated_positions_are_unchanged` in crates/rowlens-sql/src/complete/joins.rs
+- [X] T006 Characterize: EC6, EC7, EC8, EC9 US1/AC7, US2/AC4, khoá ngoại chưa tải, sau dấu chấm và sau `AND`: kết quả giống hệt khi `foreign_keys` rỗng, `unrelated_positions_are_unchanged` in crates/rowlens-sql/src/complete/joins.rs
 
 **Checkpoint**: Mọi test cũ vẫn đạt, chưa có hành vi mới.
 
@@ -48,7 +48,7 @@ Mỗi task cài đặt chỉ viết **ít code nhất** cho test ngay trước n
 - [X] T008 [US1] Test (e2e): FR-012 tắt tự bật thì gõ không mở danh sách, `ShowCompletions` vẫn mở và có mục nối, `joins_are_suggested_on_request_when_auto_is_off` in crates/rowlens-app/src/console_ui_tests.rs (stays red until T024)
 - [X] T009 [US1] Test (integration): US1/AC2, US1/AC3 câu lệnh tạo từ gợi ý ở cả hai chiều chạy được và trả đúng dòng trên PostgreSQL, MySQL, SQL Server, SQLite, CockroachDB và TiDB, `join_suggestions_run` in crates/rowlens-drivers/tests/{postgres,mysql,sqlserver,sqlite,compat}.rs (stays red until T014)
 - [X] T010 [US1] Test (unit): SC-003 10.000 bảng và 10.000 khoá ngoại vẫn có mục nối trong giới hạn (100 ms ở release, nới cho bản debug), `joins_with_ten_thousand_foreign_keys` in crates/rowlens-sql/tests/stress.rs (stays red until T012)
-- [X] T011 [US1] Test (unit): US1/AC2, US1/AC4 khoá chiều đi sau `JOIN`, `INNER`, `LEFT`, `RIGHT` và `FULL JOIN`; gọi bảng đã có bằng alias, hoặc bằng tên khi không có alias, `join_inserts_table_alias_and_condition` in crates/rowlens-sql/src/complete/joins.rs
+- [X] T011 [US1] Test (unit): EC4 US1/AC2, US1/AC4 khoá chiều đi sau `JOIN`, `INNER`, `LEFT`, `RIGHT` và `FULL JOIN`; gọi bảng đã có bằng alias, hoặc bằng tên khi không có alias, `join_inserts_table_alias_and_condition` in crates/rowlens-sql/src/complete/joins.rs
 - [X] T012 [US1] Sinh mục `ItemKind::Join` cho khoá chiều đi, với các trường theo data-model.md (`Item.label`, `Item.detail`, `Item.insert`), trong crates/rowlens-sql/src/complete/joins.rs, gọi từ crates/rowlens-sql/src/complete.rs (makes T010, T011 pass)
 - [X] T013 [US1] Test (unit): US1/AC3 khoá chiều đến, `join_follows_incoming_keys` in crates/rowlens-sql/src/complete/joins.rs
 - [X] T014 [US1] Thêm chiều đến trong crates/rowlens-sql/src/complete/joins.rs (makes T009, T013 pass)
@@ -56,9 +56,9 @@ Mỗi task cài đặt chỉ viết **ít code nhất** cho test ngay trước n
 - [X] T016 [US1] Xếp hạng `ItemKind::Join` trong `rank` của crates/rowlens-sql/src/complete.rs (makes T015 pass)
 - [X] T017 [US1] Test (unit): US1/AC6 quan hệ với mọi bảng đứng trước con trỏ, bảng gần nhất trước rồi tới tên bảng, `nearest_table_comes_first` in crates/rowlens-sql/src/complete/joins.rs
 - [X] T018 [US1] Giữ thứ tự đó qua `rank` trong crates/rowlens-sql/src/complete.rs và crates/rowlens-sql/src/complete/joins.rs (makes T017 pass)
-- [X] T019 [US1] Test (unit): chỉ dùng bảng cùng mệnh đề `FROM` và trước con trỏ: subquery trong và ngoài, `UNION`, `IS DISTINCT FROM`, bảng dẫn xuất, CTE trùng tên bảng thật, `only_tables_in_scope_are_joined` in crates/rowlens-sql/src/complete/joins.rs
+- [X] T019 [US1] Test (unit): EC1, EC2 chỉ dùng bảng cùng mệnh đề `FROM` và trước con trỏ: subquery trong và ngoài, `UNION`, `IS DISTINCT FROM`, bảng dẫn xuất, CTE trùng tên bảng thật, `only_tables_in_scope_are_joined` in crates/rowlens-sql/src/complete/joins.rs
 - [X] T020 [US1] Viết `FromScope` theo research.md mục 3 trong crates/rowlens-sql/src/complete/joins.rs (makes T019 pass)
-- [X] T021 [US1] Test (unit): không có mục nối sau `CROSS JOIN`, `NATURAL [LEFT] JOIN`, hoặc khi alias, `AS`, `ON`, `USING` đã nằm sau con trỏ, `no_join_where_on_does_not_fit` in crates/rowlens-sql/src/complete/joins.rs
+- [X] T021 [US1] Test (unit): EC3, EC5 không có mục nối sau `CROSS JOIN`, `NATURAL [LEFT] JOIN`, hoặc khi alias, `AS`, `ON`, `USING` đã nằm sau con trỏ, `no_join_where_on_does_not_fit` in crates/rowlens-sql/src/complete/joins.rs
 - [X] T022 [US1] Chặn các trường hợp đó trong crates/rowlens-sql/src/complete/joins.rs (makes T021 pass)
 - [X] T023 [US1] Đưa khoá ngoại đã tải vào `Catalog` khi tải xong schema, thay các khoá cũ của schema đó và xoá khi tải lại, trong crates/rowlens-app/src/metadata.rs
 - [X] T024 [US1] Hiển thị `ItemKind::Join` trong crates/rowlens-app/src/completion.rs (makes T007, T008 pass)
@@ -122,7 +122,7 @@ Mỗi task cài đặt chỉ viết **ít code nhất** cho test ngay trước n
 - [X] T053 Đo SC-003 ở bản release: `cargo test --release -p rowlens-sql --test stress`
 - [X] T054 Xem trong ứng dụng đang chạy theo specs/001-fk-join-suggestions/quickstart.md: danh sách ở cửa sổ 800×500, giao diện sáng và tối
 - [X] T055 Chạy `scripts/tdd.sh gate` và sửa những gì nó báo
-- [X] T056 Test (e2e): FR hiển thị, tìm ra ở T054: gần mép phải của cửa sổ 800×500, danh sách dịch sang trái chứ không bị cắt, `suggestions_keep_their_width_near_the_window_edge` in crates/rowlens-app/src/console_ui_tests.rs
+- [X] T056 Test (e2e): EC13 FR hiển thị, tìm ra ở T054: gần mép phải của cửa sổ 800×500, danh sách dịch sang trái chứ không bị cắt, `suggestions_keep_their_width_near_the_window_edge` in crates/rowlens-app/src/console_ui_tests.rs
 - [X] T057 Giữ popup trong cửa sổ trong vendor/gpui-component/src/input/popovers/{caret_anchored,completion_menu}.rs (makes T056 pass)
 
 ---
@@ -145,9 +145,18 @@ Mỗi task cài đặt chỉ viết **ít code nhất** cho test ngay trước n
 
 ## Phase 7: Convergence
 
-- [X] T058 Test (unit): sau dấu phẩy trong `FROM orders o, cats c`, `JOIN` và `ON` chỉ gợi ý nối với các bảng đứng sau dấu phẩy cuối, `a_comma_starts_a_new_join_scope` in crates/rowlens-sql/src/complete/joins.rs per US3, SC-002 (contradicts)
+- [X] T058 Test (unit): EC11 sau dấu phẩy trong `FROM orders o, cats c`, `JOIN` và `ON` chỉ gợi ý nối với các bảng đứng sau dấu phẩy cuối, `a_comma_starts_a_new_join_scope` in crates/rowlens-sql/src/complete/joins.rs per US3, SC-002 (contradicts)
 - [X] T059 Chỉ lấy các bảng sau dấu phẩy cuối cùng độ sâu ngoặc khi tìm bảng để nối trong crates/rowlens-sql/src/complete/joins.rs; alias vẫn tránh trùng với mọi bảng trong câu (makes T058 pass) per US3, SC-002 (contradicts)
-- [X] T060 Characterize: bảng dẫn xuất mang tên một bảng thật (`FROM (SELECT 1 AS id) orders JOIN`, có và không có `AS`) không tạo ra gợi ý nối, in crates/rowlens-sql/src/complete/joins.rs per Edge Cases (partial)
-- [X] T061 Characterize: `UPDATE orders o JOIN` của MySQL có gợi ý nối, còn `UPDATE … FROM cats c JOIN` không nối vào bảng được sửa, in crates/rowlens-sql/src/complete/joins.rs per plan: research.md phạm vi FROM (partial)
+- [X] T060 Characterize: EC2 bảng dẫn xuất mang tên một bảng thật (`FROM (SELECT 1 AS id) orders JOIN`, có và không có `AS`) không tạo ra gợi ý nối, in crates/rowlens-sql/src/complete/joins.rs per Edge Cases (partial)
+- [X] T061 Characterize: EC12 `UPDATE orders o JOIN` của MySQL có gợi ý nối, còn `UPDATE … FROM cats c JOIN` không nối vào bảng được sửa, in crates/rowlens-sql/src/complete/joins.rs per plan: research.md phạm vi FROM (partial)
 - [X] T062 Characterize: thời gian gợi ý sau `ON`, và khi 10.000 khoá cùng trỏ tới một bảng, nằm trong 100 ms, in crates/rowlens-sql/tests/stress.rs per SC-003 (partial)
 - [X] T063 Chạy `scripts/tdd.sh gate`
+
+## Phase 8: Convergence
+
+- [X] T064 [US3] Test (integration): EC14 sau `WITH (NOLOCK)`, `USE INDEX`, `INDEXED BY` câu lệnh tạo từ gợi ý chạy được trên SQL Server, MySQL và SQLite, `join_suggestions_after_table_hints` in crates/rowlens-drivers/tests/{sqlserver,mysql,sqlite}.rs per EC14 (contradicts)
+- [X] T065 [US3] Test (unit): EC14 từ khoá của gợi ý tối ưu không phải alias, `table_hints_are_not_aliases` in crates/rowlens-sql/src/complete/joins.rs per EC14 (contradicts)
+- [X] T066 [US3] Nhận ra gợi ý tối ưu trong `table_refs` của crates/rowlens-sql/src/complete.rs (makes T064, T065 pass)
+- [X] T067 [US3] Test (unit): EC15 không có mục nối khi tên đang gõ nằm trong dấu nháy chưa đóng, `no_join_inside_an_open_quote` in crates/rowlens-sql/src/complete/joins.rs per EC15 (contradicts)
+- [X] T068 [US3] Bỏ mục nối ở đó trong crates/rowlens-sql/src/complete.rs (makes T067 pass)
+- [X] T069 Chạy `scripts/tdd gate`

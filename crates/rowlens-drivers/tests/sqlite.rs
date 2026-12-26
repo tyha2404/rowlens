@@ -301,3 +301,10 @@ async fn join_suggestions_run_on_a_complex_schema() {
     let conn = connect(&config(&dir.path().join("j.db"))).await.unwrap();
     check_joins_of_a_complex_schema(&*conn, "jx").await;
 }
+
+#[tokio::test]
+async fn join_suggestions_after_table_hints() {
+    let dir = tempfile::tempdir().unwrap();
+    let conn = connect(&config(&dir.path().join("j.db"))).await.unwrap();
+    check_joins_after_table_hints(&*conn, "jh").await;
+}

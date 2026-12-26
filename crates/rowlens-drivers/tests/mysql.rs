@@ -576,3 +576,9 @@ async fn join_suggestions_cross_schemas() {
     let conn = common::connect(&config).await.expect("connect as root");
     check_joins_across_schemas(&*conn, "jcs").await;
 }
+
+#[tokio::test]
+async fn join_suggestions_after_table_hints() {
+    let Some(conn) = connect().await else { return };
+    check_joins_after_table_hints(&*conn, "jh").await;
+}

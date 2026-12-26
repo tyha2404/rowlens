@@ -744,3 +744,37 @@ pub async fn check_joins_across_schemas(conn: &dyn Connection, p: &str) {
         exec(conn, sql).await;
     }
 }
+
+/// Optimizer hints after a table without an alias: the joins still run.
+pub async fn check_joins_after_table_hints(conn: &dyn Connection, prefix: &str) {
+    create_shop(conn, prefix).await;
+    let index = format!("{prefix}_by_customer");
+    let hint = match conn.kind() {
+        DriverKind::SqlServer => "WITH (NOLOCK)".to_owned(),
+        DriverKind::MySql => format!("USE INDEX ({index})"),
+        DriverKind::Sqlite => format!("INDEXED BY {index}"),
+        other => panic!("{other:?} has no table hints"),
+    };
+    exec(
+        conn,
+        &format!("CREATE INDEX {index} ON {prefix}_orders (customer_id)"),
+    )
+    .await;
+    let schema = conn.current_schema().await.unwrap().expect("schema");
+    let catalog = completion_catalog(conn, &[&schema]).await;
+    // SQLite refuses a query that cannot use the index.
+    let sql = format!("SELECT COUNT(*) FROM {prefix}_orders {hint} JOIN {prefix}_customers c ON ");
+    let joins = accept_joins(conn, &catalog, &sql).await;
+    assert_eq!(
+        joins,
+        [(
+            format!("c.id = {prefix}_orders.customer_id"),
+            "2".to_owned()
+        )]
+    );
+    let sql = format!("SELECT COUNT(*) FROM {prefix}_orders {hint} JOIN {prefix}_c");
+    let joins = accept_joins(conn, &catalog, &sql).await;
+    assert_eq!(joins.len(), 1, "{joins:?}");
+    assert_eq!(joins[0].1, "2");
+    drop_shop(conn, prefix).await;
+}

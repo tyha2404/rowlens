@@ -25,19 +25,19 @@ dòng đã nối.
 
 **Acceptance Scenarios**:
 
-1. **Given** `SELECT * FROM orders o JOIN |`, **When** mở gợi ý, **Then** `customers` và `order_items` đứng trước mọi bảng
+1. **US1/AC1** **Given** `SELECT * FROM orders o JOIN |`, **When** mở gợi ý, **Then** `customers` và `order_items` đứng trước mọi bảng
    không liên quan, và mỗi mục hiện điều kiện nối của nó.
-2. **Given** danh sách ở kịch bản 1, **When** chọn mục `customers`, **Then** câu lệnh thành
+2. **US1/AC2** **Given** danh sách ở kịch bản 1, **When** chọn mục `customers`, **Then** câu lệnh thành
    `SELECT * FROM orders o JOIN customers c ON c.id = o.customer_id` và chạy được ngay.
-3. **Given** danh sách ở kịch bản 1, **When** chọn mục `order_items` (khoá ngoại theo chiều đến), **Then** phần chèn vào là
+3. **US1/AC3** **Given** danh sách ở kịch bản 1, **When** chọn mục `order_items` (khoá ngoại theo chiều đến), **Then** phần chèn vào là
    `order_items oi ON oi.order_id = o.id`.
-4. **Given** `SELECT * FROM orders JOIN |` (bảng không có alias), **When** chọn `customers`, **Then** điều kiện dùng tên bảng:
+4. **US1/AC4** **Given** `SELECT * FROM orders JOIN |` (bảng không có alias), **When** chọn `customers`, **Then** điều kiện dùng tên bảng:
    `customers c ON c.id = orders.customer_id`.
-5. **Given** `SELECT * FROM orders o JOIN cu|`, **When** gợi ý hiện ra, **Then** mục nối `customers` đứng đầu, mục
+5. **US1/AC5** **Given** `SELECT * FROM orders o JOIN cu|`, **When** gợi ý hiện ra, **Then** mục nối `customers` đứng đầu, mục
    `customers` thường vẫn còn bên dưới, và mục được chọn thay cho phần `cu` đã gõ.
-6. **Given** câu đã có `orders o JOIN customers c ON c.id = o.customer_id JOIN |`, **When** mở gợi ý, **Then** có các bảng liên
+6. **US1/AC6** **Given** câu đã có `orders o JOIN customers c ON c.id = o.customer_id JOIN |`, **When** mở gợi ý, **Then** có các bảng liên
    quan tới `orders` và cả các bảng liên quan tới `customers`.
-7. **Given** bảng trong câu không có khoá ngoại nào, **When** mở gợi ý sau `JOIN`, **Then** danh sách giống hệt hiện nay.
+7. **US1/AC7** **Given** bảng trong câu không có khoá ngoại nào, **When** mở gợi ý sau `JOIN`, **Then** danh sách giống hệt hiện nay.
 
 ---
 
@@ -51,13 +51,13 @@ Người dùng tự gõ tên bảng và alias, rồi gõ `ON`. Gợi ý đầu t
 
 **Acceptance Scenarios**:
 
-1. **Given** `SELECT * FROM orders o JOIN customers c ON |`, **When** mở gợi ý, **Then** mục đầu tiên là
+1. **US2/AC1** **Given** `SELECT * FROM orders o JOIN customers c ON |`, **When** mở gợi ý, **Then** mục đầu tiên là
    `c.id = o.customer_id`, các cột vẫn nằm bên dưới, và chọn mục đó sẽ chèn nguyên điều kiện.
-2. **Given** `SELECT * FROM orders o JOIN customers c ON c|`, **When** gợi ý hiện ra, **Then** điều kiện nối vẫn đứng đầu và thay
+2. **US2/AC2** **Given** `SELECT * FROM orders o JOIN customers c ON c|`, **When** gợi ý hiện ra, **Then** điều kiện nối vẫn đứng đầu và thay
    cho chữ `c` đã gõ.
-3. **Given** ba bảng đã có trong câu và bảng vừa nối liên quan tới hai bảng trước nó, **When** mở gợi ý sau `ON`, **Then** có
+3. **US2/AC3** **Given** ba bảng đã có trong câu và bảng vừa nối liên quan tới hai bảng trước nó, **When** mở gợi ý sau `ON`, **Then** có
    một mục cho mỗi quan hệ, bảng gần con trỏ hơn đứng trước.
-4. **Given** bảng vừa nối không liên quan tới bảng nào trước nó, **When** mở gợi ý sau `ON`, **Then** danh sách giống hệt hiện
+4. **US2/AC4** **Given** bảng vừa nối không liên quan tới bảng nào trước nó, **When** mở gợi ý sau `ON`, **Then** danh sách giống hệt hiện
    nay.
 
 ---
@@ -73,32 +73,38 @@ chạy đúng, không cần sửa tay.
 
 **Acceptance Scenarios**:
 
-1. **Given** khoá ngoại gồm hai cột, **When** chọn gợi ý, **Then** điều kiện có đủ các cặp cột nối bằng `AND`, đúng thứ tự khai
+1. **US3/AC1** **Given** khoá ngoại gồm hai cột, **When** chọn gợi ý, **Then** điều kiện có đủ các cặp cột nối bằng `AND`, đúng thứ tự khai
    báo của khoá.
-2. **Given** `orders` có `billing_address_id` và `shipping_address_id` cùng trỏ tới `addresses`, **When** mở gợi ý sau `JOIN`
+2. **US3/AC2** **Given** `orders` có `billing_address_id` và `shipping_address_id` cùng trỏ tới `addresses`, **When** mở gợi ý sau `JOIN`
    hoặc `ON`, **Then** có hai mục riêng, phân biệt được bằng điều kiện hiện trên mục.
-3. **Given** `employees e` có `manager_id → employees.id`, **When** mở gợi ý sau `JOIN`, **Then** có hai mục cho hai chiều:
+3. **US3/AC3** **Given** `employees e` có `manager_id → employees.id`, **When** mở gợi ý sau `JOIN`, **Then** có hai mục cho hai chiều:
    `employees e2 ON e2.id = e.manager_id` và `employees e2 ON e2.manager_id = e.id`.
-4. **Given** alias định dùng đã có trong câu, **When** chọn gợi ý, **Then** alias mới được thêm số (`c2`, `c3`…) và không trùng.
-5. **Given** bảng có tên mà alias viết tắt là từ khoá (`order_notes` → `on`), **When** chọn gợi ý, **Then** alias được đổi để câu
+4. **US3/AC4** **Given** alias định dùng đã có trong câu, **When** chọn gợi ý, **Then** alias mới được thêm số (`c2`, `c3`…) và không trùng.
+5. **US3/AC5** **Given** bảng có tên mà alias viết tắt là từ khoá (`order_notes` → `on`), **When** chọn gợi ý, **Then** alias được đổi để câu
    lệnh vẫn hợp lệ.
-6. **Given** tên bảng hoặc cột có chữ hoa, dấu cách hay là từ khoá, **When** chọn gợi ý, **Then** tên được quote đúng kiểu của
+6. **US3/AC6** **Given** tên bảng hoặc cột có chữ hoa, dấu cách hay là từ khoá, **When** chọn gợi ý, **Then** tên được quote đúng kiểu của
    CSDL đang dùng.
-7. **Given** bảng liên quan nằm ở schema khác schema mặc định của console, **When** chọn gợi ý, **Then** tên bảng có kèm schema.
+7. **US3/AC7** **Given** bảng liên quan nằm ở schema khác schema mặc định của console, **When** chọn gợi ý, **Then** tên bảng có kèm schema.
 
 ### Edge Cases
 
-- Câu lệnh có subquery hoặc `UNION`: chỉ xét các bảng cùng mệnh đề `FROM` với con trỏ và đứng trước nó. Bảng ở truy vấn trong,
+- **EC1** Câu lệnh có subquery hoặc `UNION`: chỉ xét các bảng cùng mệnh đề `FROM` với con trỏ và đứng trước nó. Bảng ở truy vấn trong,
   truy vấn ngoài hay nhánh `UNION` khác không tạo ra gợi ý nối.
-- Tên trong câu là CTE hoặc bảng dẫn xuất trùng tên với bảng thật: không coi là bảng thật, không gợi ý nối.
-- Sau `CROSS JOIN` và `NATURAL JOIN`: không có mục nối vì hai kiểu này không nhận `ON`; danh sách như hiện nay.
-- `LEFT`, `RIGHT`, `FULL`, `INNER JOIN`: hoạt động như `JOIN`; kiểu nối người dùng đã gõ được giữ nguyên.
-- Phía sau con trỏ đã có alias, `ON` hoặc `USING` của chính phép nối này: không có mục nối sau `JOIN`, để không chèn hai lần.
-- Đã gõ dấu chấm (`ON c.|`, `JOIN sales.|`): giữ cách gợi ý hiện nay.
-- Sau `AND` trong điều kiện `ON`: giữ cách gợi ý hiện nay.
-- Khoá ngoại chưa tải xong, hoặc không đọc được vì thiếu quyền: gợi ý như hiện nay, không báo lỗi và không chặn việc gõ.
-- Khoá ngoại từ một schema chưa tải trỏ đến bảng trong câu: chưa hiện cho tới khi schema đó được tải.
-- Hai khoá ngoại khai báo trùng nhau: chỉ hiện một mục.
+- **EC2** Tên trong câu là CTE hoặc bảng dẫn xuất trùng tên với bảng thật: không coi là bảng thật, không gợi ý nối.
+- **EC3** Sau `CROSS JOIN` và `NATURAL JOIN`: không có mục nối vì hai kiểu này không nhận `ON`; danh sách như hiện nay.
+- **EC4** `LEFT`, `RIGHT`, `FULL`, `INNER JOIN`: hoạt động như `JOIN`; kiểu nối người dùng đã gõ được giữ nguyên.
+- **EC5** Phía sau con trỏ đã có alias, `ON` hoặc `USING` của chính phép nối này: không có mục nối sau `JOIN`, để không chèn hai lần.
+- **EC6** Đã gõ dấu chấm (`ON c.|`, `JOIN sales.|`): giữ cách gợi ý hiện nay.
+- **EC7** Sau `AND` trong điều kiện `ON`: giữ cách gợi ý hiện nay.
+- **EC8** Khoá ngoại chưa tải xong, hoặc không đọc được vì thiếu quyền: gợi ý như hiện nay, không báo lỗi và không chặn việc gõ.
+- **EC9** Khoá ngoại từ một schema chưa tải trỏ đến bảng trong câu: chưa hiện cho tới khi schema đó được tải.
+- **EC10** Hai khoá ngoại khai báo trùng nhau: chỉ hiện một mục.
+- **EC11** `FROM a, b JOIN |`: chỉ xét các bảng sau dấu phẩy cuối. PostgreSQL và MySQL không cho điều kiện gọi tên bảng đứng trước dấu phẩy.
+- **EC12** `UPDATE orders o JOIN |` của MySQL: có mục nối như trong `FROM`. Phép nối trong `UPDATE … FROM` không nối vào bảng được sửa.
+- **EC13** Con trỏ gần mép phải của cửa sổ nhỏ: danh sách dịch sang trái, không bị cắt.
+- **EC14** Bảng có gợi ý cho bộ tối ưu mà không có alias (`orders WITH (NOLOCK)`, `orders USE INDEX (…)`, `orders INDEXED BY …`): từ khoá
+  đó không phải alias, điều kiện gọi bảng bằng tên.
+- **EC15** Đang gõ tên trong dấu nháy chưa đóng (`JOIN "cu|`, `ON "c|`): không có mục nối, vì phần chèn vào sẽ nằm trong dấu nháy.
 
 ## Requirements *(mandatory)*
 
@@ -147,7 +153,7 @@ chạy đúng, không cần sửa tay.
 - Từ khoá `ON` và `AND` chèn vào được viết HOA. Theo kiểu chữ của người dùng là việc để sau.
 - Người dùng xem và tự chạy câu lệnh; tính năng không tự chạy gì.
 - Ngoài phạm vi: đoán quan hệ theo tên cột, `JOIN … USING`, nối qua bảng trung gian (nhiều–nhiều) trong một lần chọn,
-  `STRAIGHT_JOIN`, `FROM a, b`.
+  `STRAIGHT_JOIN`, gợi ý sau dấu phẩy trong `FROM a, |`.
 - Dựa vào danh sách khoá ngoại mà ứng dụng đã tải cho từng schema.
 
 ## Rowlens Checks *(mandatory)*
