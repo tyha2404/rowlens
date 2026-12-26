@@ -3,7 +3,7 @@
 Packages for every version are on the
 [Releases](https://github.com/tyha2404/rowlens/releases) page.
 
-## Unreleased
+## 1.6.0 - 2026-12-27
 
 - Joins are suggested from foreign keys. After `JOIN`, related tables come first
   and bring their alias and `ON` condition; after `ON`, the whole condition is

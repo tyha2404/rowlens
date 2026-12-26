@@ -24,8 +24,17 @@ async fn drop_table(conn: &dyn Connection, name: &str) {
         .unwrap();
 }
 
+/// One test at a time: they create tables and read the system catalog, and
+/// SQL Server ends one of two sessions that do so at once as a deadlock victim
+/// (error 1205).
+async fn turn() -> tokio::sync::MutexGuard<'static, ()> {
+    static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    TURN.lock().await
+}
+
 #[tokio::test]
 async fn connects_and_reports_its_version() {
+    let _turn = turn().await;
     let Some(conn) = connect_env(VAR).await else {
         return;
     };
@@ -45,6 +54,7 @@ async fn connects_and_reports_its_version() {
 
 #[tokio::test]
 async fn a_wrong_password_is_a_connection_error() {
+    let _turn = turn().await;
     let Ok(url) = std::env::var(VAR) else {
         eprintln!("{VAR} not set; skipping integration test");
         return;
@@ -60,6 +70,7 @@ async fn a_wrong_password_is_a_connection_error() {
 
 #[tokio::test]
 async fn ddl_dml_listing_foreign_keys_and_transactions() {
+    let _turn = turn().await;
     let Some(conn) = connect_env(VAR).await else {
         return;
     };
@@ -189,6 +200,7 @@ async fn ddl_dml_listing_foreign_keys_and_transactions() {
 
 #[tokio::test]
 async fn values_of_every_common_type_are_decoded() {
+    let _turn = turn().await;
     let Some(conn) = connect_env(VAR).await else {
         return;
     };
@@ -258,6 +270,7 @@ async fn values_of_every_common_type_are_decoded() {
 
 #[tokio::test]
 async fn parameters_are_bound_not_spliced() {
+    let _turn = turn().await;
     let Some(conn) = connect_env(VAR).await else {
         return;
     };
@@ -321,6 +334,7 @@ async fn parameters_are_bound_not_spliced() {
 
 #[tokio::test]
 async fn results_stream_in_batches() {
+    let _turn = turn().await;
     let Some(conn) = connect_env(VAR).await else {
         return;
     };
@@ -342,6 +356,7 @@ async fn results_stream_in_batches() {
 
 #[tokio::test]
 async fn cancel_stops_the_statement_and_keeps_the_session() {
+    let _turn = turn().await;
     let Some(conn) = connect_env(VAR).await else {
         return;
     };
@@ -373,6 +388,7 @@ async fn cancel_stops_the_statement_and_keeps_the_session() {
 
 #[tokio::test]
 async fn terminate_ends_the_session_from_another_connection() {
+    let _turn = turn().await;
     let Some(conn) = connect_env(VAR).await else {
         return;
     };
@@ -394,6 +410,7 @@ async fn terminate_ends_the_session_from_another_connection() {
 
 #[tokio::test]
 async fn generated_paging_and_filter_queries_run_on_the_server() {
+    let _turn = turn().await;
     let Some(conn) = connect_env(VAR).await else {
         return;
     };
@@ -488,6 +505,7 @@ async fn generated_paging_and_filter_queries_run_on_the_server() {
 /// T-SQL has no read-only session: the driver itself refuses writes.
 #[tokio::test]
 async fn read_only_connections_refuse_writes() {
+    let _turn = turn().await;
     let Some(rw) = connect_env(VAR).await else {
         return;
     };
@@ -548,6 +566,7 @@ fn table(events: Vec<QueryEvent>) -> (Vec<Column>, Vec<Row>) {
 /// Every dashboard query runs, and gives the columns the app reads.
 #[tokio::test]
 async fn dashboard_queries_run() {
+    let _turn = turn().await;
     use rowlens_drivers::dashboard as d;
     let kind = DriverKind::SqlServer;
     let Some(conn) = connect_env("ROWLENS_TEST_MSSQL_URL").await else {
@@ -603,6 +622,7 @@ async fn dashboard_queries_run() {
 
 #[tokio::test]
 async fn join_suggestions_run() {
+    let _turn = turn().await;
     let Some(conn) = connect_env(VAR).await else {
         return;
     };
@@ -611,6 +631,7 @@ async fn join_suggestions_run() {
 
 #[tokio::test]
 async fn join_conditions_run() {
+    let _turn = turn().await;
     let Some(conn) = connect_env(VAR).await else {
         return;
     };
@@ -619,6 +640,7 @@ async fn join_conditions_run() {
 
 #[tokio::test]
 async fn join_suggestions_run_on_a_complex_schema() {
+    let _turn = turn().await;
     let Some(conn) = connect_env(VAR).await else {
         return;
     };
@@ -627,6 +649,7 @@ async fn join_suggestions_run_on_a_complex_schema() {
 
 #[tokio::test]
 async fn join_suggestions_cross_schemas() {
+    let _turn = turn().await;
     let Some(conn) = connect_env(VAR).await else {
         return;
     };
