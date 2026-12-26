@@ -715,6 +715,11 @@ impl ServerPaging {
     }
 }
 
+/// Whether server-paged results count their rows without being asked.
+fn auto_count(cx: &App) -> bool {
+    crate::settings::settings(cx).query.auto_count_rows
+}
+
 pub enum ResultsEvent {
     /// Save staged changes of a result set (the console runs them).
     Submit {
@@ -3067,6 +3072,22 @@ impl ResultsPanel {
                         .whitespace_nowrap()
                         .child(label),
                 )
+                .when(pages.is_none(), |el| {
+                    let busy = self.counting || self.next_server.is_some();
+                    el.child(
+                        Button::new(("count-rows", set_ix))
+                            .cursor_pointer()
+                            .small()
+                            .ghost()
+                            .label("Count rows")
+                            .tooltip("Run COUNT(*) for this result. Settings can do it every time.")
+                            .disabled(busy)
+                            .pointer_if(!busy)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.count_rows(set_ix, cx);
+                            })),
+                    )
+                })
                 .child(
                     Button::new(("next-page", set_ix))
                         .cursor_pointer()
@@ -3222,7 +3243,8 @@ impl ResultsPanel {
         Some(sql)
     }
 
-    /// Open a query directly in server-paging mode (always paginated with real row count).
+    /// Open a query directly in server-paging mode. The rows are counted when
+    /// the settings say so, else when the user asks (Count rows).
     ///
     /// `table` (schema, name) names the table behind `base_sql`, when there is
     /// one: its primary key (from the cached metadata) orders the pages so
@@ -3231,7 +3253,6 @@ impl ResultsPanel {
         &mut self,
         base_sql: String,
         page_size: usize,
-        count: bool,
         table: Option<(&str, &str)>,
         cx: &mut Context<Self>,
     ) {
@@ -3280,7 +3301,8 @@ impl ResultsPanel {
             Some(state.page_size),
             Some(0),
         );
-        let count_sql = count.then(|| rowlens_sql::build_count_query(self.dialect, &base_sql, &[]));
+        let count_sql =
+            auto_count(cx).then(|| rowlens_sql::build_count_query(self.dialect, &base_sql, &[]));
         self.count_sql = count_sql.clone();
         self.next_server = Some(state);
         cx.emit(ResultsEvent::ReloadServer { sql, count_sql });
@@ -3310,7 +3332,7 @@ impl ResultsPanel {
                 state.page_size = size;
                 state.page = 0;
                 state.cursors.clear();
-                let need_count = state.total_rows.is_none();
+                let need_count = auto_count(cx);
                 self.request_page(set_ix, state, need_count, cx);
             }
             None => {
@@ -3333,8 +3355,15 @@ impl ResultsPanel {
                     key_columns,
                     cursors: Vec::new(),
                 };
-                self.request_page(set_ix, state, true, cx);
+                self.request_page(set_ix, state, auto_count(cx), cx);
             }
+        }
+    }
+
+    /// Count the rows of a server-paged result now (and read its page again).
+    fn count_rows(&mut self, set_ix: usize, cx: &mut Context<Self>) {
+        if let Some(state) = self.sets.get(set_ix).and_then(|s| s.server.clone()) {
+            self.request_page(set_ix, state, true, cx);
         }
     }
 
@@ -3367,7 +3396,7 @@ impl ResultsPanel {
             }
         }
         state.page = page;
-        let need_count = state.total_rows.is_none();
+        let need_count = auto_count(cx);
         self.request_page(set_ix, state, need_count, cx);
     }
 
@@ -3388,7 +3417,7 @@ impl ResultsPanel {
         state.page = 0;
         state.total_rows = None;
         state.cursors.clear();
-        self.request_page(set_ix, state, true, cx);
+        self.request_page(set_ix, state, auto_count(cx), cx);
     }
 
     /// Ask the console to run one page of `state`, and the row count when

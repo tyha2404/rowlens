@@ -131,7 +131,7 @@ pub fn list_processes_sql(kind: DriverKind) -> &'static str {
             "SELECT CAST(s.session_id AS varchar(20)) AS id, s.login_name AS [user], \
              COALESCE(s.host_name, '') AS host, DB_NAME(COALESCE(r.database_id, s.database_id)) AS db, \
              COALESCE(r.status, s.status) AS state, \
-             COALESCE(r.total_elapsed_time / 1000, DATEDIFF(second, s.last_request_start_time, GETDATE())) AS time_sec, \
+             COALESCE(r.total_elapsed_time / 1000, CASE WHEN s.last_request_start_time > '19010101' THEN DATEDIFF(second, s.last_request_start_time, GETDATE()) ELSE 0 END) AS time_sec, \
              COALESCE(t.text, '') AS info \
              FROM sys.dm_exec_sessions s \
              LEFT JOIN sys.dm_exec_requests r ON r.session_id = s.session_id \

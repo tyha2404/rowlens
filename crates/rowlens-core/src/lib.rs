@@ -7,6 +7,7 @@ mod driver;
 mod error;
 pub mod fuzzy;
 mod product;
+mod savepoint;
 pub mod structured;
 mod value;
 
@@ -20,4 +21,5 @@ pub use driver::{
 };
 pub use error::{Error, QueryError, Result};
 pub use product::Product;
+pub use savepoint::Savepoint;
 pub use value::{Value, format_hex};

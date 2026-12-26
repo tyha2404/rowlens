@@ -9,6 +9,12 @@ pub fn map_type(from: Dialect, to: Dialect, type_name: &str) -> String {
     }
     let lower = type_name.trim().to_ascii_lowercase();
     let base = lower.split('(').next().unwrap_or(&lower).trim();
+    // T-SQL `float` is 8 bytes; `float` elsewhere maps to a 4-byte type.
+    let base = if from == Dialect::SqlServer && base == "float" {
+        "double precision"
+    } else {
+        base
+    };
 
     match to {
         Dialect::Postgres => match base {
@@ -102,6 +108,10 @@ mod tests {
         assert_eq!(
             map_type(Dialect::MySql, Dialect::SqlServer, "longtext"),
             "nvarchar(max)"
+        );
+        assert_eq!(
+            map_type(Dialect::SqlServer, Dialect::Postgres, "float"),
+            "double precision"
         );
         assert_eq!(
             map_type(Dialect::SqlServer, Dialect::Postgres, "datetime2"),

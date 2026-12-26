@@ -71,6 +71,13 @@ impl Endpoint {
         environment == rowlens_core::Environment::Production
     }
 
+    pub fn read_only(&self) -> bool {
+        match self {
+            Endpoint::Current(s) => s.read_only,
+            Endpoint::Config { config, .. } => config.read_only,
+        }
+    }
+
     pub fn label(&self) -> String {
         match self {
             Endpoint::Current(s) => s.display_name(),

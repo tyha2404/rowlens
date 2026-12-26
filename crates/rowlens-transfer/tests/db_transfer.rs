@@ -618,3 +618,132 @@ async fn cancelled_dump_writes_nothing() {
     );
     assert!(!out.join("big.sql").exists());
 }
+
+#[tokio::test]
+async fn sqlserver_dump_restore_roundtrip() {
+    let Some(ms) = connect_env("ROWLENS_TEST_MSSQL_URL").await else {
+        return;
+    };
+    dump_restore_roundtrip(ms, "dbo", std::env::var("ROWLENS_TEST_MSSQL_URL").ok()).await;
+}
+
+async fn restore(
+    conn: &Arc<dyn Connection>,
+    script: &str,
+    stop_on_error: bool,
+) -> rowlens_core::Result<rowlens_transfer::RestoreStats> {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("x.sql");
+    std::fs::write(&file, script).unwrap();
+    rowlens_transfer::restore_sql_file(
+        conn.clone(),
+        &file,
+        &rowlens_transfer::RestoreOptions {
+            transactional: true,
+            stop_on_error,
+        },
+        None,
+        None,
+    )
+    .await
+}
+
+/// GO batches, and savepoints for "continue on error".
+#[tokio::test]
+async fn sqlserver_restores_go_batches() {
+    let Some(ms) = connect_env("ROWLENS_TEST_MSSQL_URL").await else {
+        return;
+    };
+    exec(&*ms, "DROP PROCEDURE IF EXISTS rl_go_p").await;
+    exec(&*ms, "DROP TABLE IF EXISTS rl_go_t").await;
+    let script = "CREATE TABLE rl_go_t (id int PRIMARY KEY);\nGO\n\
+         INSERT INTO rl_go_t VALUES (1);\n\
+         INSERT INTO rl_go_t VALUES (1);\n\
+         DECLARE @x int = 2;\nINSERT INTO rl_go_t VALUES (@x);\nGO\n\
+         CREATE PROCEDURE rl_go_p AS\nBEGIN\nSELECT 1; SELECT 2;\nEND\nGO\n";
+    let stats = restore(&ms, script, false).await.unwrap();
+    assert_eq!(stats.failed_statements.len(), 1, "{stats:?}");
+    assert_eq!(exec(&*ms, "SELECT id FROM rl_go_t").await.len(), 2);
+    exec(&*ms, "EXEC rl_go_p").await;
+
+    // This error ends the transaction in the server: said, not hidden.
+    let err = restore(
+        &ms,
+        "INSERT INTO rl_go_t VALUES (7);\nINSERT INTO rl_go_t VALUES ('abc');\n\
+         INSERT INTO rl_go_t VALUES (8);\n",
+        false,
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("statement 2"), "{err}");
+    assert_eq!(exec(&*ms, "SELECT id FROM rl_go_t").await.len(), 2);
+    exec(&*ms, "DROP PROCEDURE rl_go_p").await;
+    exec(&*ms, "DROP TABLE rl_go_t").await;
+}
+
+/// What pg_dump writes: COPY data becomes the same rows.
+#[tokio::test]
+async fn postgres_restores_copy_data() {
+    let Some(pg) = connect_env("ROWLENS_TEST_PG_URL").await else {
+        return;
+    };
+    exec(&*pg, "DROP TABLE IF EXISTS public.rl_copy_t").await;
+    let script = "\\restrict x\n\
+         CREATE TABLE public.rl_copy_t (id int GENERATED ALWAYS AS IDENTITY, a text, b bytea, \
+         c int[], d jsonb, e timestamptz);\n\
+         COPY public.rl_copy_t (id, a, b, c, d, e) FROM stdin;\n\
+         5\tit's; a\\\\b\\nc\t\\\\x00ff\t{1,2}\t{\"k\": \"v\"}\t2024-01-01 00:00:00+00\n\
+         6\t\\N\t\\N\t\\N\t\\N\t\\N\n\
+         \\.\n\
+         CREATE FUNCTION public.rl_copy_f() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT 1; END;\n\
+         DROP FUNCTION public.rl_copy_f();\n\\unrestrict x\n";
+    restore(&pg, script, true).await.unwrap();
+    let rows = exec(
+        &*pg,
+        "SELECT id, a, b, c[2], d->>'k' FROM public.rl_copy_t ORDER BY id",
+    )
+    .await;
+    assert_eq!(
+        rows[0],
+        [
+            Value::Int(5),
+            Value::Text("it's; a\\b\nc".into()),
+            Value::Bytes(vec![0, 255]),
+            Value::Int(2),
+            Value::Text("v".into()),
+        ]
+    );
+    assert_eq!((&rows[1][0], &rows[1][1]), (&Value::Int(6), &Value::Null));
+    exec(&*pg, "DROP TABLE public.rl_copy_t").await;
+}
+
+/// What mysqldump writes: DELIMITER lines and versioned comments.
+#[tokio::test]
+async fn mysql_restores_delimiter_scripts() {
+    let Some(my) = connect_env("ROWLENS_TEST_MYSQL_URL").await else {
+        return;
+    };
+    exec(&*my, "DROP TABLE IF EXISTS rl_delim_t").await;
+    let script = "/*!40014 SET @OLD_FK=@@FOREIGN_KEY_CHECKS, FOREIGN_KEY_CHECKS=0 */;\n\
+         CREATE TABLE `rl_delim_t` (`id` int PRIMARY KEY, `n` int) COMMENT='a;b';\n\
+         # a comment; isn't a statement\n\
+         DELIMITER ;;\n\
+         CREATE TRIGGER rl_delim_trg BEFORE INSERT ON rl_delim_t FOR EACH ROW BEGIN\n\
+         SET NEW.n = 1; SET NEW.n = NEW.n + 1;\nEND ;;\nDELIMITER ;\n\
+         INSERT INTO `rl_delim_t` (`id`) VALUES (1);\n\
+         /*!40014 SET FOREIGN_KEY_CHECKS=@OLD_FK */;\n";
+    let stats = restore(&my, script, true).await;
+    // The server may not let this user create triggers with binary logging on.
+    match stats {
+        Ok(stats) => {
+            assert_eq!(stats.statements_executed, 5);
+            assert_eq!(
+                exec(&*my, "SELECT n FROM rl_delim_t").await,
+                [[Value::Int(2)]]
+            );
+        }
+        Err(e) => assert!(e.to_string().contains("log_bin_trust"), "{e}"),
+    }
+    exec(&*my, "DROP TABLE IF EXISTS rl_delim_t").await;
+}

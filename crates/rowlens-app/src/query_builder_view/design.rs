@@ -317,6 +317,7 @@ pub fn foreign_keys(schema: &SchemaObjects) -> Vec<ForeignKeyInfo> {
                 ref_schema,
                 ref_table,
                 ref_columns,
+                ..
             } = &c.kind
             {
                 let targets = if ref_columns.is_empty() {
@@ -371,6 +372,8 @@ mod tests {
                 ref_schema: None,
                 ref_table: table.into(),
                 ref_columns: refs.iter().map(|s| s.to_string()).collect(),
+                on_delete: None,
+                on_update: None,
             },
         }
     }

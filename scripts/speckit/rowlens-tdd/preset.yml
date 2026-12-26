@@ -1,0 +1,34 @@
+schema_version: "1.0"
+
+preset:
+  id: "rowlens-tdd"
+  name: "Rowlens SDD + TDD"
+  version: "1.1.0"
+  description: "Makes every Spec Kit feature test-driven, with red and green runs recorded by scripts/tdd.sh"
+  author: "Rowlens"
+  license: "Apache-2.0"
+
+requires:
+  speckit_version: ">=1.5.0"
+
+provides:
+  templates:
+    - type: "command"
+      name: "speckit.tasks"
+      file: "commands/speckit.tasks.md"
+      description: "Tests are required and come first"
+      strategy: "wrap"
+    - type: "command"
+      name: "speckit.implement"
+      file: "commands/speckit.implement.md"
+      description: "Red, green, refactor for every behavior"
+      strategy: "wrap"
+    - type: "command"
+      name: "speckit.converge"
+      file: "commands/speckit.converge.md"
+      description: "Untested behavior is unfinished work"
+      strategy: "wrap"
+
+tags:
+  - "tdd"
+  - "rust"

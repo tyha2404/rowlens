@@ -83,6 +83,7 @@ impl Driver for SqlServerDriver {
                 running: std::sync::Mutex::new(None),
             }),
             closed: Arc::new(AtomicBool::new(false)),
+            read_only: config.read_only,
         }))
     }
 }
@@ -130,7 +131,8 @@ fn tds_config(config: &ConnectionConfig) -> tiberius::Config {
     } else if let Some(ca) = &config.ssl_root_cert {
         tds.trust_cert_ca(ca.display().to_string());
     }
-    // A hint for availability-group routing; T-SQL has no read-only session.
+    // A hint for availability-group routing only: `execute_with_params` is what
+    // refuses writes, because T-SQL has no read-only session.
     tds.readonly(config.read_only);
     tds
 }
@@ -212,6 +214,8 @@ pub struct SqlServerConnection {
     client: Arc<Mutex<Client>>,
     cancel: Arc<Cancel>,
     closed: Arc<AtomicBool>,
+    /// T-SQL has no read-only session: writes are refused before sending.
+    read_only: bool,
 }
 
 impl SqlServerConnection {
@@ -255,7 +259,11 @@ impl Connection for SqlServerConnection {
     }
 
     async fn ping(&self) -> Result<()> {
-        self.rows("SELECT 1", &[]).await.map(|_| ())
+        let result = self.rows("SELECT 1", &[]).await.map(|_| ());
+        if matches!(result, Err(Error::Connect(_))) {
+            self.closed.store(true, Ordering::Relaxed);
+        }
+        result
     }
 
     fn is_closed(&self) -> bool {
@@ -272,6 +280,13 @@ impl Connection for SqlServerConnection {
         params: &[Value],
         batch_size: usize,
     ) -> Result<QueryStream> {
+        if self.read_only
+            && let Err(what) = rowlens_sql::check_tsql_read_only(sql)
+        {
+            return Err(Error::Query(QueryError::new(format!(
+                "This connection is read-only: {what} is not allowed"
+            ))));
+        }
         let bound = params
             .iter()
             .map(to_column_data)

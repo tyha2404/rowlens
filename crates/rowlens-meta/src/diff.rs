@@ -37,7 +37,8 @@ const SQLITE_REBUILD_PREFIX: &str = "_rowlens_new_";
 ///   columns) and index changes are done in place. Anything else is applied by rebuilding
 ///   the table: `PRAGMA foreign_keys = OFF`, create `_rowlens_new_<name>`, copy the common
 ///   columns, drop the old table, rename the new one, recreate indexes,
-///   `PRAGMA foreign_keys = ON`. Triggers on the table must be recreated afterwards.
+///   `PRAGMA foreign_keys = ON`. Triggers and the indexes the
+///   model lacks are put back by [`finish_sqlite_rebuild`].
 ///   Comment-only changes are ignored (SQLite has no comments).
 ///
 /// Adding a `NOT NULL` column without a `DEFAULT` would fail on a non-empty table (and
@@ -78,6 +79,273 @@ pub fn diff_table(dialect: Dialect, schema: Option<&str>, old: &Table, new: &Tab
         Dialect::Postgres | Dialect::Generic => pg(dialect, schema, old, new, &ch, &mut stmts),
     }
     stmts
+}
+
+/// Temporary column names used while renaming columns onto each other.
+const RENAME_PREFIX: &str = "_rowlens_ren_";
+
+/// [`diff_table`] for a table whose columns were renamed: `renames` pairs the
+/// column's name in `old` with its name in `new`. Those columns are renamed in
+/// place, so their data stays, instead of being dropped and added again.
+///
+/// Pairs naming a column that `old` or `new` does not have are ignored. A
+/// column of `old` that keeps its name but whose name is taken over by a
+/// renamed one is moved aside first (and then dropped by the diff).
+pub fn diff_table_renamed(
+    dialect: Dialect,
+    schema: Option<&str>,
+    old: &Table,
+    new: &Table,
+    renames: &[(String, String)],
+) -> Vec<String> {
+    let has = |t: &Table, name: &str| t.columns.iter().any(|c| c.name == name);
+    let mut moves: Vec<(String, String)> = renames
+        .iter()
+        .filter(|(from, to)| from != to && has(old, from) && has(new, to))
+        .cloned()
+        .collect();
+    if moves.is_empty() {
+        return diff_table(dialect, schema, old, new);
+    }
+    // Names a rename takes over from a column that is not renamed itself.
+    let sources: Vec<String> = moves.iter().map(|(from, _)| from.clone()).collect();
+    let taken: Vec<String> = moves
+        .iter()
+        .map(|(_, to)| to.clone())
+        .filter(|to| has(old, to) && !sources.contains(to))
+        .collect();
+    let mut steps: Vec<(String, String)> = Vec::new();
+    for (i, name) in taken.iter().enumerate() {
+        let aside = format!("{RENAME_PREFIX}old{i}");
+        steps.push((name.clone(), aside.clone()));
+        moves.push((name.clone(), aside));
+    }
+    // A name that is both given up and taken (a swap, a chain) goes through a
+    // temporary name; databases disagree on whether case matters, so compare
+    // without it.
+    let mut last = Vec::new();
+    for (i, (from, to)) in moves.iter().take(sources.len()).enumerate() {
+        let clash = sources
+            .iter()
+            .any(|s| s.eq_ignore_ascii_case(to) && s != from);
+        if clash {
+            let tmp = format!("{RENAME_PREFIX}{i}");
+            steps.push((from.clone(), tmp.clone()));
+            last.push((tmp, to.clone()));
+        } else {
+            steps.push((from.clone(), to.clone()));
+        }
+    }
+    steps.extend(last);
+
+    let mut stmts = Vec::new();
+    let mut renamed = rename_columns(dialect, old, &moves);
+    // MySQL and SQL Server refuse to rename a column a CHECK uses: drop those
+    // checks first, and let the diff add them again.
+    if matches!(dialect, Dialect::MySql | Dialect::SqlServer) {
+        for c in &old.constraints {
+            if let ConstraintKind::Check { expression } = &c.kind
+                && !c.name.is_empty()
+                && rename_in_expression(dialect, expression, &moves) != *expression
+            {
+                stmts.push(generate_drop_constraint_ddl(dialect, schema, &old.name, c));
+                renamed.constraints.retain(|r| {
+                    r.name != c.name || !matches!(r.kind, ConstraintKind::Check { .. })
+                });
+            }
+        }
+    }
+    let t = qual_name(dialect, schema, &old.name);
+    for (from, to) in &steps {
+        stmts.push(if dialect == Dialect::SqlServer {
+            format!(
+                "EXEC sp_rename N'{}', N'{}', 'COLUMN';",
+                format!("{t}.{}", quote_ident(dialect, from)).replace('\'', "''"),
+                to.replace('\'', "''")
+            )
+        } else {
+            format!(
+                "ALTER TABLE {t} RENAME COLUMN {} TO {};",
+                quote_ident(dialect, from),
+                quote_ident(dialect, to)
+            )
+        });
+    }
+    stmts.extend(diff_table(dialect, schema, &renamed, new));
+    stmts
+}
+
+fn renamed_to(name: &str, moves: &[(String, String)]) -> String {
+    moves
+        .iter()
+        .find(|(from, _)| from == name)
+        .map_or_else(|| name.to_owned(), |(_, to)| to.clone())
+}
+
+/// `table` as the database describes it after its columns were renamed.
+fn rename_columns(dialect: Dialect, table: &Table, moves: &[(String, String)]) -> Table {
+    let mut t = table.clone();
+    let rename = |cols: &mut Vec<String>| {
+        for c in cols {
+            *c = renamed_to(c, moves);
+        }
+    };
+    for c in &mut t.columns {
+        c.name = renamed_to(&c.name, moves);
+    }
+    for i in &mut t.indexes {
+        rename(&mut i.columns);
+    }
+    for c in &mut t.constraints {
+        match &mut c.kind {
+            ConstraintKind::PrimaryKey { columns } | ConstraintKind::Unique { columns } => {
+                rename(columns)
+            }
+            ConstraintKind::ForeignKey {
+                columns,
+                ref_table,
+                ref_columns,
+                ..
+            } => {
+                rename(columns);
+                if *ref_table == table.name {
+                    rename(ref_columns);
+                }
+            }
+            ConstraintKind::Check { expression } => {
+                *expression = rename_in_expression(dialect, expression, moves)
+            }
+        }
+    }
+    t
+}
+
+/// `expression` (of a CHECK) with column names replaced, quoting kept.
+pub fn rename_in_expression(
+    dialect: Dialect,
+    expression: &str,
+    renames: &[(String, String)],
+) -> String {
+    use rowlens_sql::{Lexer, TokenKind, quote_if_needed, unquote_ident};
+    let mut out = String::with_capacity(expression.len());
+    let tokens: Vec<_> = Lexer::new(expression, dialect).collect();
+    for (i, t) in tokens.iter().enumerate() {
+        let text = t.text(expression);
+        let call = tokens[i + 1..]
+            .iter()
+            .find(|n| !n.is_trivia())
+            .is_some_and(|n| n.text(expression) == "(");
+        let renamed = match t.kind {
+            TokenKind::QuotedIdent => {
+                let name = unquote_ident(text);
+                renames
+                    .iter()
+                    .find(|(from, _)| *from == name)
+                    .map(|(_, to)| quote_ident(dialect, to))
+            }
+            // A word before `(` is a function.
+            TokenKind::Word if !call => renames
+                .iter()
+                .find(|(from, _)| from.eq_ignore_ascii_case(text))
+                .map(|(_, to)| quote_if_needed(to, dialect)),
+            _ => None,
+        };
+        out.push_str(renamed.as_deref().unwrap_or(text));
+    }
+    out
+}
+
+/// What a SQLite table has besides its [`Table`] model, needed to rebuild it
+/// without losing anything (see [`finish_sqlite_rebuild`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SqliteExtras {
+    /// `CREATE TRIGGER` statements of the table.
+    pub triggers: Vec<String>,
+    /// `CREATE INDEX` text of every index, by name.
+    pub indexes: Vec<(String, String)>,
+    /// Parts of the `CREATE TABLE` the model cannot describe, in words.
+    pub unsupported: Vec<String>,
+}
+
+/// Complete a script from [`diff_table`] / [`diff_table_renamed`] that rebuilds
+/// a SQLite table: indexes are created again from their original text (partial,
+/// expression, `DESC` and `COLLATE` indexes included) and so are the triggers.
+/// Scripts without a rebuild are returned as they are. The error says what the
+/// rebuild would lose.
+pub fn finish_sqlite_rebuild(
+    mut stmts: Vec<String>,
+    schema: Option<&str>,
+    old: &Table,
+    new: &Table,
+    renamed: bool,
+    extras: &SqliteExtras,
+) -> Result<Vec<String>, String> {
+    if !stmts.iter().any(|s| s.contains(SQLITE_REBUILD_PREFIX)) {
+        return Ok(stmts);
+    }
+    if !extras.unsupported.is_empty() {
+        return Err(format!(
+            "SQLite has to rebuild {} for this change, and that would lose: {}. Nothing is run; \
+             write the migration by hand in a console instead.",
+            old.name,
+            extras.unsupported.join(", ")
+        ));
+    }
+    let d = Dialect::Sqlite;
+    let mut again = Vec::new();
+    for (name, sql) in &extras.indexes {
+        match old.indexes.iter().find(|i| i.name == *name) {
+            Some(index) => {
+                // The model may miss a detail (DESC, COLLATE): use the
+                // original text when the index did not change.
+                let kept = new.indexes.contains(index);
+                let generated = create_index_stmt(d, schema, &new.name, index);
+                if kept
+                    && !renamed
+                    && old.name == new.name
+                    && let Some(s) = stmts.iter_mut().find(|s| **s == generated)
+                    && schema.is_none_or(|s| s.is_empty() || s == "main")
+                {
+                    *s = terminated(sql);
+                }
+            }
+            None => again.push(terminated(sql)),
+        }
+    }
+    again.extend(extras.triggers.iter().map(|t| terminated(t)));
+    if again.is_empty() {
+        return Ok(stmts);
+    }
+    if renamed || old.name != new.name {
+        return Err(format!(
+            "{} has triggers, or partial or expression indexes, written with the old names. \
+             Apply the rename on its own first, then make the other changes.",
+            old.name
+        ));
+    }
+    if schema.is_some_and(|s| !s.is_empty() && s != "main") {
+        return Err(format!(
+            "SQLite has to rebuild {} for this change, and its triggers or special indexes cannot \
+             be created again in an attached database. Open that file on its own connection.",
+            old.name
+        ));
+    }
+    let at = stmts
+        .iter()
+        .rposition(|s| s.contains("PRAGMA foreign_keys = ON"))
+        .unwrap_or(stmts.len());
+    stmts.splice(at..at, again);
+    Ok(stmts)
+}
+
+fn terminated(sql: &str) -> String {
+    let sql = sql.trim_end();
+    if sql.ends_with(';') {
+        sql.to_owned()
+    } else {
+        // A newline: the text may end in a `--` comment.
+        format!("{sql}\n;")
+    }
 }
 
 struct ColumnChange<'a> {
@@ -739,7 +1007,7 @@ fn sqlite_rebuild(
     }
 
     out.push(format!(
-        "-- SQLite cannot ALTER these changes in place; rebuilding {} (create new table, copy rows, drop old table, rename). Triggers on the table must be recreated.\nPRAGMA foreign_keys = OFF;",
+        "-- SQLite cannot ALTER these changes in place; rebuilding {} (create new table, copy rows, drop old table, rename).\nPRAGMA foreign_keys = OFF;",
         line_comment_text(&t)
     ));
     out.push(create);

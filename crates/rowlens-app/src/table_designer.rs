@@ -24,7 +24,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rowlens_core::DriverKind;
 use rowlens_meta::{
-    Column, Constraint, ConstraintKind, Index, Table, diff_table, generate_table_ddl,
+    Column, Constraint, ConstraintKind, Index, SqliteExtras, Table, diff_table_renamed,
+    finish_sqlite_rebuild, generate_table_ddl, rename_in_expression,
 };
 use rowlens_sql::Dialect;
 
@@ -38,6 +39,9 @@ use crate::workspace::Workspace;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ColumnSpec {
+    /// The column's name in the table being edited; `None` for a new column.
+    /// A different `name` is a rename, which keeps the column's data.
+    pub origin: Option<String>,
     pub name: String,
     pub type_name: String,
     pub nullable: bool,
@@ -62,6 +66,9 @@ pub struct ForeignKeySpec {
     /// `table` or `schema.table`.
     pub ref_table: String,
     pub ref_columns: String,
+    /// Referential actions (`CASCADE`, `SET NULL`…); empty is `NO ACTION`.
+    pub on_delete: String,
+    pub on_update: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -110,6 +117,7 @@ impl TableSpec {
                 .columns
                 .iter()
                 .map(|c| ColumnSpec {
+                    origin: Some(c.name.clone()),
                     name: c.name.clone(),
                     type_name: c.type_name.clone(),
                     nullable: c.nullable,
@@ -146,6 +154,8 @@ impl TableSpec {
                     ref_schema,
                     ref_table,
                     ref_columns,
+                    on_delete,
+                    on_update,
                 } => spec.foreign_keys.push(ForeignKeySpec {
                     name: c.name.clone(),
                     columns: columns.join(", "),
@@ -154,6 +164,8 @@ impl TableSpec {
                         None => ref_table.clone(),
                     },
                     ref_columns: ref_columns.join(", "),
+                    on_delete: on_delete.clone().unwrap_or_default(),
+                    on_update: on_update.clone().unwrap_or_default(),
                 }),
                 ConstraintKind::Check { expression } => spec.checks.push(CheckSpec {
                     name: c.name.clone(),
@@ -162,6 +174,37 @@ impl TableSpec {
             }
         }
         spec
+    }
+
+    /// `(old name, new name)` of the renamed columns.
+    pub fn renames(&self) -> Vec<(String, String)> {
+        self.columns
+            .iter()
+            .filter_map(|c| {
+                let (from, to) = (c.origin.as_deref()?, c.name.trim());
+                (!to.is_empty() && from != to).then(|| (from.to_owned(), to.to_owned()))
+            })
+            .collect()
+    }
+
+    /// Columns of `original` this form no longer has: their data goes.
+    pub fn dropped_columns(&self, original: &Table) -> Vec<String> {
+        original
+            .columns
+            .iter()
+            .filter(|o| {
+                !self.columns.iter().any(|c| {
+                    let used = !(c.name.trim().is_empty() && c.type_name.trim().is_empty());
+                    used && match &c.origin {
+                        Some(origin) => *origin == o.name,
+                        // Removed and added again under the same name: the
+                        // diff keeps that column.
+                        None => c.name.trim() == o.name,
+                    }
+                })
+            })
+            .map(|c| c.name.clone())
+            .collect()
     }
 
     /// The table this form describes. `original` (the table being edited)
@@ -202,6 +245,16 @@ impl TableSpec {
         if columns.is_empty() {
             return Err("Add at least one column.".into());
         }
+        // Indexes and keys may still use the old name of a renamed column.
+        let renames = self.renames();
+        let follow = |cols: Vec<String>| -> Vec<String> {
+            cols.into_iter()
+                .map(|c| match renames.iter().find(|(from, _)| *from == c) {
+                    Some((_, to)) if !seen.contains(&c) => to.clone(),
+                    _ => c,
+                })
+                .collect()
+        };
         let known = |cols: &[String], what: &str| -> Result<(), String> {
             if cols.is_empty() {
                 return Err(format!("{what} needs at least one column."));
@@ -221,14 +274,16 @@ impl TableSpec {
         if !pk.is_empty() {
             let old = original.and_then(|t| {
                 t.constraints.iter().find_map(|c| match &c.kind {
-                    ConstraintKind::PrimaryKey { columns } => Some((c.name.clone(), columns)),
+                    ConstraintKind::PrimaryKey { columns } => {
+                        Some((c.name.clone(), follow(columns.clone())))
+                    }
                     _ => None,
                 })
             });
             let same_set =
                 |cols: &Vec<String>| cols.len() == pk.len() && cols.iter().all(|c| pk.contains(c));
             let (pk_name, pk_cols) = match old {
-                Some((n, cols)) if same_set(cols) => (n, cols.clone()),
+                Some((n, cols)) if same_set(&cols) => (n, cols),
                 Some((n, _)) => (n, pk),
                 None => (String::new(), pk),
             };
@@ -241,7 +296,7 @@ impl TableSpec {
             if u.name.trim().is_empty() && u.columns.trim().is_empty() {
                 continue;
             }
-            let cols = list(&u.columns);
+            let cols = follow(list(&u.columns));
             known(&cols, "Unique constraint")?;
             constraints.push(Constraint {
                 name: u.name.trim().to_owned(),
@@ -255,7 +310,7 @@ impl TableSpec {
             {
                 continue;
             }
-            let cols = list(&fk.columns);
+            let cols = follow(list(&fk.columns));
             known(&cols, "Foreign key")?;
             let target = fk.ref_table.trim();
             if target.is_empty() {
@@ -265,7 +320,10 @@ impl TableSpec {
                 Some((s, t)) => (Some(s.trim().to_owned()), t.trim().to_owned()),
                 None => (None, target.to_owned()),
             };
-            let ref_columns = list(&fk.ref_columns);
+            let mut ref_columns = list(&fk.ref_columns);
+            if original.is_some_and(|t| t.name == ref_table) && ref_schema.is_none() {
+                ref_columns = follow(ref_columns);
+            }
             if !ref_columns.is_empty() && ref_columns.len() != cols.len() {
                 return Err(format!(
                     "Foreign key to {target}: {} column(s) reference {} column(s).",
@@ -280,6 +338,8 @@ impl TableSpec {
                     ref_schema,
                     ref_table,
                     ref_columns,
+                    on_delete: rowlens_meta::fk_action(&fk.on_delete),
+                    on_update: rowlens_meta::fk_action(&fk.on_update),
                 },
             });
         }
@@ -304,7 +364,7 @@ impl TableSpec {
             if ix.name.trim().is_empty() && ix.columns.trim().is_empty() {
                 continue;
             }
-            let cols = list(&ix.columns);
+            let cols = follow(list(&ix.columns));
             known(&cols, "Index")?;
             let iname = match ix.name.trim() {
                 "" => format!("{name}_{}_idx", cols.join("_")),
@@ -328,44 +388,84 @@ impl TableSpec {
 }
 
 /// The statements that create (`original` = `None`) or alter the table.
+/// `extras` is what SQLite needs to rebuild the table without losses.
 pub fn preview_statements(
     driver: DriverKind,
     schema: &str,
     original: Option<&Table>,
     spec: &TableSpec,
+    extras: &SqliteExtras,
 ) -> Result<Vec<String>, String> {
-    let table = spec.to_table(original)?;
+    let mut table = spec.to_table(original)?;
     let dialect = dialect_of(driver);
     let schema = ddl_schema(driver, schema);
-    Ok(match original {
-        None => vec![generate_table_ddl(dialect, schema, &table)],
-        Some(old) => diff_table(dialect, schema, old, &table),
-    })
+    let Some(old) = original else {
+        return Ok(vec![generate_table_ddl(dialect, schema, &table)]);
+    };
+    let renames = spec.renames();
+    // Checks may still use the old name of a renamed column.
+    let gone: Vec<(String, String)> = renames
+        .iter()
+        .filter(|(from, _)| !table.columns.iter().any(|c| c.name == *from))
+        .cloned()
+        .collect();
+    if !gone.is_empty() {
+        for c in &mut table.constraints {
+            if let ConstraintKind::Check { expression } = &mut c.kind {
+                *expression = rename_in_expression(dialect, expression, &gone);
+            }
+        }
+    }
+    let stmts = diff_table_renamed(dialect, schema, old, &table, &renames);
+    if driver != DriverKind::Sqlite {
+        return Ok(stmts);
+    }
+    finish_sqlite_rebuild(stmts, schema, old, &table, !renames.is_empty(), extras)
 }
 
-/// SQLite rebuilds a table to alter it, which drops its triggers: add their
-/// `CREATE TRIGGER` statements back (before foreign keys are re-enabled).
-pub fn recreate_triggers(mut stmts: Vec<String>, triggers: &[String]) -> Vec<String> {
-    if triggers.is_empty() || !stmts.iter().any(|s| s.contains(SQLITE_REBUILD_MARKER)) {
-        return stmts;
+/// Why applying `stmts` deserves a confirmation, one line each.
+pub fn apply_warnings(
+    original: Option<&Table>,
+    spec: &TableSpec,
+    stmts: &[String],
+    production: Option<&str>,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(name) = production {
+        out.push(format!("• This changes {name}, a PRODUCTION database."));
     }
-    let at = stmts
-        .iter()
-        .rposition(|s| s.contains("PRAGMA foreign_keys = ON"))
-        .unwrap_or(stmts.len());
-    let create: Vec<String> = triggers
-        .iter()
-        .map(|t| {
-            let t = t.trim_end();
-            if t.ends_with(';') {
-                t.to_owned()
-            } else {
-                format!("{t};")
-            }
-        })
-        .collect();
-    stmts.splice(at..at, create);
-    stmts
+    if let Some(old) = original {
+        let dropped = spec.dropped_columns(old);
+        if !dropped.is_empty() {
+            out.push(format!(
+                "• Deletes {} and all the data in {}: {}.",
+                crate::results::plural(dropped.len(), "column"),
+                if dropped.len() == 1 { "it" } else { "them" },
+                dropped.join(", ")
+            ));
+        }
+        let converted: Vec<&str> = spec
+            .columns
+            .iter()
+            .filter(|c| {
+                old.columns.iter().any(|o| {
+                    c.origin.as_deref() == Some(o.name.as_str())
+                        && !c.type_name.trim().eq_ignore_ascii_case(o.type_name.trim())
+                })
+            })
+            .map(|c| c.name.trim())
+            .collect();
+        if !converted.is_empty() {
+            out.push(format!(
+                "• Changes the type of {}: values may be converted, shortened or rejected.",
+                converted.join(", ")
+            ));
+        }
+        if stmts.iter().any(|s| s.contains(SQLITE_REBUILD_MARKER)) && !out.is_empty() {
+            out.push("• SQLite copies the rows into a new table that replaces this one.".into());
+        }
+    }
+    out
 }
 
 // ----- opening ------------------------------------------------------------------
@@ -455,6 +555,8 @@ impl Section {
                 ("columns: a, b", Some(150.)),
                 ("target table", Some(160.)),
                 ("target columns", None),
+                ("on delete", Some(120.)),
+                ("on update", Some(120.)),
             ],
             Section::Uniques => &[("name (optional)", Some(200.)), ("columns: a, b", None)],
             Section::Checks => &[("name (optional)", Some(200.)), ("expression", None)],
@@ -490,7 +592,24 @@ impl Section {
     }
 }
 
+/// Referential actions `dialect` has.
+fn fk_actions(dialect: Dialect) -> pick::Source {
+    const NONE: (&str, &str) = ("", "NO ACTION");
+    const CASCADE: (&str, &str) = ("CASCADE", "CASCADE");
+    const SET_NULL: (&str, &str) = ("SET NULL", "SET NULL");
+    const SET_DEFAULT: (&str, &str) = ("SET DEFAULT", "SET DEFAULT");
+    const RESTRICT: (&str, &str) = ("RESTRICT", "RESTRICT");
+    pick::labeled(match dialect {
+        // InnoDB refuses SET DEFAULT, and RESTRICT is its NO ACTION.
+        Dialect::MySql => &[NONE, CASCADE, SET_NULL],
+        Dialect::SqlServer => &[NONE, CASCADE, SET_NULL, SET_DEFAULT],
+        _ => &[NONE, CASCADE, SET_NULL, SET_DEFAULT, RESTRICT],
+    })
+}
+
 struct Row {
+    /// Columns: the name in the table being edited (see [`ColumnSpec::origin`]).
+    origin: Option<String>,
     inputs: Vec<Entity<InputState>>,
     flags: Vec<bool>,
     _subscriptions: Vec<Subscription>,
@@ -510,8 +629,8 @@ pub struct TableDesigner {
     schema: String,
     /// The table as introspected (editing), `None` for a new table.
     original: Option<Table>,
-    /// SQLite: `CREATE TRIGGER` statements of the table (a rebuild drops them).
-    triggers: Vec<String>,
+    /// SQLite: triggers, indexes and options a rebuild has to put back.
+    extras: SqliteExtras,
     /// Name of the table being loaded.
     loading: Option<String>,
     name: Entity<InputState>,
@@ -555,7 +674,7 @@ impl TableDesigner {
             database,
             schema,
             original: None,
-            triggers: Vec::new(),
+            extras: SqliteExtras::default(),
             loading: table.clone(),
             name,
             comment,
@@ -621,25 +740,18 @@ impl TableDesigner {
                 let conn = ctx.open(database).await?;
                 let found =
                     rowlens_introspect::introspect_table(conn.as_ref(), &schema, &table).await?;
-                let triggers = if conn.kind() == DriverKind::Sqlite {
-                    rowlens_introspect::introspect_schema(conn.as_ref(), &schema)
-                        .await?
-                        .triggers
-                        .into_iter()
-                        .filter(|t| t.table == table)
-                        .map(|t| t.definition)
-                        .collect()
-                } else {
-                    Vec::new()
-                };
-                Ok(found.map(|t| (t, triggers)))
+                let extras = rowlens_introspect::sqlite_extras(conn.as_ref(), &schema)
+                    .await?
+                    .remove(&table)
+                    .unwrap_or_default();
+                Ok(found.map(|t| (t, extras)))
             })
             .await;
             this.update_in(cx, |this, window, cx| {
                 let name = this.loading.take().unwrap_or_default();
                 match result {
-                    Ok(Some((t, triggers))) => {
-                        this.triggers = triggers;
+                    Ok(Some((t, extras))) => {
+                        this.extras = extras;
                         this.set_table(t, window, cx)
                     }
                     Ok(None) => this.message = Some((false, format!("Table {name} not found."))),
@@ -670,6 +782,9 @@ impl TableDesigner {
                 window,
                 cx,
             );
+            if let Some(row) = self.rows_mut(Section::Columns).last_mut() {
+                row.origin = c.origin.clone();
+            }
         }
         for i in &spec.indexes {
             self.add_row(
@@ -683,7 +798,14 @@ impl TableDesigner {
         for f in &spec.foreign_keys {
             self.add_row(
                 Section::ForeignKeys,
-                &[&f.name, &f.columns, &f.ref_table, &f.ref_columns],
+                &[
+                    &f.name,
+                    &f.columns,
+                    &f.ref_table,
+                    &f.ref_columns,
+                    &f.on_delete,
+                    &f.on_update,
+                ],
                 &[],
                 window,
                 cx,
@@ -745,6 +867,7 @@ impl TableDesigner {
             })
             .collect();
         self.rows_mut(section).push(Row {
+            origin: None,
             inputs,
             flags,
             _subscriptions: subscriptions,
@@ -767,7 +890,9 @@ impl TableDesigner {
             columns: text(Section::Columns)
                 .into_iter()
                 .zip(flags(Section::Columns))
-                .map(|(t, f)| ColumnSpec {
+                .zip(self.rows(Section::Columns))
+                .map(|((t, f), row)| ColumnSpec {
+                    origin: row.origin.clone(),
                     name: t[0].clone(),
                     type_name: t[1].clone(),
                     default: t[2].clone(),
@@ -793,6 +918,8 @@ impl TableDesigner {
                     columns: t[1].clone(),
                     ref_table: t[2].clone(),
                     ref_columns: t[3].clone(),
+                    on_delete: t[4].clone(),
+                    on_update: t[5].clone(),
                 })
                 .collect(),
             uniques: text(Section::Uniques)
@@ -821,9 +948,13 @@ impl TableDesigner {
             return;
         }
         let spec = self.spec(cx);
-        self.planned =
-            preview_statements(self.ctx.kind(), &self.schema, self.original.as_ref(), &spec)
-                .map(|stmts| recreate_triggers(stmts, &self.triggers));
+        self.planned = preview_statements(
+            self.ctx.kind(),
+            &self.schema,
+            self.original.as_ref(),
+            &spec,
+            &self.extras,
+        );
         let text = match &self.planned {
             Ok(stmts) if stmts.is_empty() => "-- No changes.".to_owned(),
             Ok(stmts) => {
@@ -844,15 +975,68 @@ impl TableDesigner {
             self.dirty = dirty;
             cx.emit(ToolEvent::DirtyChanged(dirty));
         }
+        // "Applied." is about the last run, not about these new changes.
+        if !matches!(&self.planned, Ok(stmts) if stmts.is_empty())
+            && matches!(self.message, Some((true, _)))
+        {
+            self.message = None;
+        }
         cx.notify();
     }
 
+    /// Run the preview, after asking when it deletes data or the connection
+    /// is Production.
     fn apply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Ok(planned) = self.planned.clone() else {
             return;
         };
+        if self.applying || self.loading.is_some() {
+            return;
+        }
         let stmts = statements(&planned, self.dialect());
-        if stmts.is_empty() || self.applying {
+        if stmts.is_empty() {
+            self.message = Some((
+                false,
+                "Nothing to run: this change has to be made by hand, see the notes in the SQL \
+                 preview."
+                    .into(),
+            ));
+            cx.notify();
+            return;
+        }
+        let source = &self.ctx.source;
+        let production = (source.environment == rowlens_core::Environment::Production)
+            .then(|| source.display_name());
+        let warnings = apply_warnings(
+            self.original.as_ref(),
+            &self.spec(cx),
+            &stmts,
+            production.as_deref(),
+        );
+        if warnings.is_empty() {
+            return self.run_apply(stmts, window, cx);
+        }
+        let title = match &self.original {
+            Some(t) => format!("Change table {}?", t.name),
+            None => "Create this table?".to_owned(),
+        };
+        let this = cx.entity().downgrade();
+        crate::data_tools::confirm_write(
+            window,
+            cx,
+            title.into(),
+            warnings.join("\n"),
+            "Apply",
+            move |window, cx| {
+                let stmts = stmts.clone();
+                this.update(cx, |this, cx| this.run_apply(stmts, window, cx))
+                    .ok();
+            },
+        );
+    }
+
+    fn run_apply(&mut self, stmts: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.applying {
             return;
         }
         let new_name = self.name.read(cx).value().trim().to_owned();
@@ -873,7 +1057,6 @@ impl TableDesigner {
                 let transactional = transactional_ddl(this.ctx.kind());
                 match result {
                     Ok(Ok(())) => {
-                        this.message = Some((true, "Applied.".into()));
                         refresh_schema(&this.ctx, this.database.as_deref(), &this.schema, cx);
                         window.push_notification(
                             Notification::success(format!("Table {new_name} saved")),
@@ -883,6 +1066,8 @@ impl TableDesigner {
                             format!("Design: {new_name}").into(),
                         ));
                         this.load(new_name.clone(), window, cx);
+                        // After `load`, which clears the previous message.
+                        this.message = Some((true, "Applied.".into()));
                     }
                     Ok(Err(failure)) => {
                         let (stmt, e) = *failure;
@@ -1024,6 +1209,16 @@ impl TableDesigner {
                                 width.unwrap_or(170.),
                                 "Pick a type",
                                 pick::column_types(dialect),
+                                cx,
+                            )
+                        } else if section == Section::ForeignKeys && i_ix >= 4 {
+                            pick::dropdown_empty(
+                                ("designer-pick", id * 10 + i_ix),
+                                input,
+                                width.unwrap_or(120.),
+                                "What happens to the rows that reference a deleted or changed key",
+                                fk_actions(dialect),
+                                "NO ACTION",
                                 cx,
                             )
                         } else {
@@ -1347,8 +1542,8 @@ impl Render for TableDesigner {
 #[cfg(test)]
 mod tests {
     use super::{
-        CheckSpec, ColumnSpec, ConstraintKind, DriverKind, ForeignKeySpec, IndexSpec, TableSpec,
-        preview_statements, recreate_triggers,
+        CheckSpec, ColumnSpec, ConstraintKind, DriverKind, ForeignKeySpec, IndexSpec, SqliteExtras,
+        TableSpec, apply_warnings, preview_statements,
     };
 
     fn col(name: &str, ty: &str) -> ColumnSpec {
@@ -1390,6 +1585,7 @@ mod tests {
                 columns: "customer_id".into(),
                 ref_table: "customers".into(),
                 ref_columns: "id".into(),
+                ..Default::default()
             }],
             uniques: vec![],
             checks: vec![CheckSpec {
@@ -1401,7 +1597,14 @@ mod tests {
 
     #[test]
     fn new_table_sql() {
-        let sql = preview_statements(DriverKind::Postgres, "public", None, &spec()).unwrap();
+        let sql = preview_statements(
+            DriverKind::Postgres,
+            "public",
+            None,
+            &spec(),
+            &SqliteExtras::default(),
+        )
+        .unwrap();
         assert_eq!(sql.len(), 1);
         let sql = &sql[0];
         assert!(sql.contains("CREATE TABLE \"public\".\"orders\""), "{sql}");
@@ -1423,7 +1626,14 @@ mod tests {
         ), "{sql}");
         assert!(sql.contains("COMMENT ON COLUMN \"public\".\"orders\".\"total\" IS 'in cents';"));
 
-        let my = preview_statements(DriverKind::MySql, "shop", None, &spec()).unwrap();
+        let my = preview_statements(
+            DriverKind::MySql,
+            "shop",
+            None,
+            &spec(),
+            &SqliteExtras::default(),
+        )
+        .unwrap();
         assert!(
             my[0].contains("`id` bigint NOT NULL AUTO_INCREMENT"),
             "{}",
@@ -1431,7 +1641,14 @@ mod tests {
         );
         assert!(my[0].contains("COMMENT = 'Customer orders'"));
 
-        let lite = preview_statements(DriverKind::Sqlite, "main", None, &spec()).unwrap();
+        let lite = preview_statements(
+            DriverKind::Sqlite,
+            "main",
+            None,
+            &spec(),
+            &SqliteExtras::default(),
+        )
+        .unwrap();
         assert!(lite[0].contains("CREATE TABLE \"orders\""), "{}", lite[0]);
         assert!(
             lite[0].contains("\"id\" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT"),
@@ -1445,14 +1662,27 @@ mod tests {
         let original = spec().to_table(None).unwrap();
         let mut s = TableSpec::from_table(&original);
         assert!(
-            preview_statements(DriverKind::Postgres, "public", Some(&original), &s)
-                .unwrap()
-                .is_empty()
+            preview_statements(
+                DriverKind::Postgres,
+                "public",
+                Some(&original),
+                &s,
+                &SqliteExtras::default()
+            )
+            .unwrap()
+            .is_empty()
         );
         s.columns.push(col("note", "text"));
         s.columns[1].default = "1".into();
         s.indexes.clear();
-        let sql = preview_statements(DriverKind::Postgres, "public", Some(&original), &s).unwrap();
+        let sql = preview_statements(
+            DriverKind::Postgres,
+            "public",
+            Some(&original),
+            &s,
+            &SqliteExtras::default(),
+        )
+        .unwrap();
         let all = sql.join("\n");
         assert!(all.contains("ADD COLUMN \"note\" text"), "{all}");
         assert!(
@@ -1477,26 +1707,78 @@ mod tests {
     #[test]
     fn sqlite_rebuild_keeps_triggers() {
         let original = spec().to_table(None).unwrap();
+        let trigger = "CREATE TRIGGER t AFTER INSERT ON orders BEGIN SELECT 1; END".to_owned();
+        let partial = "CREATE INDEX part ON orders(total) WHERE total > 0".to_owned();
+        let mut extras = SqliteExtras {
+            triggers: vec![trigger],
+            indexes: vec![("part".into(), partial)],
+            unsupported: vec![],
+        };
+        let preview = |s: &TableSpec, e: &SqliteExtras| {
+            preview_statements(DriverKind::Sqlite, "main", Some(&original), s, e)
+        };
         let mut s = TableSpec::from_table(&original);
         s.columns[1].type_name = "bigint".into();
-        let stmts = preview_statements(DriverKind::Sqlite, "main", Some(&original), &s).unwrap();
-        let trigger = "CREATE TRIGGER t AFTER INSERT ON orders BEGIN SELECT 1; END".to_owned();
-        let out = recreate_triggers(stmts.clone(), std::slice::from_ref(&trigger));
-        assert_eq!(out.len(), stmts.len() + 1);
-        let at = out
-            .iter()
-            .position(|x| x.starts_with("CREATE TRIGGER"))
-            .unwrap();
-        assert!(
-            out[at + 1..]
-                .iter()
-                .any(|x| x.contains("PRAGMA foreign_keys = ON"))
-        );
+        let out = preview(&s, &extras).unwrap();
+        let at = |start: &str| out.iter().position(|x| x.contains(start)).unwrap();
+        assert!(at("RENAME TO") < at("CREATE INDEX part"));
+        assert!(at("CREATE INDEX part") < at("CREATE TRIGGER"));
+        assert!(at("CREATE TRIGGER") < at("PRAGMA foreign_keys = ON"));
+
         // In-place changes keep triggers: nothing added.
+        let mut s2 = TableSpec::from_table(&original);
+        s2.columns.push(col("x", "text"));
+        let out = preview(&s2, &extras).unwrap();
+        assert!(!out.iter().any(|x| x.contains("TRIGGER")), "{out:?}");
+
+        // What cannot be carried over stops the rebuild, not other changes.
+        extras.unsupported = vec!["generated columns".into()];
+        assert!(preview(&s, &extras).unwrap_err().contains("generated"));
+        assert!(preview(&s2, &extras).is_ok());
+    }
+
+    #[test]
+    fn renaming_a_column_keeps_its_data() {
+        let original = spec().to_table(None).unwrap();
         let mut s = TableSpec::from_table(&original);
-        s.columns.push(col("x", "text"));
-        let stmts = preview_statements(DriverKind::Sqlite, "main", Some(&original), &s).unwrap();
-        assert_eq!(recreate_triggers(stmts.clone(), &[trigger]), stmts);
+        s.columns[1].name = "amount".into();
+        s.columns[2].name = "client_id".into();
+        for (kind, schema) in [
+            (DriverKind::Postgres, "public"),
+            (DriverKind::MySql, "shop"),
+            (DriverKind::Sqlite, "main"),
+            (DriverKind::SqlServer, "dbo"),
+        ] {
+            let sql = preview_statements(kind, schema, Some(&original), &s, &Default::default())
+                .unwrap()
+                .join("\n");
+            assert!(!sql.contains("DROP COLUMN"), "{kind}: {sql}");
+            assert!(!sql.contains("ADD COLUMN"), "{kind}: {sql}");
+            // The index and the foreign key follow without being touched.
+            assert!(!sql.contains("INDEX"), "{kind}: {sql}");
+            assert!(!sql.contains("FOREIGN KEY"), "{kind}: {sql}");
+        }
+        assert!(s.dropped_columns(&original).is_empty());
+        assert!(apply_warnings(Some(&original), &s, &[], None).is_empty());
+    }
+
+    #[test]
+    fn destructive_and_production_changes_are_confirmed() {
+        let original = spec().to_table(None).unwrap();
+        let mut s = TableSpec::from_table(&original);
+        s.columns.push(col("note", "text"));
+        assert!(apply_warnings(Some(&original), &s, &[], None).is_empty());
+        assert_eq!(
+            apply_warnings(Some(&original), &s, &[], Some("shop")).len(),
+            1
+        );
+        s.columns[2].type_name = "integer".into();
+        s.columns.remove(1);
+        let w = apply_warnings(Some(&original), &s, &[], None);
+        assert!(w[0].contains("total"), "{w:?}");
+        assert!(w[1].contains("customer_id"), "{w:?}");
+        // A new table deletes nothing.
+        assert!(apply_warnings(None, &spec(), &[], None).is_empty());
     }
 
     #[test]
@@ -1549,5 +1831,78 @@ mod tests {
             })
             .unwrap();
         assert_eq!(fk, (Some("crm".into()), "customers".into()));
+    }
+}
+
+#[cfg(test)]
+mod ui_tests {
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, TestAppContext};
+    use rowlens_core::ConnectionConfig;
+
+    use super::TableDesigner;
+    use crate::test_support::ToolBench;
+
+    /// The designer on `t (id, name, note)`, with column `note` removed.
+    fn drop_note(
+        cx: &mut TestAppContext,
+        setup: impl FnOnce(&mut ConnectionConfig),
+    ) -> ToolBench<TableDesigner> {
+        let bench = ToolBench::open(
+            cx,
+            &[
+                "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT, note TEXT)",
+                "INSERT INTO t VALUES (1, 'a', 'keep me')",
+            ],
+            setup,
+            |ctx, window, cx| {
+                TableDesigner::new(ctx, None, "main".into(), Some("t".into()), window, cx)
+            },
+        );
+        bench.wait(cx, "the table", |d| d.original.is_some());
+        // Columns are the first section; `note` is the third of them.
+        bench.click(cx, ("designer-remove", 2usize));
+        bench
+    }
+
+    const NOTE: &str = "SELECT COUNT(*) FROM pragma_table_info('t') WHERE name = 'note'";
+
+    /// SCH-05: Apply asks before it deletes a column.
+    #[gpui_kit::test]
+    fn dropping_a_column_is_confirmed(cx: &mut TestAppContext) {
+        let bench = drop_note(cx, |_| {});
+        bench.click(cx, "designer-apply");
+        assert!(bench.asks(cx));
+        bench.click(cx, "cancel");
+        assert_eq!(bench.value(NOTE), "1");
+
+        bench.click(cx, "designer-apply");
+        bench.click(cx, "ok");
+        // The table is read again once the change is applied.
+        bench.wait(cx, "the new table", |d| {
+            d.original.as_ref().is_some_and(|t| t.columns.len() == 2)
+        });
+        assert_eq!(bench.value(NOTE), "0");
+        assert_eq!(bench.value("SELECT name FROM t"), "a", "the rows stay");
+
+        // The result stays on screen until the next change.
+        let message =
+            |cx: &mut TestAppContext| cx.read_entity(&bench.view, |d, _| d.message.clone());
+        assert_eq!(message(cx), Some((true, "Applied.".into())));
+        bench.click(cx, ("designer-remove", 1usize));
+        assert_eq!(message(cx), None);
+    }
+
+    /// SAFE-05: Apply is off on a read-only connection.
+    #[gpui_kit::test]
+    fn apply_is_off_on_a_read_only_connection(cx: &mut TestAppContext) {
+        let bench = drop_note(cx, |c| c.read_only = true);
+        cx.update_window(bench.window.into(), |_, window, _| {
+            assert_eq!(window.find("designer-apply").disabled(), Some(true));
+        })
+        .unwrap();
+        bench.click(cx, "designer-apply");
+        assert!(!bench.asks(cx));
+        assert_eq!(bench.value(NOTE), "1");
     }
 }

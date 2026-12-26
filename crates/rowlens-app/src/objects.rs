@@ -488,12 +488,21 @@ fn is_fk_pragma(sql: &str) -> bool {
         .starts_with("pragma foreign_keys")
 }
 
+async fn fk_enforced(conn: &dyn Connection) -> Result<bool, Error> {
+    let rows = crate::data_tools::query(conn, "PRAGMA foreign_keys").await?;
+    Ok(rows
+        .first()
+        .and_then(|r| r.first())
+        .is_some_and(|v| v.display() != "0"))
+}
+
 /// Marker of `diff_table`'s SQLite rebuild script (its temporary table).
 pub const SQLITE_REBUILD_MARKER: &str = "_rowlens_new_";
 
 /// Run DDL statements: in one transaction where the database supports
 /// transactional DDL (SQLite's `PRAGMA foreign_keys` statements, which are
-/// no-ops inside a transaction, run before / after it), else one by one.
+/// no-ops inside a transaction, are taken out and run around it), else one by
+/// one.
 /// On failure returns the statement that failed with the error.
 pub async fn run_ddl(
     conn: Arc<dyn Connection>,
@@ -508,21 +517,20 @@ pub async fn run_ddl(
         }
         return Ok(());
     }
-    let mut body: &[String] = &stmts;
+    let mut body = stmts;
     let mut before = Vec::new();
     let mut after = Vec::new();
-    if driver == DriverKind::Sqlite {
-        while let Some((first, rest)) = body.split_first()
-            && is_fk_pragma(first)
-        {
-            before.push(first.clone());
-            body = rest;
-        }
-        while let Some((last, rest)) = body.split_last()
-            && is_fk_pragma(last)
-        {
-            after.insert(0, last.clone());
-            body = rest;
+    // Foreign keys are switched off for the whole script when a part of it
+    // asks for that: inside a transaction the pragma does nothing, and then
+    // dropping the old table of a rebuild cascades to the rows that reference it.
+    if driver == DriverKind::Sqlite && body.iter().any(|s| is_fk_pragma(s)) {
+        body.retain(|s| !is_fk_pragma(s));
+        let enforced = fk_enforced(conn.as_ref())
+            .await
+            .map_err(|e| Box::new(("PRAGMA foreign_keys".to_owned(), e)))?;
+        if enforced {
+            before.push("PRAGMA foreign_keys = OFF".to_owned());
+            after.push("PRAGMA foreign_keys = ON".to_owned());
         }
         // A rebuild renames the new table over the old one: without the
         // legacy behaviour SQLite re-checks (and fails on) views using it.
@@ -540,7 +548,7 @@ pub async fn run_ddl(
     exec(conn.as_ref(), &begin)
         .await
         .map_err(|e| Box::new((begin.clone(), e)))?;
-    for s in body {
+    for s in &body {
         if let Err(e) = exec(conn.as_ref(), s).await {
             let _ = exec(conn.as_ref(), "ROLLBACK").await;
             for s in &after {

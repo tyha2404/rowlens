@@ -57,7 +57,7 @@ pub fn split(sql: &str, dialect: Dialect) -> Vec<Statement> {
         }
 
         if let Some(at) = delimiter_position(sql, &token, &delimiter)
-            && (delimiter != ";" || current.block_depth == 0)
+            && (delimiter != ";" || !current.body.in_body())
         {
             current.finish(sql, at, &mut out);
             let after = at + delimiter.len();
@@ -102,41 +102,22 @@ fn delimiter_position(sql: &str, token: &Token, delimiter: &str) -> Option<usize
     }
 }
 
-/// Tracks the statement being collected.
-struct StatementState {
-    start: usize,
-    has_code: bool,
+/// Follows the words of one statement to know when a `;` is inside the body
+/// of a trigger, procedure, function or event instead of at its end.
+#[derive(Debug, Clone, Default)]
+pub struct BodyTracker {
     /// Leading keywords, used to detect routine bodies.
     leading: Vec<String>,
     is_routine: bool,
-    block_depth: u32,
+    depth: u32,
     /// Previous significant word, uppercased.
     prev_word: String,
 }
 
-impl StatementState {
-    fn new(start: usize) -> Self {
-        Self {
-            start,
-            has_code: false,
-            leading: Vec::new(),
-            is_routine: false,
-            block_depth: 0,
-            prev_word: String::new(),
-        }
-    }
-
-    fn push(&mut self, sql: &str, token: &Token) {
-        if token.is_trivia() {
-            return;
-        }
-        self.has_code = true;
-        if token.kind != TokenKind::Word {
-            self.prev_word.clear();
-            return;
-        }
-        let word = token.text(sql).to_ascii_uppercase();
-
+impl BodyTracker {
+    /// The next word of the statement.
+    pub fn word(&mut self, word: &str) {
+        let word = word.to_ascii_uppercase();
         if self.leading.len() < 6 {
             self.leading.push(word.clone());
             if self.leading[0] == "CREATE"
@@ -152,16 +133,60 @@ impl StatementState {
         if self.is_routine {
             match word.as_str() {
                 "CASE" if self.prev_word == "END" => {} // `END CASE`
-                "BEGIN" | "CASE" => self.block_depth += 1,
+                "BEGIN" | "CASE" => self.depth += 1,
                 // `END IF`, `END LOOP`... close constructs we never counted.
                 "IF" | "LOOP" | "WHILE" | "REPEAT" if self.prev_word == "END" => {
-                    self.block_depth += 1; // undo the decrement below
+                    self.depth += 1; // undo the decrement below
                 }
-                "END" => self.block_depth = self.block_depth.saturating_sub(1),
+                "END" => self.depth = self.depth.saturating_sub(1),
                 _ => {}
             }
         }
         self.prev_word = word;
+    }
+
+    /// Anything else that is not a comment or a space.
+    pub fn other(&mut self) {
+        self.prev_word.clear();
+    }
+
+    /// Whether a `;` here belongs to a body.
+    pub fn in_body(&self) -> bool {
+        self.depth > 0
+    }
+
+    /// The first words of the statement, uppercased.
+    pub fn leading(&self) -> &[String] {
+        &self.leading
+    }
+}
+
+/// Tracks the statement being collected.
+struct StatementState {
+    start: usize,
+    has_code: bool,
+    body: BodyTracker,
+}
+
+impl StatementState {
+    fn new(start: usize) -> Self {
+        Self {
+            start,
+            has_code: false,
+            body: BodyTracker::default(),
+        }
+    }
+
+    fn push(&mut self, sql: &str, token: &Token) {
+        if token.is_trivia() {
+            return;
+        }
+        self.has_code = true;
+        if token.kind == TokenKind::Word {
+            self.body.word(token.text(sql));
+        } else {
+            self.body.other();
+        }
     }
 
     fn finish(&self, sql: &str, end: usize, out: &mut Vec<Statement>) {

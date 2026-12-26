@@ -4,6 +4,7 @@
 //! decoded here according to the column type.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -23,6 +24,9 @@ const FLUSH_INTERVAL: Duration = Duration::from_millis(50);
 const BINARY_CHARSET: u16 = 63;
 /// Server error code meaning "the statement was killed".
 const ER_QUERY_INTERRUPTED: u16 = 1317;
+/// Errors after which the server closes the session: shutdown, killed
+/// (MariaDB), idle for longer than `wait_timeout`.
+const ER_SESSION_ENDED: [u16; 3] = [1053, 1927, 4031];
 
 const SYSTEM_SCHEMAS: [&str; 4] = ["information_schema", "mysql", "performance_schema", "sys"];
 
@@ -84,6 +88,7 @@ impl Driver for MySqlDriver {
             conn: Arc::new(Mutex::new(conn)),
             opts,
             connection_id,
+            closed: Arc::new(AtomicBool::new(false)),
         }))
     }
 }
@@ -181,6 +186,8 @@ pub struct MySqlConnection {
     conn: Arc<Mutex<Conn>>,
     opts: Opts,
     connection_id: u32,
+    /// Set once the server is found to have closed the session.
+    closed: Arc<AtomicBool>,
 }
 
 #[async_trait]
@@ -199,7 +206,15 @@ impl Connection for MySqlConnection {
     }
 
     async fn ping(&self) -> Result<()> {
-        self.conn.lock().await.ping().await.map_err(map_error)
+        let result = self.conn.lock().await.ping().await.map_err(map_error);
+        if matches!(result, Err(Error::Connect(_))) {
+            self.closed.store(true, Ordering::Relaxed);
+        }
+        result
+    }
+
+    fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Relaxed)
     }
 
     async fn execute(&self, sql: &str, batch_size: usize) -> Result<QueryStream> {
@@ -222,12 +237,16 @@ impl Connection for MySqlConnection {
         let conn = self.conn.clone().lock_owned().await;
         let sql = sql.to_owned();
         let (mut tx, rx) = mpsc::channel(2);
+        let closed = self.closed.clone();
         tokio::spawn(async move {
             let mut conn = conn;
             let started = Instant::now();
             if let Err(e) =
                 stream_query(&mut conn, &sql, bound, batch_size.max(1), &mut tx, started).await
             {
+                if matches!(e, Error::Connect(_)) {
+                    closed.store(true, Ordering::Relaxed);
+                }
                 let _ = tx.send(Err(e)).await;
             }
         });
@@ -682,6 +701,12 @@ fn connect_error(e: mysql_async::Error) -> Error {
 fn map_error(e: mysql_async::Error) -> Error {
     match e {
         mysql_async::Error::Server(s) if s.code == ER_QUERY_INTERRUPTED => Error::Cancelled,
+        mysql_async::Error::Server(s) if ER_SESSION_ENDED.contains(&s.code) => {
+            Error::Connect(format!("connection lost: {}", s.message))
+        }
+        mysql_async::Error::Driver(mysql_async::DriverError::ConnectionClosed) => {
+            Error::Connect("connection lost".into())
+        }
         mysql_async::Error::Server(s) => Error::Query(QueryError {
             message: s.message,
             code: Some(s.code.to_string()),

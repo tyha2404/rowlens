@@ -26,6 +26,8 @@ fn fk(name: &str, cols: &[&str], ref_table: &str, ref_cols: &[&str]) -> Constrai
             ref_schema: None,
             ref_table: ref_table.into(),
             ref_columns: ref_cols.iter().map(|c| c.to_string()).collect(),
+            on_delete: None,
+            on_update: None,
         },
     }
 }

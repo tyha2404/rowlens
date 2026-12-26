@@ -20,7 +20,7 @@ use futures::StreamExt as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
-use rowlens_core::{Connection, DriverKind, QueryEvent, Row};
+use rowlens_core::{Connection, QueryEvent, Row};
 
 use crate::tools::ToolContext;
 use crate::workspace::Workspace;
@@ -87,40 +87,33 @@ pub(crate) async fn query(conn: &dyn Connection, sql: &str) -> rowlens_core::Res
 }
 
 /// Run `statements` in order; inside one transaction where DDL is
-/// transactional (PostgreSQL, SQLite, SQL Server), rolled back on the first error.
-/// Returns how many statements ran.
+/// transactional (PostgreSQL, SQLite, SQL Server), rolled back on the first
+/// error. Returns how many statements ran.
 pub(crate) async fn run_script(
     conn: Arc<dyn Connection>,
     statements: Vec<String>,
 ) -> rowlens_core::Result<usize> {
-    let transactional = matches!(
-        conn.kind(),
-        DriverKind::Postgres | DriverKind::Sqlite | DriverKind::SqlServer
-    );
-    if transactional {
-        query(&*conn, conn.begin_statement()).await?;
-    }
-    for (i, stmt) in statements.iter().enumerate() {
-        if let Err(e) = query(&*conn, stmt).await {
-            if transactional {
-                let _ = query(&*conn, "ROLLBACK").await;
-            }
-            let prefix = if transactional {
+    let kind = conn.kind();
+    let all = statements.clone();
+    let count = statements.len();
+    match crate::objects::run_ddl(conn, statements).await {
+        Ok(()) => Ok(count),
+        Err(failure) => {
+            let (stmt, e) = *failure;
+            let what = if crate::objects::transactional_ddl(kind) {
                 "rolled back"
             } else {
                 "stopped (MySQL DDL is not transactional; earlier statements stay applied)"
             };
-            return Err(rowlens_core::Error::Config(format!(
-                "statement {} of {} failed, {prefix}: {e}\n{stmt}",
-                i + 1,
-                statements.len()
-            )));
+            let at = match all.iter().position(|s| *s == stmt) {
+                Some(i) => format!("statement {} of {count} failed", i + 1),
+                None => "a statement failed".to_owned(),
+            };
+            Err(rowlens_core::Error::Config(format!(
+                "{at}, {what}: {e}\n{stmt}"
+            )))
         }
     }
-    if transactional {
-        query(&*conn, "COMMIT").await?;
-    }
-    Ok(statements.len())
 }
 
 /// Read a non-empty trimmed path from a text input field.

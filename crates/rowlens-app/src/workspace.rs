@@ -338,6 +338,7 @@ impl Workspace {
                     }
                     ManagerEvent::Adopted { adhoc, config } => {
                         this.adopt_slot(adhoc, config.clone(), cx);
+                        this.tell_pending_safety(cx);
                     }
                     ManagerEvent::ImportRequested => {
                         window.close_dialog(cx);
@@ -380,6 +381,7 @@ impl Workspace {
             ),
             cx.observe_in(&connections, window, |this, _, _, cx| {
                 this.sync_explorer_slots(cx);
+                this.tell_pending_safety(cx);
                 cx.notify();
             }),
         ];
@@ -1715,8 +1717,20 @@ impl Workspace {
         let Some(ctx) = self.require_tool_context(window, cx) else {
             return;
         };
-        let key = format!("dump:{}", req.database.as_deref().unwrap_or("default"));
-        self.open_tool(key, "Dump / Backup", window, cx, move |window, cx| {
+        // One tab per thing to dump: another table is another tab, not the
+        // selection of the first one.
+        let key = format!(
+            "dump:{}\u{1f}{}\u{1f}{}",
+            req.database.as_deref().unwrap_or("default"),
+            req.schema.as_deref().unwrap_or_default(),
+            req.tables.join("\u{1f}")
+        );
+        let title = match (req.tables.as_slice(), &req.schema) {
+            ([table], _) => format!("Dump {table}"),
+            (_, Some(schema)) => format!("Dump {schema}"),
+            _ => "Dump / Backup".to_owned(),
+        };
+        self.open_tool(key, title, window, cx, move |window, cx| {
             cx.new(|cx| DumpPanel::new(ctx, req, window, cx))
         });
     }
@@ -2049,8 +2063,26 @@ impl Workspace {
         const EVERY: std::time::Duration = std::time::Duration::from_secs(5);
         const ATTEMPTS: u32 = 12;
         cx.spawn_in(window, async move |this, cx| {
+            let mut ticks = 0u32;
             while !meta.is_closed() {
                 cx.background_executor().timer(EVERY).await;
+                // Only PostgreSQL notices a lost connection by itself; the
+                // others find out when they next use the socket.
+                ticks += 1;
+                if ticks.is_multiple_of(3)
+                    && matches!(
+                        meta.kind(),
+                        rowlens_core::DriverKind::MySql | rowlens_core::DriverKind::SqlServer
+                    )
+                {
+                    let conn = meta.clone();
+                    let ping = crate::runtime::run(async move { conn.ping().await });
+                    let timeout = cx.background_executor().timer(EVERY);
+                    futures::pin_mut!(ping, timeout);
+                    // No answer in time says nothing: a long statement may
+                    // hold the session.
+                    let _ = futures::future::select(ping, timeout).await;
+                }
                 let current = this.update(cx, |this, _| {
                     this.slots
                         .get(&id)
@@ -2250,6 +2282,25 @@ impl Workspace {
         self.active_slot()
             .map(|s| s.databases.clone())
             .unwrap_or_else(|| self.empty_databases.clone())
+    }
+
+    /// Read-only and the environment protect data, but an open session keeps
+    /// the settings it was opened with: say so where they were saved.
+    fn tell_pending_safety(&mut self, cx: &mut Context<Self>) {
+        for (id, slot) in &self.slots {
+            let Some(live) = slot.source() else {
+                continue;
+            };
+            let message = self
+                .connections
+                .read(cx)
+                .get(id)
+                .and_then(|saved| crate::slots::pending_safety(live, saved));
+            if let Some(message) = message {
+                self.manager
+                    .update(cx, |m, cx| m.tell_pending(id, message, cx));
+            }
+        }
     }
 
     fn sync_explorer_slots(&mut self, cx: &mut Context<Self>) {
@@ -3689,18 +3740,25 @@ fn snapshot_slot(slot: &ConnectionSlot, adhoc: bool) -> ExplorerSlot {
         },
         SourceState::Failed(e) => ExplorerSlotState::Failed(e.clone()),
     };
+    // The safety marks tell what the open session does, not what was saved
+    // since: a connection must never look read-only while it accepts writes.
+    let mut config = slot.config.clone();
+    if let Some(live) = slot.source() {
+        config.read_only = live.read_only;
+        config.environment = live.environment;
+    }
     ExplorerSlot {
         id: slot.id.clone(),
-        config: slot.config.clone(),
+        config,
         state,
         databases: slot.databases.clone(),
         adhoc,
     }
 }
 
-/// A database name short enough for the status bar: a SQLite database is a
-/// file path, so only its file name is shown.
-fn short_database_name(db: &str) -> String {
+/// A database name short enough to show in the status bar or to type: a
+/// SQLite database is a file path, so only its file name is kept.
+pub(crate) fn short_database_name(db: &str) -> String {
     if db.contains(['/', '\\'])
         && let Some(name) = std::path::Path::new(db).file_name()
     {
@@ -3928,5 +3986,255 @@ mod menu_action_tests {
         assert_eq!(state(cx), "cab b", "stops at the end");
         dispatch(cx, handle, crate::MoveTabLeft);
         assert_eq!(state(cx), "cba b");
+    }
+}
+
+/// What the workspace asks before work or data is lost, on a real SQLite file.
+#[cfg(test)]
+mod safety_tests {
+    use std::time::{Duration, Instant};
+
+    use gpui_kit::component::{Root, WindowExt as _};
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, Context, Entity, TestAppContext, Window, WindowHandle};
+    use rowlens_core::ConnectionConfig;
+
+    use super::Workspace;
+    use crate::objects::{ObjectAction, ObjectKind, ObjectRef};
+
+    struct Bench {
+        window: WindowHandle<Root>,
+        ws: Entity<Workspace>,
+        slot: String,
+        config: ConnectionConfig,
+        _dir: tempfile::TempDir,
+    }
+
+    /// A workspace connected to a database with table `t` (one row, `a`).
+    fn open(cx: &mut TestAppContext, read_only: bool) -> Bench {
+        crate::test_support::isolate_config_dir();
+        cx.executor().allow_parking();
+        cx.update(gpui_kit::init);
+        let dir = tempfile::tempdir().unwrap();
+        let url = format!("sqlite://{}", dir.path().join("w.db").display());
+        let config = ConnectionConfig::from_url(&url).unwrap();
+        run(
+            &config,
+            "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)",
+        );
+        run(&config, "INSERT INTO t VALUES (1, 'a')");
+        let (window, ws) = cx.update(|cx| {
+            let (window, view) = gpui_kit::open_window(Default::default(), cx, |window, cx| {
+                cx.new(|cx| Workspace::new(window, cx))
+            })
+            .expect("window");
+            (window.downcast::<Root>().expect("root"), view)
+        });
+        let mut live = config.clone();
+        live.read_only = read_only;
+        let bench = Bench {
+            window,
+            ws,
+            slot: super::slot_id(&live),
+            config,
+            _dir: dir,
+        };
+        bench.update(cx, |ws, window, cx| {
+            ws.consoles.clear();
+            ws.connect_with(live, window, cx);
+        });
+        bench.wait(cx, "the connection", |ws, _| ws.tool_context().is_some());
+        bench
+    }
+
+    /// The first cell `sql` returns, in a session of its own.
+    fn run(config: &ConnectionConfig, sql: &str) -> Option<String> {
+        let (config, sql) = (config.clone(), sql.to_owned());
+        futures::executor::block_on(crate::runtime::run(async move {
+            let conn = rowlens_drivers::connect(&config, None).await?;
+            crate::data_tools::query(&*conn, &sql).await
+        }))
+        .expect("sql")
+        .first()
+        .map(|r| r[0].display().into_owned())
+    }
+
+    impl Bench {
+        fn update(
+            &self,
+            cx: &mut TestAppContext,
+            f: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>),
+        ) {
+            cx.update_window(self.window.into(), |_, window, cx| {
+                self.ws.update(cx, |ws, cx| f(ws, window, cx))
+            })
+            .unwrap();
+            self.frame(cx);
+        }
+
+        fn frame(&self, cx: &mut TestAppContext) {
+            cx.run_until_parked();
+            cx.update_window(self.window.into(), |_, window, cx| window.render_frame(cx))
+                .unwrap();
+            cx.run_until_parked();
+        }
+
+        fn wait(
+            &self,
+            cx: &mut TestAppContext,
+            what: &str,
+            done: impl Fn(&Workspace, &gpui_kit::App) -> bool,
+        ) {
+            let start = Instant::now();
+            loop {
+                self.frame(cx);
+                if cx.read_entity(&self.ws, |ws, cx| done(ws, cx)) {
+                    return;
+                }
+                assert!(
+                    start.elapsed() < Duration::from_secs(20),
+                    "timed out: {what}"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+
+        fn asks(&self, cx: &mut TestAppContext) -> bool {
+            cx.update_window(self.window.into(), |_, window, cx| {
+                window.has_active_dialog(cx)
+            })
+            .unwrap()
+        }
+
+        /// Press `button` of the open question.
+        fn answer(&self, cx: &mut TestAppContext, button: &'static str) {
+            cx.update_window(self.window.into(), |_, window, cx| {
+                window.within("dialog").click(button, cx)
+            })
+            .unwrap();
+            self.frame(cx);
+        }
+
+        fn type_text(&self, cx: &mut TestAppContext, text: &str) {
+            cx.update_window(self.window.into(), |_, window, cx| {
+                window.input(text, cx);
+                window.press("enter", cx);
+            })
+            .unwrap();
+            self.frame(cx);
+        }
+
+        fn drop_table(&self, cx: &mut TestAppContext) {
+            let table = ObjectRef {
+                database: None,
+                schema: "main".into(),
+                kind: ObjectKind::Table,
+                name: "t".into(),
+                extra: None,
+            };
+            self.update(cx, |ws, window, cx| {
+                crate::objects::handle(ws, ObjectAction::Drop(table), window, cx)
+            });
+        }
+
+        fn tables(&self) -> Option<String> {
+            run(
+                &self.config,
+                "SELECT COUNT(*) FROM sqlite_master WHERE name = 't'",
+            )
+        }
+
+        /// A console with an uncommitted UPDATE.
+        fn open_transaction(&self, cx: &mut TestAppContext) {
+            self.update(cx, |ws, window, cx| {
+                ws.add_console(Some("work".into()), "", None, window, cx);
+                let console = ws.consoles.last().unwrap().clone();
+                console.update(cx, |c, cx| {
+                    c.set_tx_mode(crate::console::TxMode::Manual, cx);
+                    c.run_sql("UPDATE t SET name = 'b' WHERE id = 1".into(), window, cx);
+                });
+            });
+            self.wait(cx, "the UPDATE", |ws, cx| {
+                let c = ws.consoles.last().unwrap().read(cx);
+                c.in_transaction() && !c.is_running()
+            });
+        }
+
+        fn name(&self) -> Option<String> {
+            run(&self.config, "SELECT name FROM t")
+        }
+    }
+
+    /// EXP-08: Drop needs the table's name, on any connection.
+    #[gpui_kit::test]
+    fn dropping_a_table_needs_its_name_typed(cx: &mut TestAppContext) {
+        let _serial = crate::test_support::serial();
+        let bench = open(cx, false);
+        bench.drop_table(cx);
+        assert!(bench.asks(cx));
+        bench.type_text(cx, "x");
+        assert!(bench.asks(cx), "a wrong name keeps the question open");
+        assert_eq!(bench.tables().as_deref(), Some("1"));
+
+        bench.answer(cx, "typed-cancel");
+        bench.drop_table(cx);
+        bench.type_text(cx, "t");
+        bench.wait(cx, "the DROP", |_, _| {
+            bench.tables().as_deref() == Some("0")
+        });
+    }
+
+    /// EXP-08, SAFE-05: nothing is dropped on a read-only connection.
+    #[gpui_kit::test]
+    fn a_read_only_connection_drops_nothing(cx: &mut TestAppContext) {
+        let _serial = crate::test_support::serial();
+        let bench = open(cx, true);
+        bench.drop_table(cx);
+        assert!(!bench.asks(cx));
+        assert_eq!(bench.tables().as_deref(), Some("1"));
+    }
+
+    /// CON-23: closing a tab with an open transaction asks, then rolls back.
+    #[gpui_kit::test]
+    fn closing_a_tab_with_a_transaction_is_confirmed(cx: &mut TestAppContext) {
+        let _serial = crate::test_support::serial();
+        let bench = open(cx, false);
+        bench.open_transaction(cx);
+        let tabs = cx.read_entity(&bench.ws, |ws, _| ws.consoles.len());
+        let close = |cx: &mut TestAppContext| {
+            bench.update(cx, |ws, window, cx| ws.close_console(tabs - 1, window, cx))
+        };
+        close(cx);
+        assert!(bench.asks(cx));
+        bench.answer(cx, "cancel");
+        cx.read_entity(&bench.ws, |ws, cx| {
+            assert_eq!(ws.consoles.len(), tabs);
+            assert!(ws.consoles[tabs - 1].read(cx).in_transaction());
+        });
+
+        close(cx);
+        bench.answer(cx, "ok");
+        bench.wait(cx, "the tab to close", |ws, cx| {
+            ws.open_transactions(&bench.slot, cx).is_empty()
+        });
+        assert_eq!(bench.name().as_deref(), Some("a"));
+    }
+
+    /// CONN-12: so does disconnecting.
+    #[gpui_kit::test]
+    fn disconnecting_with_a_transaction_is_confirmed(cx: &mut TestAppContext) {
+        let _serial = crate::test_support::serial();
+        let bench = open(cx, false);
+        bench.open_transaction(cx);
+        let slot = bench.slot.clone();
+        bench.update(cx, |ws, window, cx| ws.disconnect_slot(&slot, window, cx));
+        assert!(bench.asks(cx));
+        bench.answer(cx, "cancel");
+        assert!(cx.read_entity(&bench.ws, |ws, _| ws.tool_context().is_some()));
+
+        bench.update(cx, |ws, window, cx| ws.disconnect_slot(&slot, window, cx));
+        bench.answer(cx, "ok");
+        bench.wait(cx, "the disconnect", |ws, _| ws.tool_context().is_none());
+        assert_eq!(bench.name().as_deref(), Some("a"));
     }
 }

@@ -31,9 +31,9 @@ use rowlens_drivers::admin::{
 };
 use rowlens_drivers::dashboard::{
     LockInfo, MetricsHistory, MetricsSnapshot, PreparedXactInfo, ServerSetting, apply_mysql_status,
-    apply_pg_session_counts, configuration_sql, format_rate, format_uptime, list_processes_sql_for,
-    locks_sql_for, mysql_global_status_sql, prepared_xacts_sql_for, server_stats_sql_for,
-    session_counts_sql_for,
+    apply_pg_session_counts, configuration_sql, format_rate, format_uptime, is_active_state,
+    list_processes_sql_for, locks_sql_for, mysql_global_status_sql, prepared_xacts_sql_for,
+    server_stats_sql_for, session_counts_sql_for, sqlserver_counters_sql,
 };
 
 use crate::connection_manager::Choice;
@@ -536,7 +536,27 @@ async fn collect_metrics(
         }
     }
 
-    if kind == DriverKind::Postgres
+    if kind == DriverKind::SqlServer {
+        // Without the right to see it, the charts stay flat.
+        match run_rows(conn, &sqlserver_counters_sql(database), 1).await {
+            Ok((cols, rows)) => {
+                if let Some(row) = rows.first() {
+                    let get = |name: &str| col_at(&cols, row, &[name]).map(val_u64).unwrap_or(0);
+                    snap.uptime_sec = get("uptime_sec");
+                    snap.xact_commit = get("xact_commit");
+                    snap.blks_read = get("blks_read");
+                    snap.blks_hit = get("page_lookups").saturating_sub(snap.blks_read);
+                    snap.tup_inserted = get("tup_inserted");
+                    snap.tup_updated = get("tup_updated");
+                    snap.tup_deleted = get("tup_deleted");
+                    snap.tup_fetched = get("tup_fetched");
+                }
+            }
+            Err(e) => tracing::info!("server counters: {e}"),
+        }
+    }
+
+    if matches!(kind, DriverKind::Postgres | DriverKind::SqlServer)
         && let Some(sql) = session_counts_sql_for(kind, database)
         && let Ok((scols, srows)) = run_rows(conn, &sql, 50).await
     {
@@ -629,7 +649,7 @@ async fn collect_locks(
     let Some(sql) = locks_sql_for(kind, database) else {
         return (
             Vec::new(),
-            Some("Locks view is not applicable for SQLite.".to_owned()),
+            Some(format!("{kind} has no list of locks to show.")),
         );
     };
     match run_rows(conn, &sql, 200).await {
@@ -675,7 +695,7 @@ async fn collect_prepared_xacts(
     let Some(sql) = prepared_xacts_sql_for(kind, database) else {
         return (
             Vec::new(),
-            Some("Prepared transactions are not applicable for SQLite.".to_owned()),
+            Some(format!("{kind} has no prepared transactions.")),
         );
     };
     match run_rows(conn, &sql, 200).await {
@@ -1182,7 +1202,7 @@ impl Render for DashboardPanel {
                 let p = &self.processes[r.index];
                 let pass_mode = match self.session_filter {
                     SessionFilter::All => true,
-                    SessionFilter::ActiveOnly => p.state.eq_ignore_ascii_case("active"),
+                    SessionFilter::ActiveOnly => is_active_state(kind, &p.state),
                     SessionFilter::BlockingOnly => r.blocking_count > 0 || !r.blocked_by.is_empty(),
                 };
                 if !pass_mode {

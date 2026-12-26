@@ -163,6 +163,12 @@ pub(crate) async fn partitions(
     Ok(out)
 }
 
+/// InnoDB treats `RESTRICT` and `NO ACTION` alike (MySQL reports one, MariaDB
+/// the other for the same foreign key): both are the default.
+fn mysql_action(rule: &str) -> Option<String> {
+    rowlens_meta::fk_action(rule).filter(|a| a != "RESTRICT")
+}
+
 pub(crate) async fn tables(
     conn: &dyn Connection,
     schema: &str,
@@ -243,11 +249,16 @@ async fn tables_impl(
         conn,
         &format!(
             "SELECT tc.TABLE_NAME, tc.CONSTRAINT_NAME, tc.CONSTRAINT_TYPE, k.COLUMN_NAME,
-                    k.REFERENCED_TABLE_SCHEMA, k.REFERENCED_TABLE_NAME, k.REFERENCED_COLUMN_NAME
+                    k.REFERENCED_TABLE_SCHEMA, k.REFERENCED_TABLE_NAME, k.REFERENCED_COLUMN_NAME,
+                    rc.DELETE_RULE, rc.UPDATE_RULE
              FROM information_schema.TABLE_CONSTRAINTS tc
              JOIN information_schema.KEY_COLUMN_USAGE k
                ON k.CONSTRAINT_SCHEMA = tc.CONSTRAINT_SCHEMA AND k.TABLE_SCHEMA = tc.TABLE_SCHEMA
               AND k.TABLE_NAME = tc.TABLE_NAME AND k.CONSTRAINT_NAME = tc.CONSTRAINT_NAME
+             LEFT JOIN information_schema.REFERENTIAL_CONSTRAINTS rc
+               ON tc.CONSTRAINT_TYPE = 'FOREIGN KEY'
+              AND rc.CONSTRAINT_SCHEMA = tc.CONSTRAINT_SCHEMA
+              AND rc.TABLE_NAME = tc.TABLE_NAME AND rc.CONSTRAINT_NAME = tc.CONSTRAINT_NAME
              WHERE tc.TABLE_SCHEMA = {s}{}
                AND tc.CONSTRAINT_TYPE IN ('PRIMARY KEY', 'UNIQUE', 'FOREIGN KEY')
              ORDER BY tc.TABLE_NAME, tc.CONSTRAINT_NAME, k.ORDINAL_POSITION",
@@ -307,6 +318,8 @@ async fn tables_impl(
                             ref_schema: (ref_schema != schema).then_some(ref_schema),
                             ref_table: text(r, 5),
                             ref_columns: opt_text(r, 6).into_iter().collect(),
+                            on_delete: mysql_action(&text(r, 7)),
+                            on_update: mysql_action(&text(r, 8)),
                         }
                     }
                 };

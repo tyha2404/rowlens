@@ -533,6 +533,12 @@ impl ImportPanel {
     }
 
     fn run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.ctx.source.read_only {
+            return self.fail(
+                "This connection is read-only. Pick another one to import into.",
+                cx,
+            );
+        }
         // Missing steps are done first, then the import runs by itself.
         if self.text(&self.path, cx).is_empty() {
             return self.fail("Pick the file to import (or Browse…).", cx);

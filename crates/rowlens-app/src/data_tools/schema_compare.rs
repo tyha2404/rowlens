@@ -26,6 +26,8 @@ use crate::tools::{ToolContext, ToolEvent};
 
 /// One side, loaded.
 struct Side {
+    /// SQLite: what the table models leave out, by table.
+    extras: std::collections::BTreeMap<String, rowlens_meta::SqliteExtras>,
     objects: SchemaObjects,
     /// The live connection it came from (`None`: a snapshot).
     endpoint: Option<(Endpoint, Option<String>)>,
@@ -143,12 +145,21 @@ impl SchemaComparePanel {
             .or(source.endpoint.as_ref())
             .map_or(Dialect::Postgres, |(e, _)| e.dialect());
         let target_schema = target.objects.schema.clone();
-        let diff = compare_schemas(
+        let mut diff = compare_schemas(
             dialect,
             Some(&target_schema),
             &source.objects,
             &target.objects,
         );
+        if dialect == Dialect::Sqlite {
+            rowlens_compare::finish_sqlite_rebuilds(
+                &mut diff,
+                Some(&target_schema),
+                &source.objects,
+                &target.objects,
+                &target.extras,
+            );
+        }
         let items = diff_items(&diff);
         let checked = vec![true; items.len()];
         let recreated = items.iter().filter(|i| i.note.is_some()).count();
@@ -273,10 +284,14 @@ impl SchemaComparePanel {
             return;
         };
         let sql = self.script.read(cx).value().to_string();
-        let statements: Vec<String> = rowlens_sql::split(&sql, c.dialect)
-            .into_iter()
-            .map(|s| s.text)
-            .collect();
+        if endpoint.read_only() {
+            self.status = Status::Error(
+                "The target connection is read-only: copy or save the script instead.".into(),
+            );
+            cx.notify();
+            return;
+        }
+        let statements = crate::objects::statements(std::slice::from_ref(&sql), c.dialect);
         if statements.is_empty() {
             self.status = Status::Error("The script has no statements.".into());
             cx.notify();
@@ -581,6 +596,7 @@ async fn load_side(resolved: Resolved) -> rowlens_core::Result<Side> {
             Ok(Side {
                 label: format!("snapshot {}", path.display()),
                 objects,
+                extras: Default::default(),
                 endpoint: None,
             })
         }
@@ -592,12 +608,14 @@ async fn load_side(resolved: Resolved) -> rowlens_core::Result<Side> {
         } => {
             let opened = endpoint.clone().open(database.clone()).await?;
             let objects = rowlens_introspect::introspect_schema(&*opened.conn, &schema).await?;
+            let extras = rowlens_introspect::sqlite_extras(&*opened.conn, &schema).await?;
             let label = match &database {
                 Some(db) => format!("{} / {db} / {schema}", endpoint.label()),
                 None => format!("{} / {schema}", endpoint.label()),
             };
             Ok(Side {
                 objects,
+                extras,
                 endpoint: Some((endpoint, database)),
                 label,
             })

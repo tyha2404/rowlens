@@ -143,7 +143,14 @@ impl RestorePanel {
 
         let db = self.db_select.read(cx).selected_value().cloned();
         if self.ctx.source.environment == Environment::Production {
-            let expected = db.clone().unwrap_or_else(|| self.ctx.source.name.clone());
+            let target = db.clone().unwrap_or_else(|| self.ctx.source.name.clone());
+            // A SQLite database is a path: its file name is enough to type,
+            // and the message shows all of it.
+            let expected = if self.ctx.kind() == rowlens_core::DriverKind::Sqlite {
+                crate::workspace::short_database_name(&target)
+            } else {
+                target.clone()
+            };
             let panel = cx.entity();
             confirm_typed(
                 window,
@@ -153,7 +160,7 @@ impl RestorePanel {
                     message: format!(
                         "This will execute SQL statements from {} against {}.",
                         path.display(),
-                        expected
+                        target
                     ),
                     sql: None,
                     expected,
@@ -368,5 +375,70 @@ impl Render for RestorePanel {
             footer,
             cx,
         )
+    }
+}
+
+#[cfg(test)]
+mod ui_tests {
+    use gpui_kit::{AppContext as _, TestAppContext};
+
+    use super::{RestorePanel, RestoreRequest};
+    use crate::test_support::ToolBench;
+
+    /// A restore panel with a script that adds table `restored`.
+    fn open(cx: &mut TestAppContext, read_only: bool) -> ToolBench<RestorePanel> {
+        let bench = ToolBench::open(
+            cx,
+            &[],
+            |config| {
+                config.environment = rowlens_core::Environment::Production;
+                config.read_only = read_only;
+            },
+            |ctx, window, cx| RestorePanel::new(ctx, RestoreRequest::default(), window, cx),
+        );
+        let file = bench.dir.path().join("script.sql");
+        std::fs::write(&file, "CREATE TABLE restored (id INTEGER);").unwrap();
+        let panel = bench.view.clone();
+        cx.update_window(bench.window.into(), |_, window, cx| {
+            let input = panel.read(cx).file_input.clone();
+            input.update(cx, |i, cx| {
+                i.set_value(file.display().to_string(), window, cx)
+            });
+        })
+        .unwrap();
+        bench.frame(cx);
+        bench
+    }
+
+    const RESTORED: &str = "SELECT COUNT(*) FROM sqlite_master WHERE name = 'restored'";
+
+    /// DATA-34: a restore into Production needs the name typed.
+    #[gpui_kit::test]
+    fn a_production_restore_needs_the_name_typed(cx: &mut TestAppContext) {
+        let bench = open(cx, false);
+        bench.click(cx, "restore-start");
+        assert!(bench.asks(cx));
+        bench.press(cx, "enter");
+        // A SQLite database goes by its file name, not the whole path.
+        bench.type_text(cx, "t.d");
+        bench.press(cx, "enter");
+        assert!(bench.asks(cx), "a wrong name keeps the question open");
+        assert!(cx.read_entity(&bench.view, |p, _| p.progress.is_none()));
+        assert_eq!(bench.value(RESTORED), "0");
+
+        bench.type_text(cx, "b");
+        bench.press(cx, "enter");
+        bench.wait(cx, "the restore", |p| p.status_note.is_some());
+        assert_eq!(bench.value(RESTORED), "1");
+    }
+
+    /// DATA-34, SAFE-05: nothing is restored into a read-only connection.
+    #[gpui_kit::test]
+    fn a_read_only_connection_restores_nothing(cx: &mut TestAppContext) {
+        let bench = open(cx, true);
+        bench.click(cx, "restore-start");
+        assert!(!bench.asks(cx));
+        assert!(cx.read_entity(&bench.view, |p, _| p.progress.is_none()));
+        assert_eq!(bench.value(RESTORED), "0");
     }
 }

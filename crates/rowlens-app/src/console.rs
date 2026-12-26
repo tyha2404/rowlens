@@ -516,8 +516,7 @@ impl ConsoleTab {
     }
 
     /// Reload the data view with its current condition and order in
-    /// server-paging mode so pagination is always visible and reflects the
-    /// real row count.
+    /// server-paging mode so pagination is always visible.
     pub fn refresh_table(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(sql) = self.table_sql(cx) else {
             return;
@@ -534,7 +533,7 @@ impl ConsoleTab {
             .map(|v| (v.schema.clone(), v.table.clone()));
         self.results.update(cx, |r, cx| {
             let table = table.as_ref().map(|(s, t)| (s.as_str(), t.as_str()));
-            r.start_server_paging(sql, page_size, true, table, cx)
+            r.start_server_paging(sql, page_size, table, cx)
         });
     }
 
@@ -1114,21 +1113,11 @@ impl ConsoleTab {
         }
     }
 
-    /// Run SQL that does not come from the editor (e.g. "open table").
+    /// Run SQL that does not come from the editor ("open table", a statement
+    /// from the history), with the same confirmations as SQL that does.
     pub fn run_sql(&mut self, sql: String, window: &mut Window, cx: &mut Context<Self>) {
-        let kind = self.analyze(&sql).kind;
-        self.execute(
-            vec![Planned {
-                sql,
-                offset: None,
-                kind,
-                cleanup: false,
-                bind: Vec::new(),
-                history: true,
-            }],
-            window,
-            cx,
-        );
+        let statements = self.split_statements(&sql);
+        self.run_checked(statements, false, Vec::new(), window, cx);
     }
 
     pub fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1374,6 +1363,19 @@ impl ConsoleTab {
     fn run_statements(
         &mut self,
         statements: Vec<rowlens_sql::Statement>,
+        warnings: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.run_checked(statements, true, warnings, window, cx);
+    }
+
+    /// `in_editor`: the statements' ranges are positions in the editor, where
+    /// an error can be marked.
+    fn run_checked(
+        &mut self,
+        statements: Vec<rowlens_sql::Statement>,
+        in_editor: bool,
         mut warnings: Vec<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1430,7 +1432,7 @@ impl ConsoleTab {
             }
             plan.push(Planned {
                 sql: s.text,
-                offset: Some(s.range.start),
+                offset: in_editor.then_some(s.range.start),
                 kind: analysis.kind,
                 cleanup: false,
                 bind: Vec::new(),
@@ -3094,10 +3096,11 @@ async fn run_edits(
     // own transaction (manual mode included). Inside a transaction the user
     // opened, it is a savepoint instead, so a failure undoes only this save.
     let own_tx = !in_tx;
+    let savepoint = rowlens_core::Savepoint::new(session.kind(), "rowlens_edit");
     if own_tx {
         collect(&session, session.begin_statement()).await?;
     } else {
-        collect(&session, "SAVEPOINT rowlens_edit").await?;
+        collect(&session, &savepoint.begin).await?;
     }
 
     let mut saved = Vec::with_capacity(changes.len());
@@ -3140,8 +3143,8 @@ async fn run_edits(
         None => {
             if own_tx {
                 collect(&session, "COMMIT").await?;
-            } else {
-                collect(&session, "RELEASE SAVEPOINT rowlens_edit").await?;
+            } else if let Some(release) = &savepoint.release {
+                collect(&session, release).await?;
             }
             let pairs: Vec<(Option<Row>, Option<Row>)> = changes
                 .iter()
@@ -3173,9 +3176,12 @@ async fn run_edits(
             let undo = if own_tx {
                 collect(&session, "ROLLBACK").await
             } else {
-                match collect(&session, "ROLLBACK TO SAVEPOINT rowlens_edit").await {
-                    Ok(_) => collect(&session, "RELEASE SAVEPOINT rowlens_edit").await,
-                    Err(e) => Err(e),
+                match (
+                    collect(&session, &savepoint.rollback).await,
+                    &savepoint.release,
+                ) {
+                    (Ok(_), Some(release)) => collect(&session, release).await,
+                    (done, _) => done,
                 }
             };
             if let Err(undo) = undo {
@@ -3230,6 +3236,38 @@ mod tests {
             bind: Vec::new(),
             history: true,
         }
+    }
+
+    /// SAFE-03: the number shown before a Production write.
+    #[test]
+    fn rows_a_write_will_change_are_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let url = format!("sqlite://{}", dir.path().join("c.db").display());
+        let config = rowlens_core::ConnectionConfig::from_url(&url).unwrap();
+        let conn = futures::executor::block_on(crate::runtime::run(async move {
+            let conn = rowlens_drivers::connect(&config, None).await?;
+            crate::edit::collect(&*conn, "CREATE TABLE t (id INTEGER)").await?;
+            crate::edit::collect(&*conn, "INSERT INTO t VALUES (1), (2), (3)").await?;
+            Ok::<_, rowlens_core::Error>(conn)
+        }))
+        .unwrap();
+        let counts = [
+            "DELETE FROM t WHERE id > 1",
+            "UPDATE t SET id = 9 WHERE id = 1",
+            "DELETE FROM missing WHERE id = 1",
+        ]
+        .map(|sql| {
+            let target = rowlens_sql::write_target(sql, Dialect::Sqlite).unwrap();
+            (target.count_sql().unwrap(), "x".to_owned())
+        });
+        assert_eq!(
+            futures::executor::block_on(super::count_rows(conn, counts.into())),
+            [
+                "• Will change 2 rows:  x",
+                "• Will change 1 row:  x",
+                "• Rows to change: unknown (the count failed):  x",
+            ]
+        );
     }
 
     #[test]

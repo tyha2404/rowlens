@@ -9,10 +9,14 @@ mod confirm;
 mod connection_manager;
 mod connections;
 mod console;
+#[cfg(test)]
+mod console_ui_tests;
 mod dashboard;
 mod data_tools;
 mod databases;
 mod ddl_viewer;
+#[cfg(test)]
+mod designer_db_tests;
 mod diagram_view;
 mod dump_view;
 mod edit;

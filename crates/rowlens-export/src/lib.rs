@@ -169,6 +169,8 @@ pub struct Options {
     pub header: bool,
     /// Rows per INSERT statement (SQL INSERT and upsert).
     pub rows_per_insert: usize,
+    /// SQL Server: let the `INSERT`s give the values of an identity column.
+    pub identity_insert: bool,
     /// Columns identifying a row (the primary key), for SQL UPDATE and
     /// upsert. Names must match result column names exactly.
     pub key_columns: Vec<String>,
@@ -188,6 +190,7 @@ impl Default for Options {
             dialect: Dialect::Generic,
             header: true,
             rows_per_insert: 100,
+            identity_insert: false,
             key_columns: Vec::new(),
             delimiter: b',',
             null_text: String::new(),
@@ -617,6 +620,9 @@ fn write_upserts<'a, W: Write>(
     options: &Options,
 ) -> io::Result<u64> {
     let d = options.dialect;
+    if d == Dialect::SqlServer {
+        return write_tsql_upserts(out, columns, rows, options);
+    }
     let keys = key_indices(columns, options)?;
     let name = |i: usize| quote_ident(&columns[i].name, d);
     let others: Vec<usize> = (0..columns.len()).filter(|i| !keys.contains(i)).collect();
@@ -656,6 +662,69 @@ fn write_upserts<'a, W: Write>(
     write_insert_batches(out, columns, rows, options, &suffix)
 }
 
+/// T-SQL has no upsert clause: update the row, and insert it when there was
+/// none. One statement per row, with no `;` inside, so that nothing which
+/// splits the script can part the check from what it checks.
+fn write_tsql_upserts<'a, W: Write>(
+    out: &mut W,
+    columns: &[Column],
+    rows: impl IntoIterator<Item = &'a Row>,
+    options: &Options,
+) -> io::Result<u64> {
+    let d = options.dialect;
+    let keys = key_indices(columns, options)?;
+    let table = quoted_table(options);
+    let names: Vec<String> = columns.iter().map(|c| quote_ident(&c.name, d)).collect();
+    let mut n = 0;
+    for row in rows {
+        if n == 0 {
+            // The key is given, also where the table numbers its rows itself.
+            identity_insert(out, &table, true)?;
+        }
+        let filter = keys
+            .iter()
+            .map(|&i| match &row[i] {
+                Value::Null => format!("{} IS NULL", names[i]),
+                v => format!("{} = {}", names[i], sql_literal(v, d)),
+            })
+            .collect::<Vec<_>>()
+            .join(" AND ");
+        let sets = (0..columns.len())
+            .filter(|i| !keys.contains(i))
+            .map(|i| format!("{} = {}", names[i], sql_literal(&row[i], d)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        if sets.is_empty() {
+            writeln!(out, "IF NOT EXISTS (SELECT 1 FROM {table} WHERE {filter})")?;
+        } else {
+            writeln!(out, "UPDATE {table} SET {sets} WHERE {filter}")?;
+            writeln!(out, "IF @@ROWCOUNT = 0")?;
+        }
+        let values: Vec<String> = row.iter().map(|v| sql_literal(v, d)).collect();
+        writeln!(
+            out,
+            "  INSERT INTO {table} ({}) VALUES ({});",
+            names.join(", "),
+            values.join(", ")
+        )?;
+        n += 1;
+    }
+    if n > 0 {
+        identity_insert(out, &table, false)?;
+    }
+    Ok(n)
+}
+
+/// `SET IDENTITY_INSERT`, for a table that has an identity column.
+fn identity_insert<W: Write>(out: &mut W, table: &str, on: bool) -> io::Result<()> {
+    writeln!(
+        out,
+        "IF OBJECTPROPERTY(OBJECT_ID(N'{}'), 'TableHasIdentity') = 1 SET IDENTITY_INSERT {table} {};",
+        table.replace('\'', "''"),
+        if on { "ON" } else { "OFF" }
+    )
+}
+
 /// Multi-row `INSERT` statements of [`Options::rows_per_insert`] rows, each
 /// followed by `suffix` (an upsert clause, or nothing).
 fn write_insert_batches<'a, W: Write>(
@@ -672,10 +741,17 @@ fn write_insert_batches<'a, W: Write>(
         .map(|c| quote_ident(&c.name, d))
         .collect::<Vec<_>>()
         .join(", ");
-    let per = options.rows_per_insert.max(1);
+    let sql_server = d == Dialect::SqlServer;
+    // T-SQL takes at most 1000 rows in one INSERT.
+    let limit = if sql_server { 1000 } else { usize::MAX };
+    let per = options.rows_per_insert.clamp(1, limit);
+    let identity = sql_server && options.identity_insert;
 
     let mut n: u64 = 0;
     for row in rows {
+        if n == 0 && identity {
+            identity_insert(out, &table, true)?;
+        }
         if n.is_multiple_of(per as u64) {
             if n > 0 {
                 writeln!(out, "{suffix};")?;
@@ -695,6 +771,9 @@ fn write_insert_batches<'a, W: Write>(
     }
     if n > 0 {
         writeln!(out, "{suffix};")?;
+        if identity {
+            identity_insert(out, &table, false)?;
+        }
     }
     Ok(n)
 }
@@ -710,12 +789,15 @@ pub fn sql_literal(v: &Value, dialect: Dialect) -> String {
         if dialect == Dialect::MySql {
             escaped = escaped.replace('\\', "\\\\");
         }
-        format!("'{escaped}'")
+        // Without the N, T-SQL turns every character outside the database's
+        // code page into `?`.
+        let national = dialect == Dialect::SqlServer && !s.is_ascii();
+        format!("{}'{escaped}'", if national { "N" } else { "" })
     };
     match v {
         Value::Null | Value::Unsupported(_) => "NULL".into(),
         Value::Bool(b) => match dialect {
-            Dialect::Sqlite => (*b as u8).to_string(),
+            Dialect::Sqlite | Dialect::SqlServer => (*b as u8).to_string(),
             _ => if *b { "TRUE" } else { "FALSE" }.into(),
         },
         Value::Int(i) => i.to_string(),
@@ -729,6 +811,7 @@ pub fn sql_literal(v: &Value, dialect: Dialect) -> String {
             let digits: String = b.iter().map(|x| format!("{x:02x}")).collect();
             match dialect {
                 Dialect::Postgres => format!("'\\x{digits}'::bytea"),
+                Dialect::SqlServer => format!("0x{digits}"),
                 _ => format!("X'{digits}'"),
             }
         }
@@ -1161,6 +1244,38 @@ mod tests {
             to_string(Format::SqlInsert, &c, &r, &opts),
             "INSERT INTO \"public\".\"people\" (\"id\", \"name\", \"note\") VALUES\n  (1, 'Ann', 'a, \"b\"\nc');\n\
              INSERT INTO \"public\".\"people\" (\"id\", \"name\", \"note\") VALUES\n  (2, NULL, '');\n"
+        );
+    }
+
+    #[test]
+    fn tsql_literals_and_upserts() {
+        let ms = Dialect::SqlServer;
+        assert_eq!(sql_literal(&Value::Bool(true), ms), "1");
+        assert_eq!(sql_literal(&Value::Bytes(vec![0xca, 0xfe]), ms), "0xcafe");
+        assert_eq!(sql_literal(&Value::Text("it's".into()), ms), "'it''s'");
+        assert_eq!(sql_literal(&Value::Text("Hà".into()), ms), "N'Hà'");
+        let c: Vec<Column> = ["id", "name"]
+            .iter()
+            .map(|n| Column {
+                name: n.to_string(),
+                type_name: String::new(),
+            })
+            .collect();
+        let opts = Options {
+            table: "dbo.t".into(),
+            dialect: ms,
+            key_columns: vec!["id".into()],
+            ..Options::default()
+        };
+        let rows = [vec![Value::Int(1), Value::Text("a".into())]];
+        let sql = to_string(Format::SqlUpsert, &c, &rows, &opts);
+        assert!(!sql.contains("ON CONFLICT"), "{sql}");
+        assert!(
+            sql.contains(
+                "UPDATE [dbo].[t] SET [name] = 'a' WHERE [id] = 1\nIF @@ROWCOUNT = 0\n  \
+                 INSERT INTO [dbo].[t] ([id], [name]) VALUES (1, 'a');"
+            ),
+            "{sql}"
         );
     }
 

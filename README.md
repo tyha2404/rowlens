@@ -16,8 +16,8 @@ Rowlens is a desktop client written 100% in Rust. It has no Electron and no JVM,
 
 **Connect**
 - PostgreSQL, MySQL / MariaDB, SQL Server and SQLite, plus servers that speak the PostgreSQL or MySQL protocol: CockroachDB, YugabyteDB, TimescaleDB, Supabase, Neon, TiDB and PlanetScale. Pick one in the connection's **Type** list and its port, TLS mode and URL scheme are filled in
-- MongoDB and Redis without SQL: write a MongoDB JSON command (`{"find": "users", "limit": 20}`) or a `redis-cli` command (`HGETALL user:1`). Results stream into the same grid. Connect with a host list: MongoDB Atlas `mongodb+srv://` addresses are not supported yet. Commands apply at once (no rollback); schema editing, dump, EXPLAIN and completion are not available for these two
-- SQL Server and Azure SQL over TLS. Not available yet: EXPLAIN plans, upsert import, Windows authentication
+- MongoDB and Redis without SQL: write a MongoDB JSON command (`{"find": "users", "limit": 20}`) or a `redis-cli` command (`HGETALL user:1`). Results stream into the same grid. MongoDB connects to one host: Atlas `mongodb+srv://` addresses are not supported yet. Commands apply at once (no rollback); schema editing, dump, EXPLAIN and completion are not available for these two
+- SQL Server and Azure SQL over TLS. Not available yet: EXPLAIN plans, Windows authentication
 - TLS, built-in SSH tunnels (agent, password or key file) with optional jump hosts (`ProxyJump`: list `[user@]host[:port]` hosts to pass through, in order; each signs in like the SSH server), and several connections open at once, each with an environment badge (Development, Staging, **Production**)
 - Import connections from DataGrip, DBeaver, pgAdmin, TablePlus, MongoDB Compass and a dozen other tools instead of retyping them: **File ▸ Import Connections…** ([what it finds, and which passwords come across](docs/importing-connections.md))
 - Passwords and API keys are never stored in plain text: they go to an encrypted file tied to your computer
@@ -32,7 +32,7 @@ Rowlens is a desktop client written 100% in Rust. It has no Electron and no JVM,
 
 **Write SQL**
 - Autocomplete for tables, columns, aliases and keywords
-- Risky statements are underlined as you type (missing `WHERE`, unknown columns, `= NULL`…), with quick fixes on `Alt+Enter`
+- Risky statements are underlined as you type (missing `WHERE`, unknown columns, `= NULL`…); `Alt+Enter` fixes `= NULL`, expands `*` and qualifies columns
 - Formatter, rename refactoring, query parameters, and `EXPLAIN` plans as a tree
 - Every tab has its own session and is restored when you reopen the app. A tab shows `[connection · database]` and shortens long names
 - Query history per connection and database, plus saved queries with folders and tags
@@ -46,7 +46,7 @@ Rowlens is a desktop client written 100% in Rust. It has no Electron and no JVM,
 **Work safely**
 - Production writes ask for confirmation. Editor SQL runs in a manual transaction (Commit / Rollback) with an open-time badge
 - Warnings for `UPDATE` / `DELETE` without `WHERE`, `DROP` and `TRUNCATE`
-- Read-only connections, and a log of every committed change with undo SQL
+- Read-only connections, and a log of committed changes with undo SQL: every change saved from the grid, and console `UPDATE` / `DELETE` statements on one table with a primary key (up to 1,000 rows)
 - Errors say what failed and where: a foreign key error names the constraint and the tables involved (PostgreSQL, MySQL/MariaDB, SQL Server), and the server's own message and detail are kept under the plain-language summary
 
 **Tools**
@@ -54,8 +54,8 @@ Rowlens is a desktop client written 100% in Rust. It has no Electron and no JVM,
 - Schema compare and data compare, with migration scripts
 - Import CSV, Excel and JSON; export to CSV, Excel, JSON, XML, Markdown, HTML, SQL and PDF reports
 - Copy tables between connections, even across database types
-- Dump and restore (native engine or `pg_dump` / `mysqldump` / `sqlite3`), including `.sql.gz`
-- Server dashboard with live charts, sessions, locks and settings
+- Dump and restore without external tools, including `.sql.gz`. Restore also reads plain-text `pg_dump` and `mysqldump` files and T-SQL scripts with `GO`
+- Server dashboard with live charts, sessions, locks and settings (SQLite shows file details and settings only)
 - **AI assistant** (Claude, Gemini, OpenAI-compatible) that writes, explains and fixes SQL. It sends your schema and the statement open in the console, never query results; turn both off with "Send the schema and the console statement" in Settings → AI Assistant. It reads table and column comments, keys, indexes and CHECK rules, picks the tables that matter for large databases (Vietnamese questions included), warns when a query names a table or column your database does not have, and keeps your chats: browse, search, pin, copy or delete them from the clock button (turn saving off in Settings → AI Assistant)
 
 Light and dark themes are included.
@@ -92,7 +92,7 @@ Or download a package from [Releases](https://github.com/tyha2404/rowlens/releas
 3. Click **Test Connection**, then **Save & Connect**.
 4. Double-click a table in the explorer, or type SQL in a console and press `Ctrl+Enter`.
 
-Coming from DataGrip, DBeaver, pgAdmin, TablePlus or MongoDB Compass? Skip steps 1 to 3: **File ▸ Import Connections…** finds what they saved on this computer. Pick a kind of database, tick the connections you want, and they are in the Explorer. Passwords stay behind unless the other tool keeps them in a file (DBeaver, `~/.pgpass`), so you enter each one the first time you connect.
+Coming from DataGrip, DBeaver, pgAdmin, TablePlus or MongoDB Compass? Skip steps 1 to 3: **File ▸ Import Connections…** finds what they saved on this computer. Pick a kind of database, tick the connections you want, and they are in the Explorer. Some tools' passwords come across (DBeaver, Navicat, HeidiSQL, `~/.pgpass` and others: [the full list](docs/importing-connections.md)); you enter the rest the first time you connect.
 
 To connect without saving anything, start Rowlens with `ROWLENS_DATABASE_URL=postgres://user:pass@host/db`.
 

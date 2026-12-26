@@ -60,7 +60,7 @@ pub fn analyze(sql: &str, dialect: Dialect) -> Analysis {
             // SELECT ... INTO creates a table in PostgreSQL; FOR UPDATE takes locks.
             if keyword == "SELECT"
                 && words.has_top_level(main_ix, "INTO")
-                && dialect == Dialect::Postgres
+                && matches!(dialect, Dialect::Postgres | Dialect::SqlServer)
             {
                 StatementKind::Ddl
             } else {
@@ -106,7 +106,14 @@ pub fn analyze(sql: &str, dialect: Dialect) -> Analysis {
         _ => StatementKind::Other,
     };
 
+    // `WITH d AS (DELETE ... RETURNING *) SELECT ...` and `EXPLAIN ANALYZE
+    // DELETE ...` read like queries but write.
+    let hidden_write = kind == StatementKind::Query
+        && ((words.word(0).as_deref() == Some("WITH") && words.has_nested_dml())
+            || (keyword == "EXPLAIN" && words.explains_a_running_write()));
+
     let modifies = match kind {
+        _ if hidden_write => true,
         StatementKind::Dml | StatementKind::Ddl => true,
         StatementKind::Query | StatementKind::Transaction(_) => false,
         // CALL, DO, COPY, LOAD, VACUUM...: assume the worst, except session settings.
@@ -277,6 +284,23 @@ impl Words<'_> {
             .any(|(_, t)| t.is_word(self.sql, word))
     }
 
+    /// Whether a parenthesis starts with a statement that changes rows.
+    fn has_nested_dml(&self) -> bool {
+        self.tokens.windows(2).any(|pair| {
+            pair[0].text(self.sql) == "("
+                && ["INSERT", "UPDATE", "DELETE", "MERGE"]
+                    .iter()
+                    .any(|w| pair[1].is_word(self.sql, w))
+        })
+    }
+
+    /// `EXPLAIN [(] ... ANALYZE ... [)]` of a statement that changes rows.
+    fn explains_a_running_write(&self) -> bool {
+        const WRITES: [&str; 5] = ["INSERT", "UPDATE", "DELETE", "MERGE", "REPLACE"];
+        let has = |w: &str| self.tokens.iter().any(|t| t.is_word(self.sql, w));
+        has("ANALYZE") && WRITES.iter().any(|w| has(w))
+    }
+
     /// The main statement keyword after `WITH a AS (...), b AS (...)`.
     fn main_after_with(&self) -> Option<(String, usize)> {
         const MAIN: [&str; 7] = [
@@ -323,6 +347,26 @@ mod tests {
         }
         // PostgreSQL DDL is transactional.
         assert!(!a("ALTER TABLE t ADD c int").implicit_commit);
+    }
+
+    #[test]
+    fn writes_inside_queries_are_seen() {
+        for sql in [
+            "WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d",
+            "EXPLAIN ANALYZE UPDATE t SET a = 1",
+            "EXPLAIN (ANALYZE, BUFFERS) DELETE FROM t",
+        ] {
+            assert!(a(sql).modifies, "{sql}");
+        }
+        for sql in [
+            "EXPLAIN DELETE FROM t",
+            "EXPLAIN ANALYZE SELECT 1",
+            "WITH a AS (SELECT 1) SELECT * FROM a",
+        ] {
+            assert!(!a(sql).modifies, "{sql}");
+        }
+        let ms = analyze("SELECT * INTO x FROM t", Dialect::SqlServer);
+        assert!(ms.modifies);
     }
 
     #[test]

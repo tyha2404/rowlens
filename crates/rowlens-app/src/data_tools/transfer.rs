@@ -435,6 +435,12 @@ impl TransferPanel {
             Ok((options, endpoint, _)) => (options, endpoint),
             Err(e) => return self.fail(e, cx),
         };
+        if endpoint.read_only() {
+            return self.fail(
+                "The target connection is read-only. Pick another one to copy into.",
+                cx,
+            );
+        }
         let this = cx.entity().downgrade();
         let run = move |window: &mut Window, cx: &mut App| {
             this.update(cx, |this, cx| this.start_now(window, cx)).ok();

@@ -588,6 +588,8 @@ mod tests {
                             ref_schema: Some("public".into()),
                             ref_table: "users".into(),
                             ref_columns: vec!["id".into()],
+                            on_delete: None,
+                            on_update: None,
                         },
                     }],
                     comment: None,

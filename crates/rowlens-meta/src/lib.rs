@@ -10,7 +10,9 @@ pub use ddl::{
     generate_partitioned_table_ddl, generate_table_ddl, generate_view_ddl, primary_key_columns,
     qual_name, quote_ident,
 };
-pub use diff::diff_table;
+pub use diff::{
+    SqliteExtras, diff_table, diff_table_renamed, finish_sqlite_rebuild, rename_in_expression,
+};
 pub use types::map_type;
 
 use serde::{Deserialize, Serialize};
@@ -173,10 +175,33 @@ pub enum ConstraintKind {
         ref_schema: Option<String>,
         ref_table: String,
         ref_columns: Vec<String>,
+        /// `CASCADE`, `SET NULL`, `SET DEFAULT` or `RESTRICT`; `None` is the
+        /// default, `NO ACTION`. See [`fk_action`].
+        #[serde(default)]
+        on_delete: Option<String>,
+        #[serde(default)]
+        on_update: Option<String>,
     },
     Check {
         expression: String,
     },
+}
+
+/// A referential action as [`ConstraintKind::ForeignKey`] stores it: upper
+/// case with single spaces (`SET_NULL` as SQL Server reports it included),
+/// `None` for the default `NO ACTION` and for anything unknown.
+pub fn fk_action(action: &str) -> Option<String> {
+    let a = action
+        .replace('_', " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_uppercase();
+    matches!(
+        a.as_str(),
+        "CASCADE" | "SET NULL" | "SET DEFAULT" | "RESTRICT"
+    )
+    .then_some(a)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -254,6 +279,8 @@ mod tests {
                     ref_schema: Some("public".into()),
                     ref_table: "parent".into(),
                     ref_columns: vec!["id".into()],
+                    on_delete: None,
+                    on_update: None,
                 },
             }],
             comment: None,

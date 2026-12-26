@@ -170,6 +170,8 @@ fn child() -> Table {
                     ref_schema: None,
                     ref_table: "tmit_par".into(),
                     ref_columns: vec!["a".into(), "b".into()],
+                    on_delete: None,
+                    on_update: None,
                 },
             },
             Constraint {
@@ -256,6 +258,8 @@ fn cycle_tables() -> Vec<Table> {
                 ref_schema: None,
                 ref_table: other.into(),
                 ref_columns: vec!["id".into()],
+                on_delete: None,
+                on_update: None,
             },
         }],
         comment: None,

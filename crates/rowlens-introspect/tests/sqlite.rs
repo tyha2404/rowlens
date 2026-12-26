@@ -171,6 +171,8 @@ fn check_model(model: &rowlens_meta::SchemaObjects) {
                     ref_schema: None,
                     ref_table: "customers".into(),
                     ref_columns: names(&["id"]),
+                    on_delete: None,
+                    on_update: None,
                 },
             },
             Constraint {
@@ -201,6 +203,8 @@ fn check_model(model: &rowlens_meta::SchemaObjects) {
                     ref_schema: None,
                     ref_table: "customers".into(),
                     ref_columns: names(&["id"]),
+                    on_delete: None,
+                    on_update: None,
                 },
             },
         ]
@@ -241,6 +245,8 @@ fn check_model(model: &rowlens_meta::SchemaObjects) {
                     ref_schema: None,
                     ref_table: "orders".into(),
                     ref_columns: names(&["region", "order_no"]),
+                    on_delete: None,
+                    on_update: None,
                 },
             },
             Constraint {

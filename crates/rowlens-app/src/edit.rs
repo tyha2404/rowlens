@@ -332,11 +332,25 @@ impl EditTarget {
                     .map(|c| self.col(c))
                     .collect::<Vec<_>>();
                 let vals = b.iter().map(literal).collect::<Vec<_>>();
-                Ok(Some(format!(
+                let insert = format!(
                     "INSERT INTO {table} ({}) VALUES ({})",
                     cols.join(", "),
                     vals.join(", ")
-                )))
+                );
+                Ok(Some(if self.dialect == Dialect::SqlServer {
+                    // The row gets its old id back, also when the table
+                    // numbers its rows itself.
+                    let set = |on: &str| {
+                        format!(
+                            "IF OBJECTPROPERTY(OBJECT_ID(N'{}'), 'TableHasIdentity') = 1 \
+                             SET IDENTITY_INSERT {table} {on}",
+                            table.replace('\'', "''")
+                        )
+                    };
+                    format!("{};\n{insert};\n{}", set("ON"), set("OFF"))
+                } else {
+                    insert
+                }))
             }
             (None, Some(a)) => Ok(Some(format!("DELETE FROM {table} WHERE {}", key_where(a)?))),
             (None, None) => Ok(None),
@@ -499,6 +513,17 @@ impl EditTarget {
                         })
                         .collect::<Vec<_>>()
                         .join(" AND ")
+                } else if self.dialect == Dialect::SqlServer {
+                    // The parts of the key that were typed, and the identity
+                    // the database gave (known only in the same batch).
+                    self.key
+                        .iter()
+                        .map(|&k| match &values[k] {
+                            Some(v) => format!("{} = {}", self.col(k), self.literal(v)),
+                            None => format!("{} = {SCOPE_IDENTITY}", self.col(k)),
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" AND ")
                 } else {
                     format!("{} = LAST_INSERT_ID()", self.col(self.key[0]))
                 };
@@ -548,9 +573,21 @@ pub async fn collect_columns(
     Ok((columns, rows))
 }
 
+/// Id of the row the batch just inserted (SQL Server).
+const SCOPE_IDENTITY: &str = "SCOPE_IDENTITY()";
+
 /// Run one statement of a save and check it hit exactly one row. Returns
 /// the row as stored (for updates and inserts).
 pub async fn apply_change(conn: &dyn Connection, change: &Change) -> Result<Option<Row>, Error> {
+    if let Some(refetch) = &change.refetch
+        && refetch.contains(SCOPE_IDENTITY)
+        && conn.kind() == rowlens_core::DriverKind::SqlServer
+    {
+        // `None` when the key is neither typed nor an identity (NEWID()):
+        // the row is saved, and seen again at the next refresh.
+        let (rows, _) = collect(conn, &format!("{}; {refetch}", change.sql)).await?;
+        return Ok(rows.into_iter().next());
+    }
     let (rows, affected) = collect(conn, &change.sql).await?;
     let mismatch = |what: &str, n: u64| {
         Error::Conflict(if n == 0 {
@@ -1048,7 +1085,7 @@ mod db_tests {
         p.inserts[i][1] = Some(Some("cy".into()));
         p.add_row(3); // every column defaulted
 
-        run(conn, "BEGIN").await;
+        run(conn, conn.begin_statement()).await;
         let mut stored = Vec::new();
         for change in target.changes(&p, |r| &fetched[r]) {
             let row = apply_change(conn, &change)
@@ -1086,11 +1123,14 @@ mod db_tests {
         assert!(err.to_string().contains("matched no row"), "{err}");
 
         // Savepoint flow used inside an open transaction.
-        run(conn, "BEGIN").await;
-        run(conn, "SAVEPOINT rowlens_edit").await;
+        run(conn, conn.begin_statement()).await;
+        let savepoint = rowlens_core::Savepoint::new(conn.kind(), "rowlens_edit");
+        run(conn, &savepoint.begin).await;
         run(conn, "DELETE FROM rowlens_edit_t").await;
-        run(conn, "ROLLBACK TO SAVEPOINT rowlens_edit").await;
-        run(conn, "RELEASE SAVEPOINT rowlens_edit").await;
+        run(conn, &savepoint.rollback).await;
+        if let Some(release) = &savepoint.release {
+            run(conn, release).await;
+        }
         run(conn, "COMMIT").await;
         assert_eq!(run(conn, select).await.len(), 3);
 
@@ -1150,6 +1190,15 @@ mod db_tests {
             .map(|r| r[1].clone())
             .collect();
         assert_eq!(left, [text("other"), text("cy")], "{dialect:?}");
+        // The undo of a delete brings the row back under its old id.
+        let undo = target
+            .change_record(None, &[(Some(loaded[2].clone()), None)])
+            .undo
+            .unwrap();
+        for s in rowlens_sql::split(&undo, dialect) {
+            run(conn, &s.text).await;
+        }
+        assert_eq!(run(conn, select).await[2], loaded[2], "{dialect:?}");
         run(conn, "DROP TABLE rowlens_edit_t").await;
     }
 
@@ -1181,6 +1230,21 @@ mod db_tests {
             &*conn,
             Dialect::Postgres,
             "CREATE TABLE rowlens_edit_t (id serial PRIMARY KEY, name text, note text DEFAULT 'd')",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn sqlserver() {
+        let Ok(url) = std::env::var("ROWLENS_TEST_MSSQL_URL") else {
+            return;
+        };
+        let conn = connect(&url).await;
+        check(
+            &*conn,
+            Dialect::SqlServer,
+            "CREATE TABLE rowlens_edit_t (id int IDENTITY PRIMARY KEY, name nvarchar(40), \
+             note nvarchar(40) DEFAULT 'd')",
         )
         .await;
     }

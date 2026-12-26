@@ -36,6 +36,25 @@ Packaging: `scripts/package.sh` builds Linux/macOS packages into `dist/`, `scrip
 
 Runtime env vars: `ROWLENS_DATABASE_URL` connects at startup without saving the connection; `ROWLENS_CONFIG_DIR` overrides the config directory.
 
+## Workflow: spec first, test first
+
+New features and changes to what the user sees go through Spec Kit, with TDD inside it (`docs/sdd-tdd.md`, in Vietnamese): `/speckit-specify` → `/speckit-plan` → `/speckit-tasks` → `/speckit-analyze` → `/speckit-implement` → `/speckit-converge`. Wait for the user's review after the spec, the plan and the tasks. `.specify/memory/constitution.md` holds the principles.
+
+```sh
+scripts/tdd.sh red   T004 -p rowlens-sql my_test   # the new test must fail (recorded in specs/<feature>/tdd.md)
+scripts/tdd.sh green T004 -p rowlens-sql my_test   # the same test must pass
+scripts/tdd.sh gate                                # red/green for every test task + everything CI runs
+scripts/tests/tdd-test.sh                          # tests of tdd.sh itself
+```
+
+Tests have three levels, and a feature needs all of them unless `plan.md` gives a reason (`tdd.sh check` enforces this): **unit** (logic, in the library crate), **integration** (`crates/*/tests/`, on real databases) and **e2e** (`crates/rowlens-app/src/*_ui_tests.rs`: a real view in a GPUI test window, driven by clicks and keys, on a real connection; at least one per user story).
+
+Features older than this workflow have no `specs/` folder: `SPEC.md` is their spec and `docs/test-coverage.md` lists the tests and gaps of each requirement (`scripts/spec-coverage.py` checks it, and CI runs it). Before changing one, write `Characterize:` tests for the gaps you are about to touch, and update its row.
+
+A bug fix needs no spec: write a test that reproduces the bug, see it fail, then fix it. Docs, packaging and pure styling are done directly.
+
+The `speckit-*` skills and `.specify/` are generated. Change the Rowlens parts in `scripts/speckit/`, then run `scripts/speckit/install.sh`.
+
 ## Architecture
 
 The Cargo workspace is in `crates/`. Library crates hold the pure logic and have unit tests. `rowlens-app` (GPUI) only holds UI and wiring. New logic belongs in a library crate, not in `rowlens-app`.

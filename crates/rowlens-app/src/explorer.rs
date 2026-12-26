@@ -1340,7 +1340,14 @@ impl Explorer {
     fn refresh_schema(&mut self, conn_id: &str, db: &str, schema: &str, cx: &mut Context<Self>) {
         let schema = schema.to_owned();
         if let Some(meta) = self.metadata(conn_id, db, cx) {
-            meta.update(cx, |m, cx| m.refresh_schema(&schema, cx));
+            meta.update(cx, |m, cx| {
+                // A database node has no schema: read its schemas again.
+                if schema.is_empty() {
+                    m.refresh(cx)
+                } else {
+                    m.refresh_schema(&schema, cx)
+                }
+            });
         }
     }
 
@@ -3365,6 +3372,33 @@ mod ui_tests {
         click(cx, handle, "explorer-empty-import");
         click(cx, handle, "explorer-new-connection");
         assert_eq!(take(&log), ["manage", "import", "manage"]);
+    }
+
+    /// Refresh on a database (which names no schema) reads its tables again.
+    #[gpui_kit::test]
+    fn refreshing_a_database_finds_new_tables(cx: &mut TestAppContext) {
+        let (handle, explorer, _) = open(cx);
+        let dir = tempfile::tempdir().unwrap();
+        let url = format!("sqlite://{}", dir.path().join("r.db").display());
+        let slot = connected(cx, "c", &url, &["CREATE TABLE one (id INTEGER)"]);
+        let databases = slot.databases.clone();
+        set_slots(cx, &explorer, vec![slot], Some("c"));
+        let tables = move |cx: &mut TestAppContext| -> usize {
+            cx.update(|cx| {
+                let meta = databases.read(cx).default_metadata();
+                let catalog = meta.read(cx).catalog();
+                catalog
+                    .schemas
+                    .iter()
+                    .filter_map(|s| s.tables.as_ref())
+                    .map(Vec::len)
+                    .sum()
+            })
+        };
+        wait_for(cx, handle, "the first table", |cx| tables(cx) == 1);
+        connected(cx, "other", &url, &["CREATE TABLE two (id INTEGER)"]);
+        cx.update(|cx| explorer.update(cx, |e, cx| e.refresh_schema("c", "main", "", cx)));
+        wait_for(cx, handle, "the new table", |cx| tables(cx) == 2);
     }
 
     #[gpui_kit::test]

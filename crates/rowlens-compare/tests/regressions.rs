@@ -31,6 +31,8 @@ fn table(name: &str, refs: &[&str]) -> Table {
                     ref_schema: None,
                     ref_table: r.to_string(),
                     ref_columns: vec!["id".into()],
+                    on_delete: None,
+                    on_update: None,
                 },
             })
             .collect(),

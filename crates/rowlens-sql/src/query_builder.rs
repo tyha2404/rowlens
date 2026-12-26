@@ -247,6 +247,10 @@ impl QueryModel {
         if self.distinct {
             out.push_str("DISTINCT ");
         }
+        let top = dialect == Dialect::SqlServer;
+        if let Some(lim) = self.limit.filter(|_| top) {
+            out.push_str(&format!("TOP ({lim}) "));
+        }
 
         let visible_cols: Vec<String> = self
             .columns
@@ -323,7 +327,7 @@ impl QueryModel {
             out.push_str(&order_cols.join(", "));
         }
 
-        if let Some(lim) = self.limit {
+        if let Some(lim) = self.limit.filter(|_| !top) {
             out.push_str(&format!("\nLIMIT {lim}"));
         }
 
@@ -884,6 +888,9 @@ impl<'a> SqlReader<'a> {
         } else if body.first().is_some_and(|t| t.is_word("ALL")) {
             body = &body[1..];
         }
+        if self.dialect == Dialect::SqlServer && body.first().is_some_and(|t| t.is_word("TOP")) {
+            body = self.read_top(&body[1..]);
+        }
         if body.is_empty() {
             return;
         }
@@ -1411,6 +1418,39 @@ impl<'a> SqlReader<'a> {
         }
     }
 
+    /// `TOP 10` / `TOP (10)`: returns what comes after it.
+    fn read_top<'t, 's>(&mut self, toks: &'t [Tk<'s>]) -> &'t [Tk<'s>] {
+        let (count, mut rest) = match toks.first() {
+            Some(t) if t.is_punct("(") => match matching_paren(toks, 0) {
+                Some(close) => (&toks[1..close], &toks[close + 1..]),
+                None => (&toks[1..], &toks[..0]),
+            },
+            Some(_) => (&toks[..1], &toks[1..]),
+            None => return toks,
+        };
+        let mut plain = true;
+        if rest.first().is_some_and(|t| t.is_word("PERCENT")) {
+            plain = false;
+            rest = &rest[1..];
+        }
+        if rest.first().is_some_and(|t| t.is_word("WITH"))
+            && rest.get(1).is_some_and(|t| t.is_word("TIES"))
+        {
+            plain = false;
+            rest = &rest[2..];
+        }
+        match count {
+            [n] if plain && n.text.parse::<usize>().is_ok() => {
+                self.model.limit = n.text.parse().ok();
+            }
+            _ => self.warn(format!(
+                "TOP `{}` is not represented",
+                text_of(self.sql, count)
+            )),
+        }
+        rest
+    }
+
     fn read_limit(&mut self, toks: &[Tk]) {
         match toks {
             [n] if n.text.parse::<usize>().is_ok() => self.model.limit = n.text.parse().ok(),
@@ -1436,6 +1476,23 @@ fn is_join_start(t: &Tk) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sql_server_limits_with_top() {
+        let sql = "SELECT DISTINCT TOP (5) u.id FROM users u ORDER BY u.id";
+        let (model, warnings) = QueryModel::from_sql(sql, Dialect::SqlServer);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!((model.limit, model.distinct), (Some(5), true));
+        let out = model.to_sql(Dialect::SqlServer);
+        assert!(out.starts_with("SELECT DISTINCT TOP (5) "), "{out}");
+        assert!(!out.contains("LIMIT"), "{out}");
+        let (model, _) = QueryModel::from_sql("SELECT TOP 3 * FROM t", Dialect::SqlServer);
+        assert_eq!(model.limit, Some(3));
+        let (model, warnings) =
+            QueryModel::from_sql("SELECT TOP 3 PERCENT id FROM t", Dialect::SqlServer);
+        assert_eq!((model.limit, warnings.len()), (None, 1));
+        assert_eq!(model.columns.len(), 1);
+    }
 
     #[test]
     fn builds_3_table_join_group_by_having_sql() {

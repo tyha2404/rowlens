@@ -3,6 +3,32 @@
 Packages for every version are on the
 [Releases](https://github.com/tyha2404/rowlens/releases) page.
 
+## 1.5.0 - 2026-12-26
+
+- **Read-only connections to SQL Server now refuse writes.** Before, only the
+  grid was locked and the console could still change data.
+- Marking an open connection read-only, or changing its environment, no longer
+  looks applied before you reconnect: the form tells you to press
+  Save & Connect.
+- Table designer: renaming a column keeps its data (it was dropped and added
+  again), and Apply asks before it deletes data or changes a Production
+  database. Foreign key actions are kept, and rebuilding a SQLite table keeps
+  partial indexes and generated columns.
+- "Insert & Run" in the query history asks the same questions as the editor.
+- "Export all rows" runs a single read-only statement only.
+- SQL Server: import, transfer, dump, restore, grid saves, the query builder and
+  the dashboard speak T-SQL. Import can update existing rows (upsert), and the
+  table designer lists the types SQL Server has.
+- Restore reads `pg_dump` and `mysqldump` files (`COPY` data, `DELIMITER`, binary
+  values) and T-SQL scripts with `GO`.
+- Restoring into a Production SQLite database asks for the file name, not the
+  whole path, and the table designer says "Applied." after it saves.
+- Data grid: "Count all rows" works, and a Count rows button counts on demand.
+- Lost MySQL and SQL Server connections are noticed and reopened.
+- Refreshing a database in the Explorer reloads it, "Dump Table…" opens the
+  table's own schema, a duplicated connection keeps its password, and the
+  connection form shows only the timeouts the server supports.
+
 ## 1.4.0 - 2026-12-24
 
 - Drag console, data and tool tabs to reorder them, or use

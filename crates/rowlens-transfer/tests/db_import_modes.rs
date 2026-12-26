@@ -28,7 +28,11 @@ async fn targets() -> Vec<(Arc<dyn Connection>, tempfile::TempDir)> {
     let mut c = ConnectionConfig::new(DriverKind::Sqlite);
     c.database = Some(dir.path().join("t.db").to_string_lossy().into_owned());
     let mut out = vec![(connect(&c).await, dir)];
-    for var in ["ROWLENS_TEST_PG_URL", "ROWLENS_TEST_MYSQL_URL"] {
+    for var in [
+        "ROWLENS_TEST_PG_URL",
+        "ROWLENS_TEST_MYSQL_URL",
+        "ROWLENS_TEST_MSSQL_URL",
+    ] {
         match std::env::var(var) {
             Ok(url) => out.push((
                 connect(&ConnectionConfig::from_url(&url).unwrap()).await,
@@ -223,4 +227,104 @@ async fn skip_stop_and_upsert() {
         );
         exec(&*conn, &format!("DROP TABLE {table}")).await;
     }
+}
+
+/// SQL Server: ids go into an identity column, a text the server cannot
+/// convert only costs its own row (not the transaction), binary NULLs and
+/// more parameters than one request takes are fine.
+#[tokio::test]
+async fn sql_server_identity_conversion_and_binary() {
+    let Ok(url) = std::env::var("ROWLENS_TEST_MSSQL_URL") else {
+        return;
+    };
+    let conn = connect(&ConnectionConfig::from_url(&url).unwrap()).await;
+    let table = "s10b_mssql_types";
+    exec(&*conn, &format!("DROP TABLE IF EXISTS {table}")).await;
+    exec(
+        &*conn,
+        &format!(
+            "CREATE TABLE {table} (id int IDENTITY PRIMARY KEY, name nvarchar(20), \
+             amount decimal(10,2), day date, raw varbinary(8))"
+        ),
+    )
+    .await;
+
+    struct Typed(Vec<Row>);
+    #[async_trait]
+    impl RowSource for Typed {
+        async fn columns(&mut self) -> Result<Vec<Column>> {
+            Ok(["id", "name", "amount", "day", "raw"]
+                .iter()
+                .map(|n| Column {
+                    name: n.to_string(),
+                    type_name: "text".into(),
+                })
+                .collect())
+        }
+        async fn next_batch(&mut self, max: usize) -> Result<Vec<Row>> {
+            let n = max.min(self.0.len());
+            Ok(self.0.drain(..n).collect())
+        }
+    }
+    let row = |i: i64, amount: &str, raw: Value| {
+        vec![Value::Int(i), t("Hà"), t(amount), t("2024-02-29"), raw]
+    };
+    let rows: Vec<Row> = (1..=1500)
+        .map(|i| {
+            let amount = if i == 700 { "abc" } else { "1.25" };
+            let raw = if i % 2 == 0 {
+                Value::Null
+            } else {
+                Value::Bytes(vec![0, 255])
+            };
+            row(i * 10, amount, raw)
+        })
+        .collect();
+
+    // Stop names the row, and nothing stays.
+    let mut options = TransferOptions {
+        batch_size: 1000,
+        mode: ImportMode::Append,
+        allow_failed_rows: false,
+    };
+    let mut sink = DriverSink::new(conn.clone(), Some("dbo"), table);
+    let err = run_transfer(&mut Typed(rows.clone()), &mut sink, &options)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("row 700") && err.contains("amount"), "{err}");
+    assert_eq!(count(&*conn, table).await, 0);
+
+    options.allow_failed_rows = true;
+    let mut sink =
+        DriverSink::new(conn.clone(), Some("dbo"), table).with_error_policy(ErrorPolicy::Skip);
+    let stats = run_transfer(&mut Typed(rows), &mut sink, &options)
+        .await
+        .unwrap();
+    assert_eq!((stats.rows_written, stats.rows_failed), (1499, 1));
+    let got = exec(
+        &*conn,
+        &format!("SELECT MAX(id), MIN(name), COUNT(raw) FROM {table}"),
+    )
+    .await;
+    assert_eq!(got[0], [Value::Int(15000), t("Hà"), Value::Int(750)]);
+
+    // Upsert into the identity key: one updated, one inserted.
+    options.mode = ImportMode::Upsert;
+    let rows = vec![row(10, "9", Value::Null), row(1, "8", Value::Null)];
+    let mut sink =
+        DriverSink::new(conn.clone(), Some("dbo"), table).with_key_columns(vec!["id".into()]);
+    run_transfer(&mut Typed(rows), &mut sink, &options)
+        .await
+        .unwrap();
+    assert_eq!(count(&*conn, table).await, 1500);
+    let got = exec(
+        &*conn,
+        &format!("SELECT raw FROM {table} WHERE id = 10 AND amount = 9"),
+    )
+    .await;
+    assert_eq!(got, [[Value::Null]]);
+    // The session gives ids by itself again.
+    exec(&*conn, &format!("INSERT INTO {table} (name) VALUES ('x')")).await;
+    exec(&*conn, &format!("DROP TABLE {table}")).await;
 }

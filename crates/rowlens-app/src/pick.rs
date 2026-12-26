@@ -613,6 +613,44 @@ pub const NULL_TEXTS: &[(&str, &str)] = &[
     ("\\N", "\\N  (PostgreSQL COPY / MySQL LOAD DATA)"),
 ];
 
+/// T-SQL has its own names (`bit`, `datetime2`, `varbinary`): the generic list
+/// would offer types the server refuses, such as BOOLEAN.
+pub const SQL_SERVER_TYPES: &[&str] = &[
+    // Numbers
+    "tinyint",
+    "smallint",
+    "int",
+    "bigint",
+    "decimal(12,2)",
+    "numeric(12,2)",
+    "money",
+    "real",
+    "float",
+    "bit",
+    // Text
+    "nvarchar(255)",
+    "nvarchar(max)",
+    "varchar(255)",
+    "varchar(max)",
+    "nchar(1)",
+    "char(1)",
+    // Date and time
+    "date",
+    "time",
+    "datetime2",
+    "datetime",
+    "smalldatetime",
+    "datetimeoffset",
+    // Other
+    "uniqueidentifier",
+    "varbinary(255)",
+    "varbinary(max)",
+    "binary(16)",
+    "rowversion",
+    "xml",
+    "sql_variant",
+];
+
 /// Common column types of `dialect`, for the Table Designer.
 pub fn column_types(dialect: rowlens_sql::Dialect) -> Source {
     use rowlens_sql::Dialect;
@@ -722,6 +760,7 @@ pub fn column_types(dialect: rowlens_sql::Dialect) -> Source {
             "LINESTRING",
             "POLYGON",
         ],
+        Dialect::SqlServer => SQL_SERVER_TYPES,
         _ => &[
             "INTEGER",
             "BIGINT",

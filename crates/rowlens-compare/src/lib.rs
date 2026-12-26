@@ -219,6 +219,48 @@ pub fn compare_schemas(
     SchemaDiff { changes: all }
 }
 
+/// Complete the SQLite table rebuilds of `diff` with what the object model
+/// leaves out (see [`rowlens_meta::finish_sqlite_rebuild`]). `extras` describes
+/// the target's tables. A table whose rebuild would lose something is left
+/// alone: its change becomes a comment saying why.
+pub fn finish_sqlite_rebuilds(
+    diff: &mut SchemaDiff,
+    schema: Option<&str>,
+    source: &SchemaObjects,
+    target: &SchemaObjects,
+    extras: &std::collections::BTreeMap<String, rowlens_meta::SqliteExtras>,
+) {
+    let find = |o: &SchemaObjects, name: &str| o.tables.iter().find(|t| t.name == name).cloned();
+    for change in &mut diff.changes {
+        let SchemaChange::AlterTable { name, statements } = change else {
+            continue;
+        };
+        let (Some(new), Some(old), Some(all)) =
+            (find(source, name), find(target, name), extras.get(name))
+        else {
+            continue;
+        };
+        // Triggers that differ are dropped and created by their own changes.
+        let mut kept = all.clone();
+        kept.triggers.retain(|sql| {
+            target
+                .triggers
+                .iter()
+                .find(|t| t.table == *name && t.definition == *sql)
+                .is_some_and(|t| source.triggers.contains(t))
+        });
+        *statements = rowlens_meta::finish_sqlite_rebuild(
+            std::mem::take(statements),
+            schema,
+            &old,
+            &new,
+            false,
+            &kept,
+        )
+        .unwrap_or_else(|why| vec![format!("-- NOT CHANGED: {why}")]);
+    }
+}
+
 /// Creation order for a set of tables plus the foreign keys that must be split off
 /// because they form a cycle.
 struct FkPlan {

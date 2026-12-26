@@ -896,6 +896,8 @@ mod tests {
                         ref_schema: None,
                         ref_table: "parent".into(),
                         ref_columns: vec!["id".into()],
+                        on_delete: None,
+                        on_update: None,
                     },
                 },
             ],
@@ -1115,6 +1117,8 @@ mod tests {
                         ref_schema: None,
                         ref_table: "p".into(),
                         ref_columns: vec!["id".into()],
+                        on_delete: None,
+                        on_update: None,
                     },
                 },
             ],
@@ -1152,6 +1156,8 @@ mod tests {
                 ref_schema: None,
                 ref_table: to.into(),
                 ref_columns: vec!["id".into()],
+                on_delete: None,
+                on_update: None,
             },
         }
     }

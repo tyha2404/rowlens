@@ -199,7 +199,8 @@ pub(crate) async fn tables(
     let fk_rows = query(
         conn,
         &format!(
-            "SELECT po.name, fk.name, pc.name, rs.name, ro.name, rc.name \
+            "SELECT po.name, fk.name, pc.name, rs.name, ro.name, rc.name, \
+             fk.delete_referential_action_desc, fk.update_referential_action_desc \
              FROM sys.foreign_key_columns fkc \
              JOIN sys.foreign_keys fk ON fk.object_id = fkc.constraint_object_id \
              JOIN sys.objects po ON po.object_id = fkc.parent_object_id \
@@ -243,6 +244,8 @@ pub(crate) async fn tables(
                         ref_schema: (ref_schema != schema).then_some(ref_schema),
                         ref_table: text(r, 4),
                         ref_columns: vec![text(r, 5)],
+                        on_delete: rowlens_meta::fk_action(&text(r, 6)),
+                        on_update: rowlens_meta::fk_action(&text(r, 7)),
                     },
                 });
             }

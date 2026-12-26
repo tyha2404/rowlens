@@ -14,6 +14,7 @@ mod inspect;
 mod lexer;
 mod parser;
 mod query_builder;
+mod read_only;
 mod refactor;
 mod rewrite;
 mod selection;
@@ -45,6 +46,7 @@ pub use query_builder::{
     AggregateFn, ConditionNode, JoinKind, LogicalOp, QbColumn, QbJoin, QbRawJoin, QbTable,
     QueryModel, SortDir,
 };
+pub use read_only::check_tsql_read_only;
 pub use refactor::{
     NavigationTarget, expand_star, qualify_columns, rename_alias_or_cte, resolve_target_at,
 };
@@ -54,7 +56,7 @@ pub use rewrite::{
     split_json_filter, table_view_query, unquote_ident,
 };
 pub use selection::partial_selection_warnings;
-pub use split::{Statement, split, statement_at};
+pub use split::{BodyTracker, Statement, split, statement_at};
 pub use write_target::{WriteKind, WriteTarget, write_target};
 
 /// SQL flavor, which changes quoting, comments and statement delimiters.

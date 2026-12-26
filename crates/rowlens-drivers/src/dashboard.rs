@@ -276,11 +276,71 @@ pub fn session_counts_sql_for(kind: DriverKind, database: Option<&str>) -> Optio
                  GROUP BY COALESCE(state, 'other')"
             ))
         }
-        DriverKind::MySql
-        | DriverKind::Sqlite
-        | DriverKind::SqlServer
-        | DriverKind::MongoDb
-        | DriverKind::Redis => None,
+        DriverKind::SqlServer => {
+            let db_filter = database
+                .filter(|d| !d.is_empty())
+                .map(|d| format!(" AND DB_NAME(s.database_id) = {}", sql_literal(kind, d)))
+                .unwrap_or_default();
+            Some(format!(
+                "SELECT x.state, COUNT(*) AS cnt FROM (SELECT CASE \
+                 WHEN r.session_id IS NOT NULL THEN 'active' \
+                 WHEN s.open_transaction_count > 0 THEN 'idle in transaction' \
+                 ELSE 'idle' END AS state \
+                 FROM sys.dm_exec_sessions s \
+                 LEFT JOIN (SELECT DISTINCT session_id FROM sys.dm_exec_requests) r \
+                 ON r.session_id = s.session_id \
+                 WHERE s.is_user_process = 1{db_filter}) x GROUP BY x.state"
+            ))
+        }
+        DriverKind::MySql | DriverKind::Sqlite | DriverKind::MongoDb | DriverKind::Redis => None,
+    }
+}
+
+/// SQL Server counters since the server started, as one row. They need `VIEW
+/// SERVER STATE`, so they are read apart from [`server_stats_sql_for`].
+/// The server keeps no count of rollbacks.
+pub fn sqlserver_counters_sql(database: Option<&str>) -> String {
+    let db = database.filter(|d| !d.is_empty());
+    let literal = |d: &str| sql_literal(DriverKind::SqlServer, d);
+    let instance = db.map_or("'_Total'".to_owned(), literal);
+    let db_id = db.map_or("NULL".to_owned(), |d| format!("DB_ID({})", literal(d)));
+    let counter = |object: &str, name: &str, more: &str| {
+        format!(
+            "(SELECT TOP 1 cntr_value FROM sys.dm_os_performance_counters \
+             WHERE object_name LIKE '%:{object}%' AND counter_name = '{name}'{more})"
+        )
+    };
+    format!(
+        "SELECT (SELECT DATEDIFF(second, sqlserver_start_time, GETDATE()) \
+         FROM sys.dm_os_sys_info) AS uptime_sec, \
+         {} AS xact_commit, {} AS blks_read, {} AS page_lookups, \
+         w.ins AS tup_inserted, w.upd AS tup_updated, w.del AS tup_deleted, \
+         w.rd AS tup_fetched \
+         FROM (SELECT SUM(leaf_insert_count) AS ins, SUM(leaf_update_count) AS upd, \
+         SUM(leaf_delete_count + leaf_ghost_count) AS del, \
+         SUM(range_scan_count + singleton_lookup_count) AS rd \
+         FROM sys.dm_db_index_operational_stats({db_id}, NULL, NULL, NULL) \
+         WHERE index_id IN (0, 1)) w",
+        counter(
+            "Databases",
+            "Transactions/sec",
+            &format!(" AND instance_name = {instance}")
+        ),
+        counter("Buffer Manager", "Page reads/sec", ""),
+        counter("Buffer Manager", "Page lookups/sec", ""),
+    )
+}
+
+/// Whether a session in `state` (as [`list_processes_sql_for`] reports it) is
+/// running something.
+pub fn is_active_state(kind: DriverKind, state: &str) -> bool {
+    let is = |names: &[&str]| names.iter().any(|n| state.eq_ignore_ascii_case(n));
+    match kind {
+        // A command name; `Sleep` waits for the client.
+        DriverKind::MySql => !state.is_empty() && !is(&["Sleep", "Daemon"]),
+        // The status of the running request, else of the session.
+        DriverKind::SqlServer => is(&["running", "runnable", "suspended", "rollback"]),
+        _ => is(&["active"]),
     }
 }
 
@@ -327,7 +387,7 @@ pub fn list_processes_sql_for(kind: DriverKind, database: Option<&str>) -> Strin
                 "SELECT CAST(s.session_id AS varchar(20)) AS id, s.login_name AS [user], \
                  COALESCE(s.host_name, '') AS host, DB_NAME(COALESCE(r.database_id, s.database_id)) AS db, \
                  COALESCE(r.status, s.status) AS state, \
-                 COALESCE(r.total_elapsed_time / 1000, DATEDIFF(second, s.last_request_start_time, GETDATE())) AS time_sec, \
+                 COALESCE(r.total_elapsed_time / 1000, CASE WHEN s.last_request_start_time > '19010101' THEN DATEDIFF(second, s.last_request_start_time, GETDATE()) ELSE 0 END) AS time_sec, \
                  COALESCE(t.text, '') AS info \
                  FROM sys.dm_exec_sessions s \
                  LEFT JOIN sys.dm_exec_requests r ON r.session_id = s.session_id \
@@ -393,9 +453,40 @@ pub fn locks_sql_for(kind: DriverKind, database: Option<&str>) -> Option<String>
                  LIMIT 200"
             ))
         }
-        DriverKind::Sqlite | DriverKind::SqlServer | DriverKind::MongoDb | DriverKind::Redis => {
-            None
+        DriverKind::SqlServer => {
+            let db_filter = db
+                .map(|d| {
+                    format!(
+                        " AND l.resource_database_id = DB_ID({})",
+                        sql_literal(kind, d)
+                    )
+                })
+                .unwrap_or_default();
+            // Every session holds a shared lock on its database: left out.
+            Some(format!(
+                "SELECT TOP 200 CAST(l.request_session_id AS varchar(20)) AS pid, \
+                 COALESCE(s.login_name, '') AS [user], \
+                 COALESCE(DB_NAME(l.resource_database_id), '') AS db, \
+                 l.resource_type AS lock_type, \
+                 COALESCE(CASE WHEN l.resource_type = 'OBJECT' THEN \
+                 OBJECT_NAME(CAST(l.resource_associated_entity_id AS int), l.resource_database_id) \
+                 ELSE OBJECT_NAME(p.object_id, l.resource_database_id) END, '') AS relation, \
+                 l.request_mode AS mode, \
+                 CASE WHEN l.request_status = 'GRANT' THEN 1 ELSE 0 END AS granted, \
+                 l.request_status AS state, \
+                 COALESCE(t.text, '') AS query \
+                 FROM sys.dm_tran_locks l \
+                 LEFT JOIN sys.dm_exec_sessions s ON s.session_id = l.request_session_id \
+                 LEFT JOIN sys.dm_exec_requests r ON r.session_id = l.request_session_id \
+                 AND r.request_id = l.request_request_id \
+                 LEFT JOIN sys.partitions p ON p.hobt_id = l.resource_associated_entity_id \
+                 AND l.resource_database_id = DB_ID() \
+                 OUTER APPLY sys.dm_exec_sql_text(r.sql_handle) t \
+                 WHERE l.resource_type <> 'DATABASE' AND l.request_session_id <> @@SPID{db_filter} \
+                 ORDER BY granted, l.request_session_id"
+            ))
         }
+        DriverKind::Sqlite | DriverKind::MongoDb | DriverKind::Redis => None,
     }
 }
 
@@ -419,9 +510,17 @@ pub fn prepared_xacts_sql_for(kind: DriverKind, database: Option<&str>) -> Optio
             ))
         }
         DriverKind::MySql => Some("XA RECOVER".into()),
-        DriverKind::Sqlite | DriverKind::SqlServer | DriverKind::MongoDb | DriverKind::Redis => {
-            None
-        }
+        // Distributed transactions waiting for their coordinator.
+        DriverKind::SqlServer => Some(
+            "SELECT TOP 200 CAST(transaction_id AS varchar(20)) AS xid, \
+             COALESCE(CAST(transaction_uow AS varchar(40)), name) AS gid, \
+             CONVERT(varchar(23), transaction_begin_time, 121) AS prepared_at, \
+             '' AS owner, '' AS [database] \
+             FROM sys.dm_tran_active_transactions WHERE dtc_state = 2 \
+             ORDER BY transaction_begin_time DESC"
+                .into(),
+        ),
+        DriverKind::Sqlite | DriverKind::MongoDb | DriverKind::Redis => None,
     }
 }
 

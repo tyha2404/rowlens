@@ -179,3 +179,20 @@ async fn keyed_sql_runs_on_sqlite() {
     )
     .await;
 }
+
+#[tokio::test]
+async fn sqlserver_update_and_upsert_run() {
+    let Some(conn) = connect_env("ROWLENS_TEST_MSSQL_URL").await else {
+        return;
+    };
+    check(
+        &*conn,
+        Dialect::SqlServer,
+        &format!(
+            "CREATE TABLE {TABLE} (id int PRIMARY KEY, name nvarchar(40), data varbinary(8), \
+             amount decimal(10,2))"
+        ),
+        "CAST(amount AS varchar(20))",
+    )
+    .await;
+}

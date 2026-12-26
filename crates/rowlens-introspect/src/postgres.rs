@@ -210,6 +210,18 @@ fn split_partkey(def: &str) -> (String, String) {
 
 const TABLE_KINDS: &str = "c.relkind IN ('r', 'p') AND NOT COALESCE(c.relispartition, false)";
 
+/// `pg_constraint.confdeltype` / `confupdtype` as a referential action.
+fn pg_action(code: &str) -> Option<String> {
+    let action = match code {
+        "r" => "RESTRICT",
+        "c" => "CASCADE",
+        "n" => "SET NULL",
+        "d" => "SET DEFAULT",
+        _ => return None,
+    };
+    Some(action.into())
+}
+
 pub(crate) async fn tables(
     conn: &dyn Connection,
     schema: &str,
@@ -300,7 +312,8 @@ pub(crate) async fn tables(
         &format!(
             "SELECT c.relname, con.conname, con.contype, a.attname,
                     fn.nspname, fc.relname, fa.attname,
-                    pg_catalog.pg_get_expr(con.conbin, con.conrelid, true)
+                    pg_catalog.pg_get_expr(con.conbin, con.conrelid, true),
+                    con.confdeltype::text, con.confupdtype::text
              FROM pg_catalog.pg_constraint con
              JOIN pg_catalog.pg_class c ON c.oid = con.conrelid
              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
@@ -359,6 +372,8 @@ pub(crate) async fn tables(
                     ref_schema: (ref_schema != schema).then_some(ref_schema),
                     ref_table: text(r, 5),
                     ref_columns: opt_text(r, 6).into_iter().collect(),
+                    on_delete: pg_action(&text(r, 8)),
+                    on_update: pg_action(&text(r, 9)),
                 }
             }
             _ => ConstraintKind::Check {

@@ -16,6 +16,15 @@ cargo run -p rowlens-app
 [CLAUDE.md](CLAUDE.md) describes the architecture. In short: logic goes in a
 library crate with tests, and `rowlens-app` only holds UI and wiring.
 
+## How changes are made
+
+Start with a test that fails, then write the code that makes it pass. For a bug,
+that test reproduces the bug, at the level where it shows: unit, integration (a
+real database) or e2e (a real view in a test window). Larger features begin with a reviewed spec in
+`specs/`, made with [Spec Kit](https://github.com/github/spec-kit);
+[docs/sdd-tdd.md](docs/sdd-tdd.md) (in Vietnamese) describes the steps, and
+`scripts/tdd.sh` checks them.
+
 ## Before you open a pull request
 
 ```sh

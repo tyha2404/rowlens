@@ -10,7 +10,7 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::*;
-use rowlens_core::{Connection, Error, QueryEvent, TableKind, Value};
+use rowlens_core::{Column, Connection, DriverKind, Error, QueryEvent, Row, TableKind, Value};
 use rowlens_sql::{
     ColumnFilterSpec, Dialect, FilterOp, SortDirection, SortSpec, build_table_query,
     rewrite_query_keyset,
@@ -483,4 +483,120 @@ async fn generated_paging_and_filter_queries_run_on_the_server() {
         assert_eq!(n.as_ref().ok(), Some(&expect), "{sql} -> {n:?}");
     }
     drop_table(conn, "dbo.rl_ms_page").await;
+}
+
+/// T-SQL has no read-only session: the driver itself refuses writes.
+#[tokio::test]
+async fn read_only_connections_refuse_writes() {
+    let Some(rw) = connect_env(VAR).await else {
+        return;
+    };
+    drop_table(&*rw, "dbo.rl_ms_ro").await;
+    run(&*rw, "CREATE TABLE dbo.rl_ms_ro (id INT)", 10)
+        .await
+        .unwrap();
+    run(&*rw, "INSERT INTO dbo.rl_ms_ro VALUES (1)", 10)
+        .await
+        .unwrap();
+
+    let mut config =
+        rowlens_core::ConnectionConfig::from_url(&std::env::var(VAR).unwrap()).unwrap();
+    config.read_only = true;
+    let ro = common::connect(&config).await.unwrap();
+    for sql in [
+        "INSERT INTO dbo.rl_ms_ro VALUES (2)",
+        "SELECT 1; DELETE FROM dbo.rl_ms_ro",
+        "SELECT * INTO dbo.rl_ms_ro2 FROM dbo.rl_ms_ro",
+        "EXEC('DROP TABLE dbo.rl_ms_ro')",
+        "WITH x AS (SELECT * FROM dbo.rl_ms_ro) DELETE FROM x",
+        "DROP TABLE dbo.rl_ms_ro",
+    ] {
+        let e = run(&*ro, sql, 10).await.unwrap_err().to_string();
+        assert!(e.contains("read-only"), "{sql}: {e}");
+    }
+    let e = run_params(
+        &*ro,
+        "INSERT INTO dbo.rl_ms_ro VALUES (@P1)",
+        &[Value::Int(3)],
+    )
+    .await
+    .unwrap_err();
+    assert!(e.to_string().contains("read-only"), "{e}");
+    // Reading, browsing and transactions still work.
+    assert_eq!(
+        scalar(&*ro, "SELECT COUNT(*) FROM dbo.rl_ms_ro").await,
+        Value::Int(1)
+    );
+    run(&*ro, ro.begin_statement(), 10).await.unwrap();
+    run(&*ro, "ROLLBACK", 10).await.unwrap();
+    assert!(!ro.list_columns("dbo").await.unwrap().is_empty());
+    drop_table(&*rw, "dbo.rl_ms_ro").await;
+}
+
+fn table(events: Vec<QueryEvent>) -> (Vec<Column>, Vec<Row>) {
+    let (mut cols, mut rows) = (Vec::new(), Vec::new());
+    for event in events {
+        match event {
+            QueryEvent::Columns(c) => cols = c,
+            QueryEvent::Rows(r) => rows.extend(r),
+            QueryEvent::Done { .. } => {}
+        }
+    }
+    (cols, rows)
+}
+
+/// Every dashboard query runs, and gives the columns the app reads.
+#[tokio::test]
+async fn dashboard_queries_run() {
+    use rowlens_drivers::dashboard as d;
+    let kind = DriverKind::SqlServer;
+    let Some(conn) = connect_env("ROWLENS_TEST_MSSQL_URL").await else {
+        return;
+    };
+    let Some(other) = connect_env("ROWLENS_TEST_MSSQL_URL").await else {
+        return;
+    };
+    for db in [None, Some("master")] {
+        let (cols, rows) = table(
+            run(&*conn, &d::sqlserver_counters_sql(db), 10)
+                .await
+                .unwrap(),
+        );
+        let get = |name: &str| {
+            let i = cols.iter().position(|c| c.name == name).unwrap();
+            rows[0][i].display().parse::<i64>().unwrap_or(-1)
+        };
+        assert!(get("uptime_sec") > 0);
+        assert!(get("tup_fetched") > 0, "{db:?}");
+        println!("{db:?}: {:?}", rows[0]);
+        for sql in [
+            d::session_counts_sql_for(kind, db).unwrap(),
+            d::prepared_xacts_sql_for(kind, db).unwrap(),
+            d::list_processes_sql_for(kind, db),
+        ] {
+            run(&*conn, &sql, 100)
+                .await
+                .unwrap_or_else(|e| panic!("{sql}: {e}"));
+        }
+    }
+    // A lock held by another session is listed with its table.
+    run(&*other, "DROP TABLE IF EXISTS rl_dash_t", 1)
+        .await
+        .unwrap();
+    run(&*other, "CREATE TABLE rl_dash_t (id int)", 1)
+        .await
+        .unwrap();
+    run(&*other, "BEGIN TRANSACTION", 1).await.unwrap();
+    run(&*other, "INSERT INTO rl_dash_t VALUES (1)", 1)
+        .await
+        .unwrap();
+    let sql = d::locks_sql_for(kind, Some("master")).unwrap();
+    let (_, rows) = table(run(&*conn, &sql, 200).await.unwrap());
+    assert!(
+        rows.iter()
+            .any(|r| r.iter().any(|v| v.display() == "rl_dash_t")),
+        "{rows:?}"
+    );
+    run(&*other, "ROLLBACK", 1).await.unwrap();
+    run(&*other, "DROP TABLE rl_dash_t", 1).await.unwrap();
 }

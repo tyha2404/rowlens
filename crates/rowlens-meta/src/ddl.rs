@@ -184,20 +184,27 @@ pub(crate) fn constraint_clause(dialect: Dialect, schema: Option<&str>, c: &Cons
             ref_schema,
             ref_table,
             ref_columns,
+            on_delete,
+            on_update,
         } => {
             let target = fk_target(dialect, schema, ref_schema.as_deref(), ref_table);
-            if ref_columns.is_empty() {
-                format!(
-                    "FOREIGN KEY ({}) REFERENCES {target}",
-                    ident_list(dialect, columns)
-                )
-            } else {
-                format!(
-                    "FOREIGN KEY ({}) REFERENCES {target} ({})",
-                    ident_list(dialect, columns),
-                    ident_list(dialect, ref_columns)
-                )
+            let mut fk = format!(
+                "FOREIGN KEY ({}) REFERENCES {target}",
+                ident_list(dialect, columns)
+            );
+            if !ref_columns.is_empty() {
+                fk.push_str(&format!(" ({})", ident_list(dialect, ref_columns)));
             }
+            for (event, action) in [("DELETE", on_delete), ("UPDATE", on_update)] {
+                // T-SQL has no RESTRICT; NO ACTION is the default everywhere.
+                if let Some(action) = action
+                    .as_deref()
+                    .filter(|a| dialect != Dialect::SqlServer || *a != "RESTRICT")
+                {
+                    fk.push_str(&format!(" ON {event} {action}"));
+                }
+            }
+            fk
         }
         ConstraintKind::Check { expression } => format!("CHECK ({expression})"),
     };

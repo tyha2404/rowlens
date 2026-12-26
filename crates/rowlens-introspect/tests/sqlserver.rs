@@ -84,7 +84,7 @@ async fn check(conn: &dyn Connection) {
     assert!(
         has("fk_rl_ix_referrer", &|k| matches!(
             k,
-            ConstraintKind::ForeignKey { columns, ref_schema: None, ref_table, ref_columns }
+            ConstraintKind::ForeignKey { columns, ref_schema: None, ref_table, ref_columns, .. }
                 if columns == &["referrer_id"] && ref_table == "rl_ix_customers" && ref_columns == &["id"]
         )),
         "{:#?}",

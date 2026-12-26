@@ -294,6 +294,7 @@ pub async fn dump_table_fast(
             DriverKind::MongoDb | DriverKind::Redis => rowlens_sql::Dialect::Postgres,
         };
         export_opts.rows_per_insert = 1000;
+        export_opts.identity_insert = true;
     }
 
     let mut source = ProgressSource {

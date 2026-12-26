@@ -144,6 +144,7 @@ enum Status {
     None,
     Busy(SharedString),
     Ok(SharedString),
+    Warning(SharedString),
     Error(SharedString),
 }
 
@@ -323,6 +324,14 @@ impl ConnectionManager {
         match id {
             Some(id) => self.edit(&id, window, cx),
             None => self.new_connection(window, cx),
+        }
+    }
+
+    /// What was just saved for `id` is not in force in its open session.
+    pub fn tell_pending(&mut self, id: &str, message: String, cx: &mut Context<Self>) {
+        if self.editing.as_deref() == Some(id) {
+            self.status = Status::Warning(message.into());
+            cx.notify();
         }
     }
 
@@ -1233,7 +1242,8 @@ impl ConnectionManager {
                     }))
                     .into_any_element(),
             ))
-            .when(kind.is_networked(), |this| {
+            // Only the limits the driver applies.
+            .when(kind.is_networked() && kind.is_sql(), |this| {
                 let seconds = |input: &Entity<InputState>| {
                     h_flex()
                         .gap_2()
@@ -1242,24 +1252,26 @@ impl ConnectionManager {
                         .child(div().text_xs().text_color(muted).child("seconds"))
                         .into_any_element()
                 };
-                this.child(field("Query timeout", seconds(&self.statement_timeout)))
-                    .child(field("Lock timeout", seconds(&self.lock_timeout)))
-                    .when(kind == DriverKind::Postgres, |this| {
-                        this.child(field("Idle tx timeout", seconds(&self.idle_tx_timeout)))
-                    })
-                    .child(field(
-                        "",
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(
-                                "Server-side limits for every session. Blank uses the default \
+                this.when(kind != DriverKind::SqlServer, |this| {
+                    this.child(field("Query timeout", seconds(&self.statement_timeout)))
+                })
+                .child(field("Lock timeout", seconds(&self.lock_timeout)))
+                .when(kind == DriverKind::Postgres, |this| {
+                    this.child(field("Idle tx timeout", seconds(&self.idle_tx_timeout)))
+                })
+                .child(field(
+                    "",
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(
+                            "Server-side limits for every session. Blank uses the default \
                                  (Production: lock 10 s, idle transaction 15 min); 0 turns a \
                                  limit off. The lock timeout stops an ALTER from queuing behind \
                                  a lock and stalling the application.",
-                            )
-                            .into_any_element(),
-                    ))
+                        )
+                        .into_any_element(),
+                ))
             })
     }
 
@@ -1269,6 +1281,7 @@ impl ConnectionManager {
             Status::None => (SharedString::default(), cx.theme().muted_foreground),
             Status::Busy(t) => (t.clone(), cx.theme().muted_foreground),
             Status::Ok(t) => (t.clone(), cx.theme().success),
+            Status::Warning(t) => (t.clone(), cx.theme().warning),
             Status::Error(t) => (t.clone(), cx.theme().danger),
         };
         h_flex()

@@ -516,3 +516,31 @@ async fn dashboard_queries_run() {
             .unwrap_or_else(|e| panic!("{sql}: {e}"));
     }
 }
+
+/// A session the server ended reports itself closed, so the app reconnects.
+#[tokio::test]
+async fn a_killed_session_is_closed() {
+    let (Some(conn), Some(other)) = (
+        connect_env("ROWLENS_TEST_MYSQL_URL").await,
+        connect_env("ROWLENS_TEST_MYSQL_URL").await,
+    ) else {
+        return;
+    };
+    conn.ping().await.unwrap();
+    assert!(!conn.is_closed());
+    let id = scalar(&*conn, "SELECT CONNECTION_ID()")
+        .await
+        .display()
+        .into_owned();
+    // An error in a statement does not close anything.
+    run(&*conn, "SELECT nope", 10).await.unwrap_err();
+    assert!(!conn.is_closed());
+    run(&*other, &format!("KILL {id}"), 10).await.unwrap();
+    for _ in 0..20 {
+        if conn.ping().await.is_err() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(conn.is_closed());
+}

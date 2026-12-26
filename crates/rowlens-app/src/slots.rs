@@ -44,6 +44,20 @@ pub struct ConnectionSlot {
     pub generation: u64,
 }
 
+/// What to tell the user when the saved safety settings of a connection are
+/// not the ones its open session runs with (`None`: they are the same).
+pub fn pending_safety(live: &ConnectionConfig, saved: &ConnectionConfig) -> Option<String> {
+    let state = match (live.read_only, saved.read_only) {
+        (false, true) => "still accepts writes",
+        (true, false) => "is still read-only",
+        _ if live.environment != saved.environment => "still has the old environment",
+        _ => return None,
+    };
+    Some(format!(
+        "Saved, but the open connection {state}. Press Save & Connect to apply the change."
+    ))
+}
+
 impl ConnectionSlot {
     pub fn is_connected(&self) -> bool {
         matches!(self.state, SourceState::Connected { .. })
@@ -90,5 +104,39 @@ impl ExplorerSlot {
 
     pub fn is_connecting(&self) -> bool {
         matches!(self.state, ExplorerSlotState::Connecting)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rowlens_core::Environment;
+
+    use super::*;
+
+    #[test]
+    fn saved_safety_settings_not_in_force_are_reported() {
+        let live = ConnectionConfig::from_url("sqlserver://sa@h/db").unwrap();
+        assert_eq!(pending_safety(&live, &live), None);
+
+        let mut saved = live.clone();
+        saved.name = "other name".into();
+        assert_eq!(pending_safety(&live, &saved), None);
+
+        saved.read_only = true;
+        let told = pending_safety(&live, &saved).unwrap();
+        assert!(told.contains("still accepts writes"), "{told}");
+        assert!(
+            pending_safety(&saved, &live)
+                .unwrap()
+                .contains("still read-only")
+        );
+
+        saved.read_only = false;
+        saved.environment = Environment::Production;
+        assert!(
+            pending_safety(&live, &saved)
+                .unwrap()
+                .contains("environment")
+        );
     }
 }

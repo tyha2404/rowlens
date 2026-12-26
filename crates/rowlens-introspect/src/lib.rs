@@ -51,6 +51,19 @@ pub async fn introspect_schema(
     }
 }
 
+/// For each table of a SQLite `schema`, what its [`Table`] model leaves out
+/// and a rebuild has to put back (empty for other databases). Pass it to
+/// `rowlens_meta::finish_sqlite_rebuild`.
+pub async fn sqlite_extras(
+    conn: &dyn Connection,
+    schema: &str,
+) -> rowlens_core::Result<std::collections::BTreeMap<String, rowlens_meta::SqliteExtras>> {
+    match conn.kind() {
+        DriverKind::Sqlite => sqlite::extras(conn, schema).await,
+        _ => Ok(Default::default()),
+    }
+}
+
 fn not_relational(kind: DriverKind) -> rowlens_core::Error {
     rowlens_core::Error::Unsupported(format!(
         "{kind} has no tables, columns or constraints to read"

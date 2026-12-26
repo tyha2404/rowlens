@@ -6,3 +6,5 @@
 /rowlens-*-linux-*/
 # Build output when the vendored crate is built or tested on its own
 /vendor/gpui-component/target
+# Personal Claude Code settings
+/.claude/settings.local.json

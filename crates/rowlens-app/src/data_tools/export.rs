@@ -90,6 +90,36 @@ fn with_extension(path: &str, format: Format, gzip: bool) -> String {
     out
 }
 
+/// An export runs its statement on a session of its own, without asking: it
+/// must be one statement that only reads.
+fn exportable(sql: &str, kind: DriverKind) -> Result<(), String> {
+    let (count, reads) = match crate::tools::command_style(kind) {
+        Some(style) => (
+            rowlens_sql::split_commands(sql, style).len(),
+            !rowlens_sql::analyze_command(sql, style).modifies,
+        ),
+        None => {
+            let dialect = crate::tools::dialect_of(kind);
+            let reads = rowlens_sql::analyze(sql, dialect).kind
+                == rowlens_sql::StatementKind::Query
+                && !rowlens_sql::analyze(sql, dialect).modifies
+                && (kind != DriverKind::SqlServer
+                    || rowlens_sql::check_tsql_read_only(sql).is_ok());
+            (rowlens_sql::split(sql, dialect).len(), reads)
+        }
+    };
+    if count != 1 {
+        return Err("Export one statement at a time: keep a single query here.".into());
+    }
+    if !reads {
+        return Err(
+            "Only queries can be exported, and this statement changes data. Run it in a console."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
 impl ExportPanel {
     pub fn new(
         ctx: ToolContext,
@@ -216,6 +246,10 @@ impl ExportPanel {
             self.status = Status::Error("Enter the statement to export.".into());
             return cx.notify();
         }
+        if let Err(why) = exportable(&sql, self.ctx.kind()) {
+            self.status = Status::Error(why);
+            return cx.notify();
+        }
         let path = PathBuf::from(self.path.read(cx).value().trim());
         if path.as_os_str().is_empty() {
             self.status = Status::Error("Enter the output file.".into());
@@ -247,6 +281,7 @@ impl ExportPanel {
             dialect: self.ctx.dialect(),
             header: self.header,
             rows_per_insert: 500,
+            identity_insert: false,
             key_columns: Vec::new(),
             delimiter,
             null_text: self.null_text.read(cx).value().to_string(),
@@ -533,7 +568,32 @@ impl Render for ExportPanel {
 
 #[cfg(test)]
 mod tests {
+    use super::{DriverKind, exportable};
     use super::{Format, with_extension};
+
+    #[test]
+    fn only_single_reads_are_exported() {
+        let pg = DriverKind::Postgres;
+        assert!(exportable("SELECT * FROM t", pg).is_ok());
+        assert!(exportable("WITH a AS (SELECT 1) SELECT * FROM a", pg).is_ok());
+        for sql in [
+            "DELETE FROM t",
+            "DELETE FROM t RETURNING *",
+            "SELECT 1; SELECT 2",
+            "WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d",
+            "EXPLAIN ANALYZE DELETE FROM t",
+            "SELECT * INTO copy FROM t",
+            "DROP TABLE t",
+        ] {
+            assert!(exportable(sql, pg).is_err(), "{sql}");
+        }
+        let ms = DriverKind::SqlServer;
+        assert!(exportable("SELECT TOP 5 * FROM t", ms).is_ok());
+        assert!(exportable("SELECT * INTO copy FROM t", ms).is_err());
+        assert!(exportable("EXEC do_things", ms).is_err());
+        assert!(exportable(r#"{"find": "t"}"#, DriverKind::MongoDb).is_ok());
+        assert!(exportable(r#"{"drop": "t"}"#, DriverKind::MongoDb).is_err());
+    }
 
     #[test]
     fn extension_follows_format_and_gzip() {

@@ -94,6 +94,21 @@ impl Connections {
     ) -> Result<Option<String>, String> {
         let new_id = self.store.duplicate(id);
         self.store.save().map_err(|e| e.to_string())?;
+        // The copy says “Save password” when the original does, so it needs
+        // the stored secrets too.
+        if let Some(new_id) = new_id.clone() {
+            let secrets = self.secrets.clone();
+            let id = id.to_owned();
+            cx.background_spawn(async move {
+                let copied = runtime::blocking(move || copy_secrets(&*secrets, &id, &new_id)).await;
+                match copied {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => tracing::warn!("copying the password of a connection: {e}"),
+                    Err(e) => tracing::warn!("copying the password of a connection: {e}"),
+                }
+            })
+            .detach();
+        }
         cx.notify();
         Ok(new_id)
     }
@@ -114,6 +129,19 @@ impl Connections {
         cx.notify();
         Ok(())
     }
+}
+
+/// Store the secrets of connection `from` (password and SSH secret) for `to`.
+fn copy_secrets(secrets: &dyn SecretStore, from: &str, to: &str) -> Result<(), String> {
+    for (from, to) in [
+        (from.to_owned(), to.to_owned()),
+        (ssh_secret_key(from), ssh_secret_key(to)),
+    ] {
+        if let Some(value) = secrets.get(&from)? {
+            secrets.set(&to, &value)?;
+        }
+    }
+    Ok(())
 }
 
 /// Fill in remembered secrets (database password, SSH password or key
@@ -325,5 +353,26 @@ pub fn environment_color(env: Environment, cx: &App) -> Option<Hsla> {
         Environment::Development => Some(theme.success),
         Environment::Staging => Some(theme.warning),
         Environment::Production => Some(theme.danger),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rowlens_config::SecretStore;
+
+    #[test]
+    fn a_copied_connection_brings_its_secrets() {
+        let secrets = rowlens_config::MemorySecrets::default();
+        secrets.set("a", "pw").unwrap();
+        secrets.set(&super::ssh_secret_key("a"), "ssh").unwrap();
+        super::copy_secrets(&secrets, "a", "b").unwrap();
+        assert_eq!(secrets.get("b").unwrap().as_deref(), Some("pw"));
+        assert_eq!(
+            secrets.get(&super::ssh_secret_key("b")).unwrap().as_deref(),
+            Some("ssh")
+        );
+        // Nothing stored, nothing copied.
+        super::copy_secrets(&secrets, "none", "c").unwrap();
+        assert_eq!(secrets.get("c").unwrap(), None);
     }
 }

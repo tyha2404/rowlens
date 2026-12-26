@@ -145,7 +145,7 @@ impl DumpPanel {
             window,
             |this, _, _: &SelectEvent<SearchableVec<Choice<String>>>, window, cx| {
                 this.rename_default_output(window, cx);
-                this.load_schemas_and_tables(Vec::new(), window, cx);
+                this.load_schemas_and_tables(None, Vec::new(), window, cx);
             },
         ));
         subs.push(cx.subscribe_in(
@@ -181,7 +181,7 @@ impl DumpPanel {
             _run_task: None,
             _subs: subs,
         };
-        panel.load_schemas_and_tables(req.tables, window, cx);
+        panel.load_schemas_and_tables(req.schema, req.tables, window, cx);
         panel
     }
 
@@ -199,6 +199,7 @@ impl DumpPanel {
 
     fn load_schemas_and_tables(
         &mut self,
+        wanted: Option<String>,
         preselect: Vec<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -228,7 +229,9 @@ impl DumpPanel {
                     }
                 }
             };
-            let active_schema = if schemas.iter().any(|s| s == "public") {
+            let active_schema = if let Some(s) = wanted.filter(|w| schemas.contains(w)) {
+                s
+            } else if schemas.iter().any(|s| s == "public") {
                 "public".to_string()
             } else if schemas.iter().any(|s| s == "dbo") {
                 "dbo".to_string()
@@ -871,5 +874,80 @@ mod backup_name_tests {
             super::backup_file_name_at("shop", "sql.gz", now),
             format!("shop_backup_07032026_{ts}.sql.gz")
         );
+    }
+}
+
+#[cfg(test)]
+mod ui_tests {
+    use std::time::{Duration, Instant};
+
+    use gpui_kit::{AppContext as _, TestAppContext};
+    use rowlens_core::ConnectionConfig;
+
+    use super::{DumpPanel, DumpRequest};
+    use crate::connections::Source;
+    use crate::databases::Databases;
+    use crate::tools::ToolContext;
+
+    /// "Dump Table…" on a table outside `public` opens on its own schema.
+    #[gpui_kit::test]
+    fn opens_on_the_schema_of_the_table(cx: &mut TestAppContext) {
+        let Ok(url) = std::env::var("ROWLENS_TEST_PG_URL") else {
+            eprintln!("ROWLENS_TEST_PG_URL not set; skipping");
+            return;
+        };
+        crate::test_support::isolate_config_dir();
+        cx.executor().allow_parking();
+        cx.update(gpui_kit::init);
+        let config = ConnectionConfig::from_url(&url).unwrap();
+        let est = futures::executor::block_on(Source::establish(config, false)).expect("connect");
+        for sql in [
+            "DROP SCHEMA IF EXISTS rl_dump_ui CASCADE",
+            "CREATE SCHEMA rl_dump_ui",
+            "CREATE TABLE rl_dump_ui.only_here (id int)",
+            "CREATE TABLE rl_dump_ui.not_picked (id int)",
+        ] {
+            let conn = est.conn.clone();
+            futures::executor::block_on(crate::runtime::run(async move {
+                crate::edit::collect(&*conn, sql).await
+            }))
+            .expect("setup");
+        }
+        let (_window, panel) = cx.update(|cx| {
+            gpui_kit::open_window(Default::default(), cx, |window, cx| {
+                let databases = cx.new(Databases::new);
+                let ctx = ToolContext {
+                    source: est.source.clone(),
+                    databases,
+                };
+                let request = DumpRequest {
+                    database: None,
+                    schema: Some("rl_dump_ui".into()),
+                    tables: vec!["only_here".into()],
+                };
+                cx.new(|cx| DumpPanel::new(ctx, request, window, cx))
+            })
+            .expect("window")
+        });
+        let start = Instant::now();
+        loop {
+            cx.run_until_parked();
+            if cx.read_entity(&panel, |p, _| !p.loading_tables) {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(20), "timed out");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        cx.read_entity(&panel, |p, cx| {
+            assert_eq!(
+                p.schema_select
+                    .read(cx)
+                    .selected_value()
+                    .map(String::as_str),
+                Some("rl_dump_ui")
+            );
+            assert_eq!(p.available_tables.len(), 2);
+            assert_eq!(p.selected_tables.iter().collect::<Vec<_>>(), ["only_here"]);
+        });
     }
 }

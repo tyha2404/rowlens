@@ -34,7 +34,7 @@ use std::collections::BTreeMap;
 
 use rowlens_core::{Connection, DriverKind, Result};
 use rowlens_meta::{
-    Column, Constraint, ConstraintKind, Index, SchemaObjects, Table, Trigger, View,
+    Column, Constraint, ConstraintKind, Index, SchemaObjects, SqliteExtras, Table, Trigger, View,
 };
 use rowlens_sql::{Dialect, Lexer, Token, TokenKind};
 
@@ -257,7 +257,8 @@ pub(crate) async fn tables(
     let fk_rows = query(
         conn,
         &format!(
-            "SELECT m.name, fk.id, fk.\"table\", fk.\"from\", fk.\"to\" {}
+            "SELECT m.name, fk.id, fk.\"table\", fk.\"from\", fk.\"to\",
+                    fk.on_delete, fk.on_update {}
              ORDER BY m.name, fk.id, fk.seq",
             joined(&format!("pragma_foreign_key_list(m.name, {s}) fk"))
         ),
@@ -272,6 +273,8 @@ pub(crate) async fn tables(
             parent: text(r, 2),
             columns: Vec::new(),
             to: Vec::new(),
+            on_delete: rowlens_meta::fk_action(&text(r, 5)),
+            on_update: rowlens_meta::fk_action(&text(r, 6)),
         });
         entry.columns.push(text(r, 3));
         entry.to.push(opt_text(r, 4).filter(|s| !s.is_empty()));
@@ -282,6 +285,8 @@ pub(crate) async fn tables(
             parent,
             columns,
             to,
+            on_delete,
+            on_update,
         },
     ) in fks
     {
@@ -299,6 +304,8 @@ pub(crate) async fn tables(
                 ref_schema: None,
                 ref_table: parent,
                 ref_columns,
+                on_delete,
+                on_update,
             },
         });
     }
@@ -319,6 +326,69 @@ pub(crate) async fn tables(
     Ok(tables)
 }
 
+/// What [`SqliteExtras`] keeps, for every table of `schema`.
+pub(crate) async fn extras(
+    conn: &dyn Connection,
+    schema: &str,
+) -> Result<BTreeMap<String, SqliteExtras>> {
+    let rows = query(
+        conn,
+        &format!(
+            "SELECT type, name, tbl_name, sql FROM {} WHERE type IN ('table', 'index', 'trigger')
+             AND sql IS NOT NULL ORDER BY name",
+            master(schema)
+        ),
+    )
+    .await?;
+    let mut out: BTreeMap<String, SqliteExtras> = BTreeMap::new();
+    for r in &rows {
+        let (name, sql) = (text(r, 1), text(r, 3));
+        let entry = out.entry(text(r, 2)).or_default();
+        match text(r, 0).as_str() {
+            "table" => entry.unsupported = unsupported_parts(&sql),
+            "index" => entry.indexes.push((name, sql)),
+            _ => entry.triggers.push(sql),
+        }
+    }
+    Ok(out)
+}
+
+/// Parts of a `CREATE TABLE` that `rowlens_meta::Table` cannot hold.
+fn unsupported_parts(sql: &str) -> Vec<String> {
+    let t = Toks::new(sql);
+    let end = t.toks.len();
+    let sig: Vec<usize> = (0..end).filter(|&i| !t.toks[i].is_trivia()).collect();
+    let body_end = (0..end)
+        .find(|&i| t.is_punct(i, "("))
+        .and_then(|open| t.matching(open))
+        .unwrap_or(end);
+    let mut out: Vec<String> = Vec::new();
+    for (n, &i) in sig.iter().enumerate() {
+        let next = sig.get(n + 1).copied();
+        let part = if t.is_word(i, "AS") && next.is_some_and(|n| t.is_punct(n, "(")) {
+            "generated columns"
+        } else if t.is_word(i, "COLLATE") {
+            "COLLATE rules"
+        } else if t.is_word(i, "CONFLICT") {
+            "ON CONFLICT clauses"
+        } else if t.is_word(i, "DEFERRED") {
+            "deferred foreign keys"
+        } else if t.is_word(i, "DESC") {
+            "a descending key"
+        } else if i > body_end && t.is_word(i, "STRICT") {
+            "the STRICT option"
+        } else if i > body_end && t.is_word(i, "WITHOUT") {
+            "the WITHOUT ROWID option"
+        } else {
+            continue;
+        };
+        if !out.iter().any(|p| p == part) {
+            out.push(part.to_owned());
+        }
+    }
+    out
+}
+
 /// One index from `pragma_index_list`, with its key columns (`None` when one
 /// of them is an expression).
 struct RawIndex {
@@ -334,6 +404,8 @@ struct RawForeignKey {
     parent: String,
     columns: Vec<String>,
     to: Vec<Option<String>>,
+    on_delete: Option<String>,
+    on_update: Option<String>,
 }
 
 /// `dflt_value` as a SQL expression. SQLite reports an expression default
@@ -727,6 +799,30 @@ fn view_body(sql: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_what_a_rebuild_would_lose() {
+        assert!(
+            unsupported_parts(
+                "CREATE TABLE t (id INTEGER PRIMARY KEY, a TEXT DEFAULT (CAST(1 AS TEXT)), \
+                 \"desc\" TEXT, CHECK (a <> 'x COLLATE y'))"
+            )
+            .is_empty()
+        );
+        assert_eq!(
+            unsupported_parts(
+                "CREATE TABLE t (a TEXT COLLATE NOCASE PRIMARY KEY ON CONFLICT REPLACE, \
+                 b INT GENERATED ALWAYS AS (a + 1)) STRICT, WITHOUT ROWID"
+            ),
+            [
+                "COLLATE rules",
+                "ON CONFLICT clauses",
+                "generated columns",
+                "the STRICT option",
+                "the WITHOUT ROWID option"
+            ]
+        );
+    }
 
     #[test]
     fn parses_names_checks_and_comments() {
