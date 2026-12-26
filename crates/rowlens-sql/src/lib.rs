@@ -31,8 +31,8 @@ pub use commands::{
     CommandStyle, analyze_command, browse_command, command_at, count_command, split_commands,
 };
 pub use complete::{
-    Catalog, ColumnMeta, Completion, Item, ItemKind, Lookup, SchemaMeta, TableMeta, complete,
-    complete_in, quote_if_needed,
+    Catalog, ColumnMeta, Completion, ForeignKeyColumn, ForeignKeyMeta, Item, ItemKind, Lookup,
+    SchemaMeta, TableMeta, complete, complete_in, quote_if_needed,
 };
 pub use error_pos::error_position;
 pub use format::{CommaStyle, FormatOptions, KeywordCase, format_sql};

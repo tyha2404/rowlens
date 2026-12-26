@@ -231,6 +231,7 @@ mod tests {
                 }]),
             }],
             default_schema: Some("public".into()),
+            ..Default::default()
         }
     }
 

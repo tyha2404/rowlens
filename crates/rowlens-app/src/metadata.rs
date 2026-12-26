@@ -11,7 +11,9 @@ use std::sync::Arc;
 use gpui_kit::*;
 use rowlens_core::{Connection, DriverKind, ForeignKeyInfo, TableKind};
 use rowlens_meta::SchemaObjects;
-use rowlens_sql::{Catalog, ColumnMeta, Dialect, SchemaMeta, TableMeta};
+use rowlens_sql::{
+    Catalog, ColumnMeta, Dialect, ForeignKeyColumn, ForeignKeyMeta, SchemaMeta, TableMeta,
+};
 
 use crate::runtime;
 
@@ -269,6 +271,7 @@ impl Metadata {
                                 .into_iter()
                                 .map(|name| SchemaMeta { name, tables: None })
                                 .collect(),
+                            ..Default::default()
                         });
                         this.status = MetaStatus::Ready;
                         if let Some(current) = current {
@@ -330,6 +333,17 @@ impl Metadata {
                 this.loading.remove(&schema);
                 match result {
                     Ok((tables, columns, fks)) => {
+                        let keys = ForeignKeyMeta::group(
+                            &schema,
+                            fks.iter().map(|fk| ForeignKeyColumn {
+                                constraint: fk.constraint_name.clone(),
+                                table: fk.source_table.clone(),
+                                column: fk.source_column.clone(),
+                                target_schema: fk.target_schema.clone(),
+                                target_table: fk.target_table.clone(),
+                                target_column: fk.target_column.clone(),
+                            }),
+                        );
                         this.foreign_keys.insert(schema.clone(), fks);
                         let mut by_table: BTreeMap<String, Vec<ColumnMeta>> = BTreeMap::new();
                         for c in columns {
@@ -355,6 +369,8 @@ impl Metadata {
                         if let Some(s) = catalog.schemas.iter_mut().find(|s| s.name == schema) {
                             s.tables = Some(tables);
                         }
+                        catalog.foreign_keys.retain(|k| k.schema != schema);
+                        catalog.foreign_keys.extend(keys);
                     }
                     Err(e) => {
                         this.errors.insert(schema, e.to_string());

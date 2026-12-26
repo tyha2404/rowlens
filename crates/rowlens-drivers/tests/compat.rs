@@ -158,3 +158,30 @@ async fn tidb_works_through_the_mysql_driver() {
     let schema = conn.current_database().await.unwrap().unwrap();
     basics(&*conn, &schema, Product::TiDb).await;
 }
+
+#[tokio::test]
+async fn join_suggestions_run() {
+    for var in ["ROWLENS_TEST_COCKROACH_URL", "ROWLENS_TEST_TIDB_URL"] {
+        if let Some((conn, _)) = connect(var).await {
+            check_join_suggestions(&*conn, "jc_run").await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn join_conditions_run() {
+    for var in ["ROWLENS_TEST_COCKROACH_URL", "ROWLENS_TEST_TIDB_URL"] {
+        if let Some((conn, _)) = connect(var).await {
+            check_join_conditions(&*conn, "jcond").await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn join_suggestions_run_on_a_complex_schema() {
+    for var in ["ROWLENS_TEST_COCKROACH_URL", "ROWLENS_TEST_TIDB_URL"] {
+        if let Some((conn, _)) = connect(var).await {
+            check_joins_of_a_complex_schema(&*conn, "jx").await;
+        }
+    }
+}

@@ -100,7 +100,7 @@ E2E chạy trên SQLite, trừ khi tên test nêu CSDL khác.
 
 | Mã | Test | Còn thiếu |
 |---|---|---|
-| SQL-01 | Unit: `tables_after_from_and_join`, `columns_of_tables_in_the_statement`, `alias_and_schema_qualifiers`, `statement_scope_and_ctes`, `insert_update_and_function_sources`, `completion_with_ten_thousand_tables` | danh sách gợi ý trong editor (e2e) |
+| SQL-01 | Unit: `tables_after_from_and_join`, `columns_of_tables_in_the_statement`, `alias_and_schema_qualifiers`, `statement_scope_and_ctes`, `insert_update_and_function_sources`, `completion_with_ten_thousand_tables`, `join_inserts_table_alias_and_condition`, `only_tables_in_scope_are_joined`, `on_offers_the_whole_condition`, `joins_with_ten_thousand_foreign_keys`<br>Integration: `join_suggestions_run`, `join_conditions_run`, `join_suggestions_run_on_a_complex_schema`, `join_suggestions_cross_schemas`<br>E2E: `a_related_table_is_joined_from_the_suggestions`, `joins_are_suggested_on_request_when_auto_is_off`, `a_join_condition_is_completed_after_on`, `a_second_key_to_the_same_table_is_joined`, `suggestions_keep_their_width_near_the_window_edge` | chọn gợi ý thường (bảng, cột) trong editor (e2e) |
 | SQL-02 | Unit: `user_override_applies_regardless_of_case`, `missing_file_gives_builtins`, `expands_placeholders_to_defaults` | — |
 | SQL-03 | Unit: `detects_unknown_column_and_table`, `detects_null_comparison_and_missing_where`, `no_false_trailing_comma_error`, `no_false_positives_around_subqueries`, `quick_fix_replacement_is_applicable` | gạch chân trong editor (e2e) |
 | SQL-04 | Unit: `offers_quick_fix_and_refactors`, `renames_alias_and_expands_star`, `qualifies_unambiguous_columns` | — |

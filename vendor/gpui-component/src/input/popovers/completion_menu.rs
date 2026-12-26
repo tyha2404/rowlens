@@ -434,7 +434,9 @@ impl Render for CompletionMenu {
             self.editor.clone(),
             move |anchor, window, cx| {
                 // `anchor` is in window coordinates, from the current frame.
-                let max_width = configured_max.min(window.bounds().size.width - anchor.x);
+                // Rowlens patch: the popup moves left when it does not fit, so
+                // only the window itself limits its width.
+                let max_width = configured_max.min(window.viewport_size().width);
                 let vertical_layout =
                     anchor.x + configured_max + POPOVER_GAP + configured_max + POPOVER_GAP
                         > window.bounds().size.width;

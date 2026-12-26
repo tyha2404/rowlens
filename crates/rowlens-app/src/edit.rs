@@ -670,6 +670,7 @@ mod tests {
                     },
                 ]),
             }],
+            ..Default::default()
         }
     }
 

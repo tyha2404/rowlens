@@ -416,3 +416,331 @@ pub async fn check_foreign_keys(conn: &dyn Connection, prefix: &str) {
         run(conn, &format!("DROP TABLE {t}"), 10).await.unwrap();
     }
 }
+
+/// Run a statement whose rows do not matter.
+async fn exec(conn: &dyn Connection, sql: &str) {
+    run(conn, sql, 10)
+        .await
+        .unwrap_or_else(|e| panic!("{e}\n{sql}"));
+}
+
+/// What the editor knows about `schemas`, loaded the way the app loads it.
+async fn completion_catalog(conn: &dyn Connection, schemas: &[&str]) -> rowlens_sql::Catalog {
+    use rowlens_sql::{Catalog, ColumnMeta, ForeignKeyColumn, ForeignKeyMeta};
+    let mut catalog = Catalog {
+        default_schema: conn.current_schema().await.unwrap(),
+        ..Default::default()
+    };
+    for schema in schemas {
+        let columns = conn.list_columns(schema).await.unwrap();
+        let tables = conn.list_tables(schema).await.unwrap();
+        catalog.schemas.push(rowlens_sql::SchemaMeta {
+            name: (*schema).to_owned(),
+            tables: Some(
+                tables
+                    .into_iter()
+                    .map(|t| rowlens_sql::TableMeta {
+                        columns: columns
+                            .iter()
+                            .filter(|c| c.table == t.name)
+                            .map(|c| ColumnMeta {
+                                name: c.name.clone(),
+                                type_name: c.type_name.clone(),
+                                nullable: c.nullable,
+                                primary_key: c.primary_key,
+                            })
+                            .collect(),
+                        view: false,
+                        name: t.name,
+                    })
+                    .collect(),
+            ),
+        });
+        let keys = conn.list_foreign_keys(schema).await.unwrap();
+        catalog.foreign_keys.extend(ForeignKeyMeta::group(
+            schema,
+            keys.into_iter().map(|k| ForeignKeyColumn {
+                constraint: k.constraint_name,
+                table: k.source_table,
+                column: k.source_column,
+                target_schema: k.target_schema,
+                target_table: k.target_table,
+                target_column: k.target_column,
+            }),
+        ));
+    }
+    catalog
+}
+
+/// Accept every join suggested at the end of `sql` in turn, run the
+/// statement, and return `(suggested text, first value)` in the order shown.
+async fn accept_joins(
+    conn: &dyn Connection,
+    catalog: &rowlens_sql::Catalog,
+    sql: &str,
+) -> Vec<(String, String)> {
+    use rowlens_sql::Dialect;
+    let dialect = match conn.kind() {
+        DriverKind::Postgres => Dialect::Postgres,
+        DriverKind::MySql => Dialect::MySql,
+        DriverKind::SqlServer => Dialect::SqlServer,
+        DriverKind::Sqlite => Dialect::Sqlite,
+        other => panic!("{other:?} has no SQL completion"),
+    };
+    let c = rowlens_sql::complete(sql, sql.len(), dialect, catalog);
+    let mut out = Vec::new();
+    for item in c.items {
+        if item.kind != rowlens_sql::ItemKind::Join {
+            continue;
+        }
+        let full = format!("{}{}", &sql[..c.replace.start], item.insert);
+        let events = run(conn, &full, 10)
+            .await
+            .unwrap_or_else(|e| panic!("{e}\n{full}"));
+        let value = rows(&events)[0][0].display().into_owned();
+        out.push((item.insert, value));
+    }
+    out
+}
+
+/// `{prefix}_customers` ← `{prefix}_orders` ← `{prefix}_order_items`, where
+/// joining on the wrong columns gives other counts.
+async fn create_shop(conn: &dyn Connection, prefix: &str) {
+    drop_shop(conn, prefix).await;
+    for sql in [
+        format!("CREATE TABLE {prefix}_customers (id INT PRIMARY KEY)"),
+        format!(
+            "CREATE TABLE {prefix}_orders (id INT PRIMARY KEY, customer_id INT, \
+             FOREIGN KEY (customer_id) REFERENCES {prefix}_customers (id))"
+        ),
+        format!(
+            "CREATE TABLE {prefix}_order_items (id INT PRIMARY KEY, order_id INT, \
+             FOREIGN KEY (order_id) REFERENCES {prefix}_orders (id))"
+        ),
+        format!("INSERT INTO {prefix}_customers VALUES (1), (2)"),
+        format!("INSERT INTO {prefix}_orders VALUES (10, 1), (11, 1), (12, NULL)"),
+        format!("INSERT INTO {prefix}_order_items VALUES (100, 10), (101, 10), (102, 12)"),
+    ] {
+        exec(conn, &sql).await;
+    }
+}
+
+async fn drop_shop(conn: &dyn Connection, prefix: &str) {
+    for t in ["order_items", "orders", "customers"] {
+        exec(conn, &format!("DROP TABLE IF EXISTS {prefix}_{t}")).await;
+    }
+}
+
+/// Joins suggested after `JOIN`, in both directions of a key, run and match
+/// the right rows.
+pub async fn check_join_suggestions(conn: &dyn Connection, prefix: &str) {
+    create_shop(conn, prefix).await;
+    let schema = conn.current_schema().await.unwrap().expect("schema");
+    let catalog = completion_catalog(conn, &[&schema]).await;
+    let sql = format!("SELECT COUNT(*) FROM {prefix}_orders o JOIN ");
+    let joins = accept_joins(conn, &catalog, &sql).await;
+    let found: Vec<(&str, &str)> = joins
+        .iter()
+        .map(|(text, n)| (text.split(' ').next().unwrap(), n.as_str()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (format!("{prefix}_customers").as_str(), "2"),
+            (format!("{prefix}_order_items").as_str(), "3"),
+        ],
+        "{joins:?}"
+    );
+    drop_shop(conn, prefix).await;
+}
+
+/// The condition suggested after `ON` runs and matches the right rows.
+pub async fn check_join_conditions(conn: &dyn Connection, prefix: &str) {
+    create_shop(conn, prefix).await;
+    let schema = conn.current_schema().await.unwrap().expect("schema");
+    let catalog = completion_catalog(conn, &[&schema]).await;
+    for (table, expected) in [
+        ("customers", ("x.id = o.customer_id", "2")),
+        ("order_items", ("x.order_id = o.id", "3")),
+    ] {
+        let sql = format!("SELECT COUNT(*) FROM {prefix}_orders o JOIN {prefix}_{table} x ON ");
+        let joins = accept_joins(conn, &catalog, &sql).await;
+        let found: Vec<_> = joins
+            .iter()
+            .map(|(a, b)| (a.as_str(), b.as_str()))
+            .collect();
+        assert_eq!(found, [expected]);
+    }
+    drop_shop(conn, prefix).await;
+}
+
+/// Keys of two columns, two keys to one table, a table that refers to
+/// itself, names that need quotes, and an alias that would be a keyword.
+pub async fn check_joins_of_a_complex_schema(conn: &dyn Connection, p: &str) {
+    let q = |name: &str| conn.quote_ident(name);
+    let lines = format!("{p} Order Lines");
+    let (quoted, group, line_no) = (q(&lines), q("Group"), q("Line No"));
+    let drop = [
+        format!("DROP TABLE IF EXISTS {p}_shipments"),
+        format!("DROP TABLE IF EXISTS {p}_lines"),
+        "DROP TABLE IF EXISTS order_notes".to_owned(),
+        format!("DROP TABLE IF EXISTS {quoted}"),
+        format!("DROP TABLE IF EXISTS {p}_orders"),
+        format!("DROP TABLE IF EXISTS {p}_addresses"),
+        format!("DROP TABLE IF EXISTS {p}_employees"),
+    ];
+    for sql in &drop {
+        exec(conn, sql).await;
+    }
+    for sql in [
+        format!("CREATE TABLE {p}_addresses (id INT PRIMARY KEY)"),
+        format!(
+            "CREATE TABLE {p}_orders (id INT PRIMARY KEY, bill_id INT, ship_id INT, \
+             CONSTRAINT {p}_bill FOREIGN KEY (bill_id) REFERENCES {p}_addresses (id), \
+             CONSTRAINT {p}_ship FOREIGN KEY (ship_id) REFERENCES {p}_addresses (id))"
+        ),
+        format!(
+            "CREATE TABLE {p}_lines (order_id INT NOT NULL, no INT NOT NULL, \
+             PRIMARY KEY (order_id, no))"
+        ),
+        format!(
+            "CREATE TABLE {p}_shipments (id INT PRIMARY KEY, order_id INT, line_no INT, \
+             FOREIGN KEY (order_id, line_no) REFERENCES {p}_lines (order_id, no))"
+        ),
+        format!(
+            "CREATE TABLE order_notes (id INT PRIMARY KEY, order_id INT, \
+             FOREIGN KEY (order_id) REFERENCES {p}_orders (id))"
+        ),
+        format!(
+            "CREATE TABLE {quoted} ({line_no} INT PRIMARY KEY, {group} INT, \
+             FOREIGN KEY ({group}) REFERENCES {p}_orders (id))"
+        ),
+        format!(
+            "CREATE TABLE {p}_employees (id INT PRIMARY KEY, manager_id INT, \
+             FOREIGN KEY (manager_id) REFERENCES {p}_employees (id))"
+        ),
+        format!("INSERT INTO {p}_addresses VALUES (1), (2)"),
+        format!("INSERT INTO {p}_orders VALUES (10, 1, 2), (11, 1, NULL), (12, 2, 2)"),
+        format!("INSERT INTO {p}_lines VALUES (10, 1), (10, 2), (11, 1)"),
+        format!("INSERT INTO {p}_shipments VALUES (100, 10, 1), (101, 11, 1), (102, 10, NULL)"),
+        "INSERT INTO order_notes VALUES (1000, 10), (1001, 10), (1002, 12), (1003, 12)".to_owned(),
+        format!("INSERT INTO {quoted} VALUES (1, 10)"),
+        format!("INSERT INTO {p}_employees VALUES (1, NULL)"),
+        format!("INSERT INTO {p}_employees VALUES (2, 1), (3, 1)"),
+    ] {
+        exec(conn, &sql).await;
+    }
+    let schema = conn.current_schema().await.unwrap().expect("schema");
+    let catalog = completion_catalog(conn, &[&schema]).await;
+
+    // Completion quotes the standard way on SQL Server too.
+    let mark = if conn.kind() == DriverKind::MySql {
+        '`'
+    } else {
+        '"'
+    };
+    let s = |name: &str| format!("{mark}{name}{mark}");
+    let (lines, group) = (s(&lines), s("Group"));
+    for (from, expected) in [
+        (
+            format!("{p}_orders o JOIN "),
+            vec![
+                (format!("{lines} jol ON jol.{group} = o.id"), "1"),
+                (format!("{p}_addresses ja ON ja.id = o.bill_id"), "3"),
+                (format!("{p}_addresses ja ON ja.id = o.ship_id"), "2"),
+                ("order_notes on2 ON on2.order_id = o.id".to_owned(), "4"),
+            ],
+        ),
+        (
+            format!("{p}_orders o JOIN {lines} ON "),
+            vec![(format!("{lines}.{group} = o.id"), "1")],
+        ),
+        (
+            format!("{p}_orders o JOIN {p}_addresses a ON "),
+            vec![
+                ("a.id = o.bill_id".to_owned(), "3"),
+                ("a.id = o.ship_id".to_owned(), "2"),
+            ],
+        ),
+        (
+            format!("{p}_lines l JOIN "),
+            vec![(
+                format!("{p}_shipments js ON js.order_id = l.order_id AND js.line_no = l.no"),
+                "2",
+            )],
+        ),
+        (
+            format!("{p}_shipments s JOIN "),
+            vec![(
+                format!("{p}_lines jl ON jl.order_id = s.order_id AND jl.no = s.line_no"),
+                "2",
+            )],
+        ),
+        (
+            format!("{p}_employees je JOIN "),
+            vec![
+                (format!("{p}_employees je2 ON je2.id = je.manager_id"), "2"),
+                (format!("{p}_employees je2 ON je2.manager_id = je.id"), "2"),
+            ],
+        ),
+    ] {
+        let sql = format!("SELECT COUNT(*) FROM {from}");
+        let mut joins = accept_joins(conn, &catalog, &sql).await;
+        joins.sort();
+        let found: Vec<_> = joins.iter().map(|(a, b)| (a.clone(), b.as_str())).collect();
+        assert_eq!(found, expected, "{sql}");
+    }
+    for sql in &drop {
+        exec(conn, sql).await;
+    }
+}
+
+/// A key to a table of another schema (another database on MySQL).
+pub async fn check_joins_across_schemas(conn: &dyn Connection, p: &str) {
+    let crm = format!("{p}_crm");
+    let word = if conn.kind() == DriverKind::MySql {
+        "DATABASE"
+    } else {
+        "SCHEMA"
+    };
+    let drop = [
+        format!("DROP TABLE IF EXISTS {p}_deals"),
+        format!("DROP TABLE IF EXISTS {crm}.leads"),
+        format!("DROP {word} IF EXISTS {crm}"),
+    ];
+    // A table of a missing MySQL database cannot be named in DROP TABLE.
+    exec(conn, &drop[0]).await;
+    let _ = run(conn, &drop[1], 10).await;
+    exec(conn, &drop[2]).await;
+    for sql in [
+        format!("CREATE {word} {crm}"),
+        format!("CREATE TABLE {crm}.leads (id INT PRIMARY KEY)"),
+        format!(
+            "CREATE TABLE {p}_deals (id INT PRIMARY KEY, lead_id INT, \
+             FOREIGN KEY (lead_id) REFERENCES {crm}.leads (id))"
+        ),
+        format!("INSERT INTO {crm}.leads VALUES (1), (2)"),
+        format!("INSERT INTO {p}_deals VALUES (10, 2), (11, NULL)"),
+    ] {
+        exec(conn, &sql).await;
+    }
+    let schema = conn.current_schema().await.unwrap().expect("schema");
+    let catalog = completion_catalog(conn, &[&schema, &crm]).await;
+    for (from, expected) in [
+        (
+            format!("{p}_deals d JOIN "),
+            format!("{crm}.leads l ON l.id = d.lead_id"),
+        ),
+        (
+            format!("{crm}.leads l JOIN "),
+            format!("{p}_deals jd ON jd.lead_id = l.id"),
+        ),
+    ] {
+        let sql = format!("SELECT COUNT(*) FROM {from}");
+        let joins = accept_joins(conn, &catalog, &sql).await;
+        assert_eq!(joins, [(expected, "1".to_owned())], "{sql}");
+    }
+    for sql in &drop {
+        exec(conn, sql).await;
+    }
+}

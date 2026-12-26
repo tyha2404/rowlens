@@ -140,6 +140,7 @@ impl CompletionProvider for SqlCompletion {
             .into_iter()
             .chain(result.items.into_iter().map(|item| CompletionItem {
                 kind: Some(match item.kind {
+                    ItemKind::Join => CompletionItemKind::REFERENCE,
                     ItemKind::Column => CompletionItemKind::FIELD,
                     ItemKind::Alias => CompletionItemKind::VARIABLE,
                     ItemKind::Table => CompletionItemKind::CLASS,

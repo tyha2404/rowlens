@@ -5,7 +5,8 @@
 use std::time::{Duration, Instant};
 
 use rowlens_sql::{
-    Catalog, ColumnMeta, Dialect, SchemaMeta, TableMeta, complete, inspect, split, statement_at,
+    Catalog, ColumnMeta, Dialect, ForeignKeyMeta, ItemKind, SchemaMeta, TableMeta, complete,
+    inspect, split, statement_at,
 };
 
 fn bounded<T>(what: &str, limit: Duration, f: impl FnOnce() -> T) -> T {
@@ -61,6 +62,7 @@ fn big_catalog() -> Catalog {
     Catalog {
         default_schema: Some("public".into()),
         schemas: vec![schema("public"), schema("archive")],
+        ..Default::default()
     }
 }
 
@@ -87,4 +89,49 @@ fn inspections_with_ten_thousand_tables() {
         inspect(&sql, Dialect::Postgres, Some(&catalog), Some("public"))
     });
     assert!(!found.is_empty());
+}
+
+/// 100 ms in a release build; debug builds are several times slower.
+#[test]
+fn joins_with_ten_thousand_foreign_keys() {
+    let mut catalog = big_catalog();
+    for schema in ["public", "archive"] {
+        for i in 0..5_000 {
+            catalog.foreign_keys.push(ForeignKeyMeta {
+                name: format!("fk_{i}"),
+                schema: schema.into(),
+                table: format!("table_{i:05}"),
+                target_schema: schema.into(),
+                target_table: format!("table_{:05}", (i + 1) % 5_000),
+                columns: vec![("col_1".into(), "col_0".into())],
+            });
+        }
+    }
+    let limit = Duration::from_millis(if cfg!(debug_assertions) { 1_000 } else { 100 });
+    for sql in [
+        "SELECT * FROM table_00042 a JOIN ",
+        "SELECT * FROM table_00042 a JOIN t",
+        "SELECT * FROM table_00042 a JOIN table_00043 b ON ",
+        "SELECT * FROM table_00042 a JOIN table_00043 b ON b",
+    ] {
+        let c = bounded("complete a join", limit, || {
+            complete(sql, sql.len(), Dialect::Postgres, &catalog)
+        });
+        assert!(c.items.iter().any(|i| i.kind == ItemKind::Join), "{sql}");
+    }
+
+    // Every key leads to the same table.
+    for key in &mut catalog.foreign_keys {
+        key.target_schema = "public".into();
+        key.target_table = "table_00042".into();
+    }
+    for sql in [
+        "SELECT * FROM table_00042 a JOIN ",
+        "SELECT * FROM table_00042 a JOIN table_00043 b ON ",
+    ] {
+        let c = bounded("complete a join to a hub", limit, || {
+            complete(sql, sql.len(), Dialect::Postgres, &catalog)
+        });
+        assert!(c.items.iter().any(|i| i.kind == ItemKind::Join), "{sql}");
+    }
 }

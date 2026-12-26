@@ -1862,6 +1862,7 @@ mod tests {
                     },
                 ]),
             }],
+            ..Default::default()
         };
         let samples = [
             "WITH a(x, y) AS (SELECT 1, 2), b AS MATERIALIZED (SELECT * FROM a) SELECT \"q\"\"x\".* , `b`.c, [d] FROM a JOIN b ON a.x = b.c WHERE x IN (SELECT 1 FROM t) AND y::int = $1 AND z = :name AND w = ${v} ORDER BY 1;",

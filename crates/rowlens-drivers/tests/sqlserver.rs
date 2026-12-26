@@ -600,3 +600,35 @@ async fn dashboard_queries_run() {
     run(&*other, "ROLLBACK", 1).await.unwrap();
     run(&*other, "DROP TABLE rl_dash_t", 1).await.unwrap();
 }
+
+#[tokio::test]
+async fn join_suggestions_run() {
+    let Some(conn) = connect_env(VAR).await else {
+        return;
+    };
+    check_join_suggestions(&*conn, "jms_run").await;
+}
+
+#[tokio::test]
+async fn join_conditions_run() {
+    let Some(conn) = connect_env(VAR).await else {
+        return;
+    };
+    check_join_conditions(&*conn, "jcond").await;
+}
+
+#[tokio::test]
+async fn join_suggestions_run_on_a_complex_schema() {
+    let Some(conn) = connect_env(VAR).await else {
+        return;
+    };
+    check_joins_of_a_complex_schema(&*conn, "jx").await;
+}
+
+#[tokio::test]
+async fn join_suggestions_cross_schemas() {
+    let Some(conn) = connect_env(VAR).await else {
+        return;
+    };
+    check_joins_across_schemas(&*conn, "jcs").await;
+}

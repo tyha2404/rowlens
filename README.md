@@ -32,6 +32,7 @@ Rowlens is a desktop client written 100% in Rust. It has no Electron and no JVM,
 
 **Write SQL**
 - Autocomplete for tables, columns, aliases and keywords
+- Joins from foreign keys: after `JOIN`, related tables come first and bring their alias and `ON` condition; after `ON`, the whole condition is offered
 - Risky statements are underlined as you type (missing `WHERE`, unknown columns, `= NULL`…); `Alt+Enter` fixes `= NULL`, expands `*` and qualifies columns
 - Formatter, rename refactoring, query parameters, and `EXPLAIN` plans as a tree
 - Every tab has its own session and is restored when you reopen the app. A tab shows `[connection · database]` and shortens long names

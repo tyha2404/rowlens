@@ -544,3 +544,35 @@ async fn a_killed_session_is_closed() {
     }
     assert!(conn.is_closed());
 }
+
+#[tokio::test]
+async fn join_suggestions_run() {
+    let Some(conn) = connect().await else { return };
+    check_join_suggestions(&*conn, "jmy_run").await;
+}
+
+#[tokio::test]
+async fn join_conditions_run() {
+    let Some(conn) = connect().await else { return };
+    check_join_conditions(&*conn, "jcond").await;
+}
+
+#[tokio::test]
+async fn join_suggestions_run_on_a_complex_schema() {
+    let Some(conn) = connect().await else { return };
+    check_joins_of_a_complex_schema(&*conn, "jx").await;
+}
+
+#[tokio::test]
+async fn join_suggestions_cross_schemas() {
+    let Ok(url) = std::env::var(URL_VAR) else {
+        eprintln!("{URL_VAR} not set; skipping integration test");
+        return;
+    };
+    // The test user may not create a second database.
+    let mut config = ConnectionConfig::from_url(&url).unwrap();
+    config.user = Some("root".into());
+    config.password = Some("root".into());
+    let conn = common::connect(&config).await.expect("connect as root");
+    check_joins_across_schemas(&*conn, "jcs").await;
+}

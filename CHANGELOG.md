@@ -3,6 +3,14 @@
 Packages for every version are on the
 [Releases](https://github.com/tyha2404/rowlens/releases) page.
 
+## Unreleased
+
+- Joins are suggested from foreign keys. After `JOIN`, related tables come first
+  and bring their alias and `ON` condition; after `ON`, the whole condition is
+  offered. Works on every SQL database that declares foreign keys.
+- The suggestion list moves left near the right edge of the window instead of
+  being cut off.
+
 ## 1.5.0 - 2026-12-26
 
 - **Read-only connections to SQL Server now refuse writes.** Before, only the

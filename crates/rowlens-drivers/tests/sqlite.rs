@@ -280,3 +280,24 @@ async fn foreign_keys_implicit_targets_names_and_schemas() {
         Some("p")
     );
 }
+
+#[tokio::test]
+async fn join_suggestions_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let conn = connect(&config(&dir.path().join("j.db"))).await.unwrap();
+    check_join_suggestions(&*conn, "j_run").await;
+}
+
+#[tokio::test]
+async fn join_conditions_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let conn = connect(&config(&dir.path().join("j.db"))).await.unwrap();
+    check_join_conditions(&*conn, "jcond").await;
+}
+
+#[tokio::test]
+async fn join_suggestions_run_on_a_complex_schema() {
+    let dir = tempfile::tempdir().unwrap();
+    let conn = connect(&config(&dir.path().join("j.db"))).await.unwrap();
+    check_joins_of_a_complex_schema(&*conn, "jx").await;
+}

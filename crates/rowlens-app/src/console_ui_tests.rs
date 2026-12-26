@@ -238,6 +238,48 @@ impl Bench {
             .into_owned()
     }
 
+    /// Create a schema through the console, which then reloads its metadata.
+    fn create(&self, cx: &mut TestAppContext, ddl: &[&str]) {
+        for statement in ddl {
+            self.run_to_end(cx, statement);
+        }
+        let tables = 1 + ddl.iter().filter(|s| s.starts_with("CREATE")).count();
+        self.wait(cx, "the new tables", |b, cx| {
+            cx.read_entity(&b.console, |c, cx| c.known_tables(cx) == tables)
+        });
+    }
+
+    /// Type into the editor: `text` at once, then `last` as the key press
+    /// that opens the suggestions.
+    fn type_sql(&self, cx: &mut TestAppContext, text: &str, last: &str) {
+        let console = self.console.clone();
+        cx.update_window(self.window.into(), |_, window, cx| {
+            console.update(cx, |c, cx| c.focus_editor(window, cx))
+        })
+        .unwrap();
+        self.frame(cx);
+        self.type_text(cx, text);
+        if !last.is_empty() {
+            self.type_text(cx, last);
+        }
+    }
+
+    fn suggestions(&self, cx: &mut TestAppContext) -> Vec<(String, String)> {
+        cx.read_entity(&self.console, |c, cx| c.suggestions(cx))
+    }
+
+    fn text(&self, cx: &mut TestAppContext) -> String {
+        cx.read_entity(&self.console, |c, cx| c.text(cx))
+    }
+
+    /// Rows of `query`, as another session sees them.
+    fn values(&self, query: &str) -> Vec<Vec<String>> {
+        let rows = sql(&self.conn, query);
+        rows.iter()
+            .map(|r| r.iter().map(|v| v.display().into_owned()).collect())
+            .collect()
+    }
+
     fn logged_changes(&self, cx: &mut TestAppContext) -> usize {
         cx.read_entity(&self.history, |h, _| h.changes().len())
     }
@@ -525,4 +567,148 @@ fn staged_edits_are_not_lost_to_a_page_or_a_run(cx: &mut TestAppContext) {
     bench.dismiss(cx);
     bench.settle(cx);
     assert_eq!(bench.pending(cx), 1);
+}
+
+const SHOP: &[&str] = &[
+    "CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT)",
+    "CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER REFERENCES customers (id))",
+    "CREATE TABLE cats (id INTEGER PRIMARY KEY)",
+    "INSERT INTO customers VALUES (1, 'An'), (2, 'Binh')",
+    "INSERT INTO orders VALUES (10, 2), (11, NULL)",
+];
+
+/// SQL-01: a related table is picked after JOIN, and the statement runs.
+#[gpui_kit::test]
+fn a_related_table_is_joined_from_the_suggestions(cx: &mut TestAppContext) {
+    let bench = open(cx);
+    bench.frame(cx);
+    bench.create(cx, SHOP);
+
+    let start = "CREATE TABLE joined AS SELECT o.id AS oid, c.name FROM orders o JOIN ";
+    bench.type_sql(cx, start, "c");
+    assert_eq!(
+        bench.suggestions(cx).first(),
+        Some(&("customers".into(), "ON c.id = o.customer_id".into()))
+    );
+    bench.press(cx, "enter");
+    assert_eq!(
+        bench.text(cx),
+        format!("{start}customers c ON c.id = o.customer_id")
+    );
+    bench.click(cx, "run");
+    bench.settle(cx);
+    assert_eq!(bench.values("SELECT * FROM joined"), [["10", "Binh"]]);
+}
+
+/// SQL-01: with "suggest while typing" off, the shortcut still offers joins.
+#[gpui_kit::test]
+fn joins_are_suggested_on_request_when_auto_is_off(cx: &mut TestAppContext) {
+    let bench = open(cx);
+    bench.frame(cx);
+    bench.create(cx, SHOP);
+    cx.update(|cx| {
+        let mut settings = crate::settings::settings(cx).clone();
+        settings.editor.auto_complete = false;
+        cx.set_global(crate::settings::AppSettings(settings));
+        cx.bind_keys([gpui_kit::KeyBinding::new(
+            "alt-space",
+            gpui_kit::component::input::ShowCompletions,
+            Some("Input && mode == editor"),
+        )]);
+    });
+
+    bench.type_sql(cx, "SELECT * FROM orders o JOIN ", "c");
+    assert!(bench.suggestions(cx).is_empty(), "typing opens nothing");
+    bench.press(cx, "alt-space");
+    assert_eq!(
+        bench.suggestions(cx).first(),
+        Some(&("customers".into(), "ON c.id = o.customer_id".into()))
+    );
+}
+
+/// SQL-01: the whole condition is picked after ON, and the statement runs.
+#[gpui_kit::test]
+fn a_join_condition_is_completed_after_on(cx: &mut TestAppContext) {
+    let bench = open(cx);
+    bench.frame(cx);
+    bench.create(cx, SHOP);
+
+    let start = "CREATE TABLE joined AS SELECT o.id AS oid, c.name \
+                 FROM orders o JOIN customers c ON ";
+    bench.type_sql(cx, start, "c");
+    assert_eq!(
+        bench.suggestions(cx).first(),
+        Some(&("c.id = o.customer_id".into(), "foreign key".into()))
+    );
+    bench.press(cx, "enter");
+    assert_eq!(bench.text(cx), format!("{start}c.id = o.customer_id"));
+    bench.click(cx, "run");
+    bench.settle(cx);
+    assert_eq!(bench.values("SELECT * FROM joined"), [["10", "Binh"]]);
+}
+
+/// SQL-01: near the right edge of a small window the list moves left instead
+/// of being cut, so conditions that differ at their end stay readable.
+#[gpui_kit::test]
+fn suggestions_keep_their_width_near_the_window_edge(cx: &mut TestAppContext) {
+    let bench = open(cx);
+    bench.frame(cx);
+    bench.create(cx, SHOP);
+    let list = |cx: &mut TestAppContext| {
+        bench.frame(cx);
+        cx.update_window(bench.window.into(), |_, window, _| {
+            window.find("completion-menu").bounds()
+        })
+        .unwrap()
+    };
+
+    let start = "CREATE TABLE joined AS SELECT o.id AS oid, c.name \
+                 FROM orders o JOIN customers c ON ";
+    bench.type_sql(cx, start, "c");
+    let roomy = list(cx);
+    cx.simulate_window_resize(bench.window.into(), size(px(800.), px(500.)));
+    let small = list(cx);
+    assert!(roomy.right() > px(800.), "it would not fit: {roomy:?}");
+    assert_eq!(small.size.width, roomy.size.width);
+    assert!(small.right() <= px(800.), "{small:?}");
+}
+
+/// SQL-01: two keys lead to the same table; the second one is picked while
+/// the table is in the statement already.
+#[gpui_kit::test]
+fn a_second_key_to_the_same_table_is_joined(cx: &mut TestAppContext) {
+    let bench = open(cx);
+    bench.frame(cx);
+    bench.create(
+        cx,
+        &[
+            "CREATE TABLE addresses (id INTEGER PRIMARY KEY, city TEXT)",
+            "CREATE TABLE orders (id INTEGER PRIMARY KEY, \
+             bill_id INTEGER REFERENCES addresses (id), ship_id INTEGER REFERENCES addresses (id))",
+            "INSERT INTO addresses VALUES (1, 'Hue'), (2, 'Hanoi')",
+            "INSERT INTO orders VALUES (10, 1, 2)",
+        ],
+    );
+
+    let start = "CREATE TABLE joined AS SELECT a.city AS bill, a2.city AS ship \
+                 FROM orders o JOIN addresses a ON a.id = o.bill_id JOIN ";
+    bench.type_sql(cx, start, "a");
+    let offered = bench.suggestions(cx);
+    let ship = ("addresses".to_owned(), "ON a2.id = o.ship_id".to_owned());
+    let bill = ("addresses".to_owned(), "ON a2.id = o.bill_id".to_owned());
+    assert!(
+        offered[..2].contains(&ship) && offered[..2].contains(&bill),
+        "{offered:?}"
+    );
+    if offered[1] == ship {
+        bench.press(cx, "down");
+    }
+    bench.press(cx, "enter");
+    assert_eq!(
+        bench.text(cx),
+        format!("{start}addresses a2 ON a2.id = o.ship_id")
+    );
+    bench.click(cx, "run");
+    bench.settle(cx);
+    assert_eq!(bench.values("SELECT * FROM joined"), [["Hue", "Hanoi"]]);
 }

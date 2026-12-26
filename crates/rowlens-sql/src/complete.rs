@@ -8,6 +8,9 @@
 
 use std::ops::Range;
 
+mod joins;
+pub use joins::{ForeignKeyColumn, ForeignKeyMeta};
+
 use crate::Dialect;
 use crate::lexer::{Lexer, Token, TokenKind};
 
@@ -17,6 +20,8 @@ pub struct Catalog {
     /// Schema that unqualified names resolve to.
     pub default_schema: Option<String>,
     pub schemas: Vec<SchemaMeta>,
+    /// Foreign keys declared in the loaded schemas.
+    pub foreign_keys: Vec<ForeignKeyMeta>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -127,6 +132,8 @@ pub enum Lookup<'a> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ItemKind {
+    /// A related table with its condition, or a whole condition after `ON`.
+    Join,
     Column,
     Alias,
     Table,
@@ -227,6 +234,17 @@ pub fn complete_in(
         out.qualified(&qualifier, &refs, &ctes);
         Context::Qualified
     } else if expects_table(sql, &before) {
+        let next = words.iter().find(|t| t.range.end > offset);
+        if joins::takes_whole_join(sql, &before, next) {
+            // Without the name being typed.
+            let others: Vec<&Token> = words
+                .iter()
+                .copied()
+                .filter(|t| t.range.end <= prefix_start || t.range.start >= offset)
+                .collect();
+            let taken = joins::taken_names(sql, &others, &ctes);
+            out.related_tables(&joins::joinable(sql, &before, &ctes), &taken, &ctes);
+        }
         out.tables_of_default();
         out.schemas();
         for cte in &ctes {
@@ -238,6 +256,9 @@ pub fn complete_in(
         }
         Context::Table
     } else {
+        if let Some((new, earlier)) = joins::joined(sql, &before, &ctes) {
+            out.join_conditions(&new, &earlier);
+        }
         for r in &refs {
             out.columns_of_ref(r);
         }
@@ -362,6 +383,8 @@ struct TableRef {
     schema: Option<String>,
     name: String,
     alias: Option<String>,
+    /// Whether the name other clauses use (alias, else name) is quoted.
+    quoted: bool,
 }
 
 /// Words that end a table reference instead of naming an alias.
@@ -463,6 +486,7 @@ fn table_refs(sql: &str, words: &[&Token]) -> Vec<TableRef> {
                 break;
             }
             let mut alias = None;
+            let mut quoted = words[j - 1].kind == TokenKind::QuotedIdent;
             if words.get(j).is_some_and(|w| w.is_word(sql, "AS")) {
                 j += 1;
             }
@@ -472,6 +496,7 @@ fn table_refs(sql: &str, words: &[&Token]) -> Vec<TableRef> {
                 && starter != "INTO"
             {
                 alias = Some(name);
+                quoted = w.kind == TokenKind::QuotedIdent;
                 j += 1;
             }
             let (schema, name) = match parts.as_slice() {
@@ -483,6 +508,7 @@ fn table_refs(sql: &str, words: &[&Token]) -> Vec<TableRef> {
                 schema,
                 name,
                 alias,
+                quoted,
             });
             if starter == "FROM" && is_punct(sql, words.get(j), ",") {
                 j += 1;
@@ -738,14 +764,7 @@ impl Builder<'_> {
 
     fn keywords(&mut self, prefix: &str) {
         let lower = !prefix.is_empty() && !prefix.chars().any(|c| c.is_uppercase());
-        let extra: &[&str] = match self.dialect {
-            Dialect::Postgres => PG_KEYWORDS,
-            Dialect::MySql => MYSQL_KEYWORDS,
-            Dialect::Sqlite => SQLITE_KEYWORDS,
-            Dialect::SqlServer => MSSQL_KEYWORDS,
-            Dialect::Generic => &[],
-        };
-        for k in KEYWORDS.iter().chain(extra) {
+        for k in KEYWORDS.iter().chain(dialect_keywords(self.dialect)) {
             let text = if lower {
                 k.to_lowercase()
             } else {
@@ -766,14 +785,15 @@ fn rank(items: Vec<Item>, prefix: &str, context: Context) -> Vec<Item> {
     let needle = prefix.to_lowercase();
     let kind_rank = |k: ItemKind| -> u8 {
         match (context, k) {
-            (_, ItemKind::Column) => 0,
-            (Context::Table, ItemKind::Table | ItemKind::View | ItemKind::Alias) => 0,
-            (_, ItemKind::Alias) => 1,
-            (_, ItemKind::Table | ItemKind::View) => 2,
-            (Context::Table, ItemKind::Schema) => 1,
-            (_, ItemKind::Function) => 3,
-            (_, ItemKind::Keyword) => 4,
-            (_, ItemKind::Schema) => 5,
+            (_, ItemKind::Join) => 0,
+            (_, ItemKind::Column) => 1,
+            (Context::Table, ItemKind::Table | ItemKind::View | ItemKind::Alias) => 1,
+            (_, ItemKind::Alias) => 2,
+            (_, ItemKind::Table | ItemKind::View) => 3,
+            (Context::Table, ItemKind::Schema) => 2,
+            (_, ItemKind::Function) => 4,
+            (_, ItemKind::Keyword) => 5,
+            (_, ItemKind::Schema) => 6,
         }
     };
     let mut scored: Vec<(u8, u8, Item)> = items
@@ -784,8 +804,12 @@ fn rank(items: Vec<Item>, prefix: &str, context: Context) -> Vec<Item> {
         })
         .collect();
     scored.sort_by(|a, b| {
-        (a.0, a.1)
-            .cmp(&(b.0, b.1))
+        let by_match = (a.0, a.1).cmp(&(b.0, b.1));
+        // Joins come in their own order: nearest table first.
+        if a.2.kind == ItemKind::Join && b.2.kind == ItemKind::Join {
+            return by_match;
+        }
+        by_match
             .then_with(|| a.2.label.len().cmp(&b.2.label.len()))
             .then_with(|| a.2.label.to_lowercase().cmp(&b.2.label.to_lowercase()))
     });
@@ -795,7 +819,7 @@ fn rank(items: Vec<Item>, prefix: &str, context: Context) -> Vec<Item> {
     scored
         .into_iter()
         .map(|(_, _, item)| item)
-        .filter(|item| seen.insert((item.label.clone(), item.kind, item.detail.clone())))
+        .filter(|item| seen.insert((item.insert.clone(), item.kind, item.detail.clone())))
         .collect()
 }
 
@@ -839,6 +863,24 @@ pub fn quote_if_needed(name: &str, dialect: Dialect) -> String {
     let q = if dialect == Dialect::MySql { '`' } else { '"' };
     let escaped = name.replace(q, &format!("{q}{q}"));
     format!("{q}{escaped}{q}")
+}
+
+fn dialect_keywords(dialect: Dialect) -> &'static [&'static str] {
+    match dialect {
+        Dialect::Postgres => PG_KEYWORDS,
+        Dialect::MySql => MYSQL_KEYWORDS,
+        Dialect::Sqlite => SQLITE_KEYWORDS,
+        Dialect::SqlServer => MSSQL_KEYWORDS,
+        Dialect::Generic => &[],
+    }
+}
+
+/// Whether `word` means something in SQL, reserved or not.
+fn is_keyword(word: &str, dialect: Dialect) -> bool {
+    [RESERVED, CLAUSE_WORDS, KEYWORDS, dialect_keywords(dialect)]
+        .into_iter()
+        .flatten()
+        .any(|k| k.eq_ignore_ascii_case(word))
 }
 
 /// Words that cannot be used as bare identifiers in common dialects.
@@ -1257,6 +1299,7 @@ mod tests {
                     }]),
                 },
             ],
+            ..Default::default()
         }
     }
 

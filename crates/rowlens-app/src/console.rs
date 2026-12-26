@@ -224,6 +224,8 @@ impl ConsoleTab {
                 .lsp_mut()
                 .code_action_providers
                 .push(Rc::new(SqlCodeActions::new(completion.clone())));
+            // Room for a table and its join condition.
+            editor.lsp_mut().completion_menu.max_width = px(480.);
             // Paint the characters that actually matched (matching is not
             // only by prefix).
             editor.lsp_mut().set_completion_highlighter(Rc::new(
@@ -745,6 +747,27 @@ impl ConsoleTab {
     /// Whether this console was opened for `table_key` in `database`.
     pub fn opened_for(&self, database: Option<&str>, table_key: &str, cx: &App) -> bool {
         self.table.as_deref() == Some(table_key) && self.uses_database(database, cx)
+    }
+
+    /// Tables the suggestions know, for tests that wait for them.
+    #[cfg(test)]
+    pub fn known_tables(&self, cx: &App) -> usize {
+        let catalog = self.completion.borrow().metadata.read(cx).catalog();
+        let tables = catalog.schemas.iter().filter_map(|s| s.tables.as_ref());
+        tables.map(Vec::len).sum()
+    }
+
+    /// `(label, detail)` of the open suggestion list.
+    #[cfg(test)]
+    pub fn suggestions(&self, cx: &App) -> Vec<(String, String)> {
+        let menu = self.editor.read(cx).completion_menu_state();
+        if !menu.open {
+            return Vec::new();
+        }
+        menu.items
+            .iter()
+            .map(|i| (i.label.clone(), i.detail.clone().unwrap_or_default()))
+            .collect()
     }
 
     /// Whether any statement output is shown.

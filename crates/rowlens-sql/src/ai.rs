@@ -653,6 +653,7 @@ mod tests {
                     }],
                 }]),
             }],
+            ..Default::default()
         };
         let ctx = build_schema_context(&cat, 10);
         assert!(ctx.contains("public.users (id: int4)"));
@@ -703,6 +704,7 @@ mod tests {
                     tables: None,
                 },
             ],
+            ..Default::default()
         }
     }
 

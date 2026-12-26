@@ -451,6 +451,7 @@ mod tests {
                     },
                 ]),
             }],
+            ..Default::default()
         }
     }
 
@@ -674,6 +675,7 @@ mod tests {
                     }]),
                 },
             ],
+            ..Default::default()
         };
         let d = inspect(
             "SELECT email FROM users",

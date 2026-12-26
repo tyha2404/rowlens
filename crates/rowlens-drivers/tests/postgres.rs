@@ -726,3 +726,27 @@ async fn dashboard_queries_and_scoped_lock_waits() {
     run(&*blocker, "DROP TABLE dash_lock_t", 10).await.unwrap();
     assert!(not_granted >= 1, "the waiting lock is missing from {sql}");
 }
+
+#[tokio::test]
+async fn join_suggestions_run() {
+    let Some(conn) = connect().await else { return };
+    check_join_suggestions(&*conn, "jpg_run").await;
+}
+
+#[tokio::test]
+async fn join_conditions_run() {
+    let Some(conn) = connect().await else { return };
+    check_join_conditions(&*conn, "jcond").await;
+}
+
+#[tokio::test]
+async fn join_suggestions_run_on_a_complex_schema() {
+    let Some(conn) = connect().await else { return };
+    check_joins_of_a_complex_schema(&*conn, "jx").await;
+}
+
+#[tokio::test]
+async fn join_suggestions_cross_schemas() {
+    let Some(conn) = connect().await else { return };
+    check_joins_across_schemas(&*conn, "jcs").await;
+}

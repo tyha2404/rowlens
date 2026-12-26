@@ -361,6 +361,7 @@ mod tests {
                     tables: None,
                 },
             ],
+            ..Default::default()
         };
         assert_eq!(
             catalog_tables(&catalog),

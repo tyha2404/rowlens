@@ -272,7 +272,11 @@ Mức áp dụng của các timeout trong form:
 ## 7. Hỗ trợ viết SQL (SQL)
 
 - **SQL-01 Gợi ý code:** cột (kèm kiểu và khoá chính), alias, CTE, bảng, view, schema, hàm, từ khoá theo dialect, snippet.
-  Tối đa 300 mục. Tự bật khi gõ (tắt được) hoặc bằng `Ctrl+Space` / `Alt+Space`.
+  Tối đa 300 mục. Tự bật khi gõ (tắt được) hoặc bằng `Ctrl+Space` / `Alt+Space`. Theo khoá ngoại của các schema đã tải:
+  - Sau `JOIN`: bảng liên quan (cả hai chiều) đứng đầu, bảng gần con trỏ trước; chọn thì chèn bảng, alias và `ON` đầy đủ.
+    Alias là chữ cái đầu mỗi từ, thêm số nếu trùng hoặc là từ khoá. Không có sau `CROSS JOIN` và `NATURAL JOIN`.
+  - Ngay sau `ON`: điều kiện nối hoàn chỉnh đứng đầu.
+  - Chỉ xét các bảng cùng mệnh đề `FROM` và trước con trỏ; với `FROM a, b JOIN` thì chỉ xét `b`. Không đoán quan hệ theo tên cột, không gợi ý `USING`.
 - **SQL-02 Snippet:** có sẵn `sel`, `ins`, `upd`, `join`. `snippets.toml` thêm hoặc ghi đè, đọc một lần mỗi lần mở ứng dụng.
 - **SQL-03 Kiểm tra khi gõ** (300 ms sau khi ngừng gõ):
 
@@ -652,7 +656,7 @@ Các lỗi khác tìm thấy và sửa trong lúc kiểm thử:
 Những mục sau **chưa có**, dù một số được nêu trong roadmap:
 
 - DuckDB, ClickHouse; `mongodb+srv://`; đăng nhập Windows cho SQL Server; trình duyệt document/key riêng cho MongoDB và Redis.
-- EXPLAIN cho SQL Server; gợi ý điều kiện JOIN; đi tới định nghĩa.
+- EXPLAIN cho SQL Server; đi tới định nghĩa.
 - Sửa schema trên ER diagram; xuất sơ đồ PNG hoặc PDF.
 - Thiết kế báo cáo, biểu đồ từ kết quả truy vấn; quản lý user và quyền; VACUUM và bảo trì.
 - Đổi tên hoặc TRUNCATE từ Explorer; tạo và xoá database hoặc schema.

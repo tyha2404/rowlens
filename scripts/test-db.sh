@@ -83,7 +83,9 @@ case "${1:-up}" in
       docker run -d -q --rm --name "$MSSQL" -p 14334:1433 \
         -e ACCEPT_EULA=Y -e "MSSQL_SA_PASSWORD=$MSSQL_PASSWORD" "$image" >/dev/null
     fi
-    until docker logs "$MSSQL" 2>&1 | grep -q "ready for client connections"; do sleep 1; done
+    # Not grep -q: it stops reading early, and pipefail then turns a long log
+    # into a failure that never ends.
+    until docker logs "$MSSQL" 2>&1 | grep "ready for client connections" >/dev/null; do sleep 1; done
     echo "export ROWLENS_TEST_MSSQL_URL=$MSSQL_URL"
     ;;
   nosql)
