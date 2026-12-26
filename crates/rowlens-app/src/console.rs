@@ -12,13 +12,15 @@ use std::time::{Duration, Instant};
 
 use futures::StreamExt as _;
 use gpui_kit::assets::IconName;
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::resizable::{resizable_panel, v_resizable};
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, StyledExt as _,
-    WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, WindowExt as _, h_flex,
+    v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -120,6 +122,8 @@ struct Running {
 const TX_HEARTBEAT: Duration = Duration::from_secs(5);
 /// How long a cancel may take before the toolbar offers Force stop.
 const FORCE_STOP_AFTER: Duration = Duration::from_secs(3);
+/// Room for the icon-only Cancel button of a data view.
+const CANCEL_SLOT: Pixels = px(28.);
 
 pub struct ConsoleTab {
     pub title: SharedString,
@@ -137,6 +141,8 @@ pub struct ConsoleTab {
     pub kind_hint: Option<DriverKind>,
     /// A restored data view not loaded yet (it waits for its connection).
     awaiting_reload: bool,
+    /// The tab's connection is being opened right now.
+    connecting: bool,
     editor: Entity<EditorState>,
     results: Entity<ResultsPanel>,
     /// Data source this console talks to (password included, memory only).
@@ -329,6 +335,7 @@ impl ConsoleTab {
             slot_id: None,
             kind_hint: None,
             awaiting_reload: false,
+            connecting: false,
             editor,
             results,
             source: None,
@@ -552,6 +559,49 @@ impl ConsoleTab {
         self.connection.as_deref() == Some(identity)
     }
 
+    /// The workspace says when the tab's connection starts or stops opening.
+    pub fn set_connecting(&mut self, connecting: bool, cx: &mut Context<Self>) {
+        if self.connecting != connecting {
+            self.connecting = connecting;
+            cx.notify();
+        }
+    }
+
+    /// What a data view shows before its first rows, or `None` once the
+    /// results pane has something to say.
+    fn render_waiting(&self, cx: &App) -> Option<AnyElement> {
+        if self.has_results(cx) {
+            return None;
+        }
+        let loading = self.connecting || self.running.is_some();
+        let text = if self.connecting {
+            "Connecting…"
+        } else if loading {
+            "Loading rows…"
+        } else if self.source.is_none() {
+            "Not connected. Connect in the Explorer to load this table."
+        } else {
+            return None;
+        };
+        let line = div()
+            .px_3()
+            .py_2()
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            .child(text);
+        Some(
+            v_flex()
+                .id("table-waiting")
+                .size_full()
+                .child(line)
+                .when(loading, |this| {
+                    this.child(crate::results::render_grid_skeleton(cx))
+                })
+                .test_support()
+                .into_any_element(),
+        )
+    }
+
     /// Remember the connection the results come from (saved with the tab).
     fn stamp_connection(&mut self, cx: &mut Context<Self>) {
         let Some(source) = &self.source else {
@@ -618,6 +668,11 @@ impl ConsoleTab {
 
     pub fn in_transaction(&self) -> bool {
         self.in_transaction
+    }
+
+    #[cfg(test)]
+    pub fn selected_grid_cell(&self, cx: &App) -> Option<(usize, usize)> {
+        self.results.read(cx).first_selected_cell(cx)
     }
 
     /// Staged, unsaved grid edits in this console's results.
@@ -904,7 +959,6 @@ impl ConsoleTab {
         } else {
             rowlens_sql::partial_selection_warnings(&text, selection.clone(), dialect)
                 .into_iter()
-                .map(|w| format!("• {w}"))
                 .collect()
         };
         let statements = if selection.is_empty() {
@@ -1423,10 +1477,20 @@ impl ConsoleTab {
         let mut dangerous = !warnings.is_empty();
         let mut implicit_commit_warned = false;
         let mut implicit_commits = 0;
+        // One statement is shown in full by the question; with several, each
+        // line has to say which statement it is about.
+        let single = statements.len() == 1;
+        let about = |line: String, sql: &str| {
+            if single {
+                line
+            } else {
+                format!("{line}:  {}", one_line(sql, 70))
+            }
+        };
         for s in statements {
             let analysis = self.analyze(&s.text);
             if let Some(reason) = analysis.danger.as_ref().filter(|_| confirm_dangerous) {
-                warnings.push(format!("• {reason}:  {}", one_line(&s.text, 70)));
+                warnings.push(about(reason.to_string(), &s.text));
                 dangerous = true;
             }
             if analysis.modifies {
@@ -1441,15 +1505,16 @@ impl ConsoleTab {
                     // expects to be able to roll back become final.
                     implicit_commit_warned = true;
                     dangerous = true;
-                    warnings.push(format!(
-                        "• The open transaction is COMMITTED first: its uncommitted changes \
-                         become final and Rollback can no longer undo them  ({})",
-                        one_line(&s.text, 50)
+                    warnings.push(about(
+                        "The open transaction is COMMITTED first: its uncommitted changes \
+                         become final and Rollback can no longer undo them"
+                            .into(),
+                        &s.text,
                     ));
                 } else if production || self.tx_mode == TxMode::Manual {
-                    warnings.push(format!(
-                        "• MySQL commits this immediately; Rollback cannot undo it:  {}",
-                        one_line(&s.text, 70)
+                    warnings.push(about(
+                        "MySQL commits this immediately; Rollback cannot undo it".into(),
+                        &s.text,
                     ));
                 }
             }
@@ -1463,28 +1528,26 @@ impl ConsoleTab {
             });
         }
         if production && writes > 0 {
-            warnings.push(format!(
-                "• {} will modify a PRODUCTION database.",
-                crate::results::plural(writes, "statement")
-            ));
-            if implicit_commits > 0 {
-                warnings
-                    .push("• MySQL commits DDL at once: Rollback will not undo this run.".into());
-            } else if self.command_style().is_some() {
-                warnings.push("• Each command applies at once and cannot be rolled back.".into());
-            } else if self.tx_mode == TxMode::Manual {
-                warnings.push(
-                    "• They run in a transaction: check the result, then Commit to keep \
-                     or Rollback to undo."
-                        .into(),
-                );
-            } else {
-                warnings.push(
-                    "• Tx: Auto commits each statement at once; switch to Tx: Manual to \
-                     be able to roll back."
-                        .into(),
-                );
+            if !single {
+                warnings.push(format!(
+                    "{} will modify a PRODUCTION database.",
+                    crate::results::plural(writes, "statement")
+                ));
             }
+            warnings.push(
+                if implicit_commits > 0 {
+                    "MySQL commits DDL at once: Rollback will not undo this run."
+                } else if self.command_style().is_some() {
+                    "Each command applies at once and cannot be rolled back."
+                } else if self.tx_mode == TxMode::Manual {
+                    "It runs in a transaction: check the result, then Commit to keep it or \
+                     Rollback to undo it."
+                } else {
+                    "Tx: Auto commits each statement at once; switch to Tx: Manual to be able \
+                     to roll back."
+                }
+                .into(),
+            );
         }
         if warnings.is_empty() {
             return self.execute(plan, window, cx);
@@ -1505,7 +1568,7 @@ impl ConsoleTab {
                     .count_then_confirm(plan, warnings, counts, production, dangerous, window, cx);
             }
         }
-        self.confirm_and_execute(plan, warnings, production, dangerous, window, cx);
+        self.confirm_and_execute(plan, None, warnings, production, dangerous, window, cx);
     }
 
     /// Count the rows the writes will touch, add the numbers to the
@@ -1523,7 +1586,8 @@ impl ConsoleTab {
         cx: &mut Context<Self>,
     ) {
         let Some(source) = self.source.clone() else {
-            return self.confirm_and_execute(plan, warnings, production, dangerous, window, cx);
+            return self
+                .confirm_and_execute(plan, None, warnings, production, dangerous, window, cx);
         };
         if self.counting {
             return;
@@ -1533,33 +1597,51 @@ impl ConsoleTab {
             r.info("Counting the rows that will change…", cx)
         });
         cx.spawn_in(window, async move |this, cx| {
-            let lines = match ensure_session(&this, &source, cx).await {
+            let counts = match ensure_session(&this, &source, cx).await {
                 Ok(session) => count_rows(session, counts).await,
                 Err(e) => {
                     tracing::warn!("counting rows before a write: {e}");
-                    vec!["• Rows to change: unknown (could not connect to count them).".into()]
+                    vec![(Err("could not connect to count them".into()), String::new())]
                 }
             };
             this.update_in(cx, |this, window, cx| {
                 this.counting = false;
                 // Numbers first: they are what the user is deciding on.
+                let (headline, lines) = describe_counts(&counts);
                 warnings.splice(0..0, lines);
-                this.confirm_and_execute(plan, warnings, production, dangerous, window, cx);
+                this.confirm_and_execute(
+                    plan, headline, warnings, production, dangerous, window, cx,
+                );
             })
             .ok();
         })
         .detach();
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn confirm_and_execute(
         &mut self,
         plan: Vec<Planned>,
+        headline: Option<String>,
         warnings: Vec<String>,
         production: bool,
         dangerous: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let sql = match plan.as_slice() {
+            [only] => Some(only.sql.trim().to_owned()),
+            _ => None,
+        };
+        // A list is easier to scan with bullets; a single line needs none.
+        let message = match warnings.as_slice() {
+            [only] => only.clone(),
+            lines => lines
+                .iter()
+                .map(|l| format!("• {l}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        };
         // Production and destructive: an Enter out of habit must not be
         // enough, so the connection name has to be typed.
         if production && dangerous {
@@ -1571,8 +1653,9 @@ impl ConsoleTab {
             let this = cx.entity().downgrade();
             let spec = crate::confirm::TypedConfirm {
                 title: "Destructive statement on PRODUCTION".into(),
-                message: warnings.join("\n"),
-                sql: None,
+                headline,
+                message,
+                sql,
                 expected: name,
                 ok_label: "Run".into(),
             };
@@ -1589,14 +1672,20 @@ impl ConsoleTab {
         } else {
             "Run dangerous statements?"
         };
-        let description = warnings.join("\n");
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        let description = match headline {
+            Some(headline) => format!("{headline}\n{message}"),
+            None => message,
+        };
+        window.open_alert_dialog(cx, move |alert, _, cx| {
             let this = this.clone();
             let plan = plan.clone();
             alert
                 .ok_variant(ButtonVariant::Danger)
                 .title(title)
                 .description(description.clone())
+                .when_some(sql.clone(), |alert, sql| {
+                    alert.child(crate::confirm::sql_block(sql, cx))
+                })
                 .show_cancel(true)
                 .ok_text("Run")
                 .on_ok(move |_, window, cx| {
@@ -1825,16 +1914,10 @@ impl ConsoleTab {
         if production {
             let this = cx.entity().downgrade();
             let results = self.results.downgrade();
-            let preview = changes
-                .iter()
-                .take(8)
-                .map(|c| format!("• {}", one_line(&c.sql, 90)))
-                .collect::<Vec<_>>()
-                .join("\n");
-            let more = changes.len().saturating_sub(8);
+            let preview = crate::edit::question_sql(&changes);
             // Saved into the user's open transaction, or committed at once.
             let in_tx = self.in_transaction;
-            window.open_alert_dialog(cx, move |alert, _, _| {
+            window.open_alert_dialog(cx, move |alert, _, cx| {
                 let this = this.clone();
                 let results = results.clone();
                 let table = table.clone();
@@ -1843,19 +1926,12 @@ impl ConsoleTab {
                 alert
                     .ok_variant(ButtonVariant::Danger)
                     .title("Save changes on PRODUCTION?")
-                    .description({
-                        let list = if more > 0 {
-                            format!("{preview}\n… and {more} more")
-                        } else {
-                            preview.clone()
-                        };
-                        let note = if in_tx {
-                            "Saved inside the open transaction: Commit or Rollback decides."
-                        } else {
-                            "Committed at once."
-                        };
-                        format!("{list}\n\n{note}")
+                    .description(if in_tx {
+                        "Saved inside the open transaction: Commit or Rollback decides."
+                    } else {
+                        "Committed at once."
                     })
+                    .child(crate::confirm::sql_block(preview.clone(), cx))
                     .show_cancel(true)
                     .ok_text(if in_tx { "Save" } else { "Save & Commit" })
                     .on_ok(move |_, window, cx| {
@@ -1988,6 +2064,108 @@ impl ConsoleTab {
         self.results.update(cx, |r, cx| r.fail(error, location, cx));
     }
 
+    /// Cancel while something runs, then Force stop when the cancel does not
+    /// get through. A data view keeps room for the button: its boxes would
+    /// change width on every reload.
+    fn render_cancel(&self, data_view: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let Some(running) = &self.running else {
+            return data_view.then(|| div().w(CANCEL_SLOT).flex_shrink_0().into_any_element());
+        };
+        let button = match running.cancel_requested {
+            Some(at) if at.elapsed() >= FORCE_STOP_AFTER => Button::new("force-stop")
+                .cursor_pointer()
+                .small()
+                .danger()
+                .icon(IconName::Square)
+                .label("Force stop")
+                .tooltip(
+                    "The cancel did not get through: close this session and end it on the \
+                     server (an open transaction is rolled back)",
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.force_stop(window, cx)))
+                .into_any_element(),
+            requested => {
+                let cancelling = requested.is_some();
+                let button = Button::new("cancel")
+                    .cursor_pointer()
+                    .small()
+                    .icon(IconName::Square)
+                    .tooltip(if cancelling {
+                        "Cancelling…"
+                    } else {
+                        concat!("Cancel (", crate::primary_label!("."), ")")
+                    })
+                    .disabled(cancelling)
+                    .pointer_if(!cancelling)
+                    .on_click(cx.listener(|this, _, _, cx| this.cancel(cx)));
+                if data_view {
+                    div()
+                        .w(CANCEL_SLOT)
+                        .flex_shrink_0()
+                        .child(button)
+                        .into_any_element()
+                } else {
+                    button
+                        .label(if cancelling {
+                            "Cancelling…"
+                        } else {
+                            "Cancel"
+                        })
+                        .into_any_element()
+                }
+            }
+        };
+        Some(button)
+    }
+
+    /// What a data view offers besides its rows.
+    fn render_view_menu(&self, show_sql: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.entity().downgrade();
+        Button::new("view-more")
+            .cursor_pointer()
+            .small()
+            .ghost()
+            .icon(IconName::Ellipsis)
+            .tooltip("SQL and console")
+            .dropdown_menu(move |menu, _, _| {
+                let (sql, console) = (this.clone(), this.clone());
+                menu.item(PopupMenuItem::new("Show SQL").checked(show_sql).on_click(
+                    move |_, window, cx| {
+                        sql.update(cx, |this, cx| this.toggle_view_sql(window, cx))
+                            .ok();
+                    },
+                ))
+                .item(
+                    PopupMenuItem::new("Open query in a console").on_click(move |_, _, cx| {
+                        console.update(cx, |this, cx| this.view_to_console(cx)).ok();
+                    }),
+                )
+            })
+    }
+
+    /// Show or hide the query behind a data view.
+    fn toggle_view_sql(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = self.table_view.as_mut() else {
+            return;
+        };
+        view.show_sql = !view.show_sql;
+        if view.show_sql {
+            self.sync_table_sql_editor(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Write an own query from a data view, in a new console.
+    fn view_to_console(&mut self, cx: &mut Context<Self>) {
+        if let Some(sql) = self.effective_table_sql(cx) {
+            cx.emit(ConsoleEvent::OpenInConsole {
+                sql,
+                database: self.database.clone(),
+                binding: self.binding(),
+            });
+        }
+    }
+
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let connected = self.source.is_some();
         let running = self.running.is_some();
@@ -1999,6 +2177,10 @@ impl ConsoleTab {
 
         let view = self.table_view.as_ref();
         let show_sql = view.is_some_and(|v| v.show_sql);
+        let production = self
+            .source
+            .as_ref()
+            .is_some_and(|s| s.environment == Environment::Production);
         h_flex()
             .gap_1()
             // Wrap instead of pushing Commit / Rollback off a narrow window.
@@ -2007,6 +2189,11 @@ impl ConsoleTab {
             .py_1()
             .border_b_1()
             .border_color(cx.theme().border)
+            // Production is seen where the user looks before pressing Run.
+            .when(production, |this| {
+                let color = cx.theme().danger;
+                this.bg(color.opacity(0.08)).border_color(color)
+            })
             .when_some(view, |this, v| {
                 // Data view: the table keeps its database; filter and sort.
                 let database = self
@@ -2162,46 +2349,6 @@ impl ConsoleTab {
                         .on_click(cx.listener(|this, _, window, cx| this.run_script(window, cx))),
                 )
             })
-            .map(|this| {
-                let cancelling = self.running.as_ref().and_then(|r| r.cancel_requested);
-                match cancelling {
-                    Some(at) if at.elapsed() >= FORCE_STOP_AFTER => this.child(
-                        Button::new("force-stop")
-                            .cursor_pointer()
-                            .small()
-                            .danger()
-                            .icon(IconName::Square)
-                            .label("Force stop")
-                            .tooltip(
-                                "The cancel did not get through: close this session and end \
-                                 it on the server (an open transaction is rolled back)",
-                            )
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.force_stop(window, cx)),
-                            ),
-                    ),
-                    Some(_) => this.child(
-                        Button::new("cancel")
-                            .cursor_pointer()
-                            .small()
-                            .icon(IconName::Square)
-                            .label("Cancelling…")
-                            .disabled(true)
-                            .pointer_if(!true),
-                    ),
-                    None => this.child(
-                        Button::new("cancel")
-                            .cursor_pointer()
-                            .small()
-                            .icon(IconName::Square)
-                            .label("Cancel")
-                            .tooltip(concat!("Cancel (", crate::primary_label!("."), ")"))
-                            .disabled(!running)
-                            .pointer_if(running)
-                            .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
-                    ),
-                }
-            })
             .when(sql_tools, |this| {
                 this.child(div().w_px().h_4().mx_2().bg(cx.theme().border))
             })
@@ -2225,83 +2372,41 @@ impl ConsoleTab {
                         })),
                 )
             })
-            // A data view in auto-commit has nothing to commit: keep room for
-            // the condition boxes.
-            .when(
-                sql_tools && (view.is_none() || manual || self.in_transaction),
-                |this| {
-                    this.child(
-                        Button::new("commit")
-                            .cursor_pointer()
-                            .small()
-                            .ghost()
-                            .icon(IconName::Check)
-                            .label("Commit")
-                            .tooltip(concat!("Commit (", crate::primary_label!("Alt+Enter"), ")"))
-                            .disabled(!self.in_transaction || running)
-                            .pointer_if(!(!self.in_transaction || running))
-                            .on_click(cx.listener(|this, _, window, cx| this.commit(window, cx))),
-                    )
-                    .child(
-                        Button::new("rollback")
-                            .cursor_pointer()
-                            .small()
-                            .ghost()
-                            .icon(IconName::Undo2)
-                            .label("Rollback")
-                            .tooltip(concat!(
-                                "Rollback (",
-                                crate::primary_label!("Alt+Backspace"),
-                                ")"
-                            ))
-                            .disabled(!self.in_transaction || running)
-                            .pointer_if(!(!self.in_transaction || running))
-                            .on_click(cx.listener(|this, _, window, cx| this.rollback(window, cx))),
-                    )
-                },
-            )
+            // Nothing to commit or roll back outside a transaction.
+            .when(sql_tools && self.in_transaction, |this| {
+                this.child(
+                    Button::new("commit")
+                        .cursor_pointer()
+                        .small()
+                        .ghost()
+                        .icon(IconName::Check)
+                        .label("Commit")
+                        .tooltip(concat!("Commit (", crate::primary_label!("Alt+Enter"), ")"))
+                        .disabled(running)
+                        .pointer_if(!running)
+                        .on_click(cx.listener(|this, _, window, cx| this.commit(window, cx))),
+                )
+                .child(
+                    Button::new("rollback")
+                        .cursor_pointer()
+                        .small()
+                        .ghost()
+                        .icon(IconName::Undo2)
+                        .label("Rollback")
+                        .tooltip(concat!(
+                            "Rollback (",
+                            crate::primary_label!("Alt+Backspace"),
+                            ")"
+                        ))
+                        .disabled(running)
+                        .pointer_if(!running)
+                        .on_click(cx.listener(|this, _, window, cx| this.rollback(window, cx))),
+                )
+            })
+            // Last, so the buttons before it do not move when a run starts.
+            .children(self.render_cancel(view.is_some(), cx))
             .when(view.is_some(), |this| {
-                this.child(div().w_px().h_4().mx_2().bg(cx.theme().border))
-                    .child(
-                        Button::new("show-sql")
-                            .cursor_pointer()
-                            .small()
-                            .ghost()
-                            .icon(IconName::Code)
-                            .label("SQL")
-                            .selected(show_sql)
-                            .tooltip("Show the query behind this view")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                let now_shown = if let Some(v) = this.table_view.as_mut() {
-                                    v.show_sql = !v.show_sql;
-                                    v.show_sql
-                                } else {
-                                    false
-                                };
-                                if now_shown {
-                                    this.sync_table_sql_editor(window, cx);
-                                }
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("open-in-console")
-                            .cursor_pointer()
-                            .small()
-                            .ghost()
-                            .icon(IconName::SquareTerminal)
-                            .label("To console")
-                            .tooltip("Write your own query from this view in a new console")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(sql) = this.effective_table_sql(cx) {
-                                    cx.emit(ConsoleEvent::OpenInConsole {
-                                        sql,
-                                        database: this.database.clone(),
-                                        binding: this.binding(),
-                                    });
-                                }
-                            })),
-                    )
+                this.child(self.render_view_menu(show_sql, cx))
             })
             .when(self.in_transaction, |this| {
                 let age = self.tx_since.map(|t| t.elapsed()).unwrap_or_default();
@@ -2312,6 +2417,7 @@ impl ConsoleTab {
                 } else {
                     cx.theme().warning
                 };
+                let text = crate::contrast::text(color, cx);
                 this.child(
                     div()
                         .id("tx-open")
@@ -2322,7 +2428,7 @@ impl ConsoleTab {
                         .border_color(color)
                         .text_xs()
                         .font_semibold()
-                        .text_color(color)
+                        .text_color(text)
                         .min_w_0()
                         .truncate()
                         .child(format!("TRANSACTION OPEN · {}", format_age(age)))
@@ -2361,7 +2467,12 @@ impl Render for ConsoleTab {
                             .child(Editor::new(&self.editor).bordered(false).h_full()),
                     )
                 })
-                .child(div().flex_1().min_h_0().child(self.results.clone()))
+                .child(
+                    div().flex_1().min_h_0().child(
+                        self.render_waiting(cx)
+                            .unwrap_or_else(|| self.results.clone().into_any_element()),
+                    ),
+                )
                 .into_any_element();
         }
         v_flex()
@@ -2387,9 +2498,12 @@ impl Render for ConsoleTab {
 /// How long a pre-write row count may take before the dialog opens without it.
 const COUNT_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Run each `SELECT count(*)` and describe the result, one line per write.
-async fn count_rows(session: Arc<dyn Connection>, counts: Vec<(String, String)>) -> Vec<String> {
-    let mut lines = Vec::with_capacity(counts.len());
+/// The rows one write will change, or why that is not known, and the write.
+type RowCount = (Result<u64, String>, String);
+
+/// Run each `SELECT count(*)`.
+async fn count_rows(session: Arc<dyn Connection>, counts: Vec<(String, String)>) -> Vec<RowCount> {
+    let mut out = Vec::with_capacity(counts.len());
     for (sql, label) in counts {
         let conn = session.clone();
         let read = runtime::run(async move {
@@ -2409,27 +2523,41 @@ async fn count_rows(session: Arc<dyn Connection>, counts: Vec<(String, String)>)
             Ok(Some((_, rows))) => rows
                 .first()
                 .and_then(|r| r.first())
-                .map(|v| v.display().into_owned()),
-            Ok(None) => {
-                lines.push(format!(
-                    "• Rows to change: unknown (counting took over {}s):  {label}",
-                    COUNT_TIMEOUT.as_secs()
-                ));
-                continue;
-            }
+                .and_then(|v| v.display().parse().ok())
+                .ok_or_else(|| "the count failed".to_owned()),
+            Ok(None) => Err(format!("counting took over {}s", COUNT_TIMEOUT.as_secs())),
             Err(e) => {
                 tracing::warn!("counting rows before a write: {e}");
-                None
+                Err("the count failed".to_owned())
             }
         };
-        lines.push(match n {
-            // `n` is the count as text: "1 row" only for exactly "1".
-            Some(n) if n == "1" => format!("• Will change 1 row:  {label}"),
-            Some(n) => format!("• Will change {n} rows:  {label}"),
-            None => format!("• Rows to change: unknown (the count failed):  {label}"),
-        });
+        out.push((n, label));
     }
-    lines
+    out
+}
+
+/// The headline of the question and, for several writes, a line for each.
+fn describe_counts(counts: &[RowCount]) -> (Option<String>, Vec<String>) {
+    let rows = |n: u64| crate::results::plural(n, "row");
+    if let [(count, _)] = counts {
+        let headline = match count {
+            Ok(n) => format!("Will change {}", rows(*n)),
+            Err(why) => format!("Rows to change: unknown ({why})"),
+        };
+        return (Some(headline), Vec::new());
+    }
+    let total: Result<u64, _> = counts.iter().map(|(n, _)| n.clone()).sum();
+    let headline = total
+        .ok()
+        .map(|n| format!("Will change {} in total", rows(n)));
+    let lines = counts
+        .iter()
+        .map(|(count, label)| match count {
+            Ok(n) => format!("Will change {}:  {label}", rows(*n)),
+            Err(why) => format!("Rows to change: unknown ({why}):  {label}"),
+        })
+        .collect();
+    (headline, lines)
 }
 
 /// A clause box of the data view: the keyword stays visible in front of
@@ -3284,13 +3412,33 @@ mod tests {
             (target.count_sql().unwrap(), "x".to_owned())
         });
         assert_eq!(
-            futures::executor::block_on(super::count_rows(conn, counts.into())),
-            [
-                "• Will change 2 rows:  x",
-                "• Will change 1 row:  x",
-                "• Rows to change: unknown (the count failed):  x",
-            ]
+            super::describe_counts(&futures::executor::block_on(super::count_rows(
+                conn,
+                counts.into()
+            ))),
+            (
+                None,
+                vec![
+                    "Will change 2 rows:  x".to_owned(),
+                    "Will change 1 row:  x".to_owned(),
+                    "Rows to change: unknown (the count failed):  x".to_owned(),
+                ]
+            )
         );
+    }
+
+    /// SAFE-03: one write is a headline; several get a total and a line each.
+    #[test]
+    fn row_counts_lead_the_question() {
+        let one = [(Ok(20000), "x".to_owned())];
+        assert_eq!(
+            super::describe_counts(&one),
+            (Some("Will change 20,000 rows".to_owned()), Vec::new())
+        );
+        let two = [(Ok(2), "x".to_owned()), (Ok(1), "y".to_owned())];
+        let (headline, lines) = super::describe_counts(&two);
+        assert_eq!(headline.as_deref(), Some("Will change 3 rows in total"));
+        assert_eq!(lines, ["Will change 2 rows:  x", "Will change 1 row:  y"]);
     }
 
     #[test]

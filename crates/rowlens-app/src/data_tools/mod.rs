@@ -14,6 +14,8 @@ mod schema_compare;
 mod sql_diff;
 mod transfer;
 
+pub use logic::group_digits;
+
 use std::sync::Arc;
 
 use futures::StreamExt as _;

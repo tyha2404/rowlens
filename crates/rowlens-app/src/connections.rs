@@ -37,6 +37,12 @@ impl Connections {
         }
     }
 
+    /// Read the file again, after the user repaired it.
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        *self = Self::load();
+        cx.notify();
+    }
+
     pub fn list(&self) -> Vec<&ConnectionConfig> {
         self.store.list()
     }
@@ -56,6 +62,10 @@ impl Connections {
         config: ConnectionConfig,
         cx: &mut Context<Self>,
     ) -> Result<String, String> {
+        if self.load_error.is_some() {
+            // Do not list a connection that is not in the file.
+            return Err(rowlens_config::StoreError::Unreadable.to_string());
+        }
         let password = config.password.clone();
         let ssh_secret = config.ssh.as_ref().and_then(|s| s.secret.clone());
         let has_ssh = config.ssh.is_some();
@@ -322,7 +332,7 @@ pub fn environment_badge(env: Environment) -> Option<&'static str> {
 }
 
 /// Width of [`environment_tag`].
-pub const ENVIRONMENT_TAG_WIDTH: f32 = 26.;
+pub const ENVIRONMENT_TAG_WIDTH: f32 = 38.;
 
 /// The `DEV` / `STG` / `PROD` badge shown in the explorer and consoles.
 /// Fixed width, so badges line up in a column whatever the label.
@@ -337,10 +347,10 @@ pub fn environment_tag(env: Environment, cx: &App) -> Option<gpui::Div> {
             .justify_center()
             .rounded_sm()
             .bg(color.opacity(0.15))
-            .text_size(gpui::px(8.))
-            .line_height(gpui::px(12.))
+            .text_size(gpui::px(10.))
+            .line_height(gpui::px(14.))
             .font_weight(gpui::FontWeight::SEMIBOLD)
-            .text_color(color)
+            .text_color(crate::contrast::text_on_tint(color, 0.15, cx))
             .child(label),
     )
 }

@@ -117,11 +117,12 @@ PostgreSQL hoặc MySQL thường.
 ### 3.1 Form kết nối
 
 - **CONN-01** Mọi loại đều có: URL kèm nút "Fill form", tên, loại, database (là file với SQLite, là số với
-  Redis), môi trường (Development, Staging, Production), nhóm, read-only.
+  Redis), môi trường (Development, Staging, Production), nhóm, read-only. SQLite có nút **Browse…** để chọn file; đường dẫn gõ tay
+  được bắt đầu bằng `~/`.
 - **CONN-02** Loại qua mạng có thêm: host, cổng, user, mật khẩu, "Remember password", SSL mode, chứng chỉ CA,
   SSH tunnel. Timeout chỉ hiện khi driver áp dụng được (bảng ở 3.2). PostgreSQL có thêm idle transaction timeout và "Show all databases".
 - **CONN-03** Mặc định: nhớ mật khẩu bật, read-only tắt, hiện mọi database bật.
-- **CONN-04** Chọn loại sẽ điền sẵn cổng và SSL mode, và gợi ý user cùng database.
+- **CONN-04** Chọn loại sẽ điền sẵn cổng và SSL mode, và gợi ý user, database cùng ví dụ URL của loại đó.
 - **CONN-05** Kiểm tra trước khi lưu:
   - phải có host (hoặc file với SQLite); cổng và timeout phải là số nguyên;
   - file CA phải tồn tại khi dùng `verify-ca` hoặc `verify-full`;
@@ -224,7 +225,8 @@ Mức áp dụng của các timeout trong form:
 - **EXP-08** Drop áp dụng cho bảng, view và materialized view. Hộp thoại hiện SQL và bắt gõ đúng tên đối tượng ở mọi
   môi trường; bị chặn trên kết nối read-only.
 - **EXP-09** Có trạng thái rỗng (kèm nút tạo và nhập kết nối), đang tải, lỗi và không có kết quả tìm kiếm. Chấm xanh là
-  đã kết nối, chấm đỏ là lỗi.
+  đã kết nối, chấm đỏ là lỗi. Khi `connections.toml` có mà không đọc được thì báo lỗi kèm Retry và Show file, không hiện
+  như danh sách rỗng; trong lúc đó không lưu được kết nối nào và file cũ không bị ghi đè.
 
 ---
 
@@ -241,7 +243,7 @@ Mức áp dụng của các timeout trong form:
   (đổi được, `0` là không giới hạn).
 - **CON-05** Tab Output ghi từng câu lệnh với trạng thái, số dòng và thời gian; chữ chọn và chép được.
 - **CON-06** Khi lỗi, từ gây lỗi được bôi chọn trong editor và báo dòng, cột nếu xác định được.
-- **CON-07** `Ctrl+.` huỷ. Sau 3 giây chưa dừng thì hiện "Force stop": bỏ phiên và kết thúc nó trên server.
+- **CON-07** `Ctrl+.` huỷ; nút Cancel chỉ hiện khi đang chạy. Sau 3 giây chưa dừng thì hiện "Force stop": bỏ phiên và kết thúc nó trên server.
 - **CON-08** DDL chạy thành công sẽ làm mới metadata.
 
 ### 6.2 Transaction
@@ -250,7 +252,7 @@ Mức áp dụng của các timeout trong form:
   không có transaction mở.
 - **CON-11** Ở Manual, lệnh mở transaction chỉ được gửi ngay trước câu ghi đầu tiên; câu đọc không mở transaction.
 - **CON-12** `Ctrl+Alt+Enter` commit, `Ctrl+Alt+Backspace` rollback. `BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT` gõ tay cũng
-  được theo dõi.
+  được theo dõi. Hai nút Commit và Rollback chỉ hiện khi có transaction mở.
 - **CON-13** Nhãn "TRANSACTION OPEN" hiện thời gian đã mở. Quá 5 phút (đổi được, `0` là tắt) thì cảnh báo một lần và
   nhãn chuyển đỏ.
 - **CON-14** MongoDB và Redis luôn ở Auto: mỗi lệnh có hiệu lực ngay.
@@ -305,7 +307,8 @@ Mức áp dụng của các timeout trong form:
 ### 8.1 Xem
 
 - **GRID-01** Cỡ trang: 100, 500, 1.000, 5.000 hoặc All. Data view luôn phân trang ở server, mặc định 500 dòng. Kết quả
-  console bắt đầu không phân trang và chuyển sang server khi chọn cỡ trang.
+  console bắt đầu không phân trang và chuyển sang server khi chọn cỡ trang. Khi chưa có dòng nào, data view báo đang kết
+  nối, đang tải hoặc chưa kết nối.
 - **GRID-02** Phân trang theo khoá chính nếu biết khoá và không có thứ tự riêng, nếu không thì dùng OFFSET.
 - **GRID-03** Lọc cột bằng danh sách giá trị (tối đa 1.000 giá trị đã tải) hoặc 14 phép: chứa, không chứa, =, ≠, bắt đầu
   bằng, kết thúc bằng, <, ≤, >, ≥, NULL, khác NULL, đường dẫn JSON, mảng có phần tử.
@@ -335,6 +338,8 @@ Mức áp dụng của các timeout trong form:
 - **GRID-20** Copy ô, vùng (TSV) hoặc cột. "Copy as": CSV, TSV, JSON, JSON Lines, SQL INSERT, Markdown, XML, HTML.
 - **GRID-21** Dán dòng từ Excel (TSV): bỏ qua dòng tiêu đề trùng tên cột, ô trống lấy giá trị mặc định, thừa ô thì báo lỗi.
   Dòng dán chỉ là thay đổi chờ lưu.
+- **GRID-22** Mật độ lưới chọn trong Settings: Comfortable (dòng 32 px, mặc định) hoặc Compact (24 px, cao thêm khi cỡ chữ lớn).
+  Lưu là đổi ngay mọi lưới đang mở; vùng chọn và thay đổi chờ lưu vẫn còn, câu lệnh không chạy lại.
 
 ---
 
@@ -346,7 +351,9 @@ Mức áp dụng của các timeout trong form:
   - MongoDB: `drop`, `dropDatabase`, `dropIndexes`, xoá/sửa với bộ lọc rỗng, `aggregate` có `$out`/`$merge`.
 - **SAFE-02** Vùng chọn cắt ngang một câu ghi luôn được cảnh báo.
 - **SAFE-03 Production:** mọi câu ghi từ editor phải xác nhận, kèm số dòng `UPDATE`/`DELETE` sẽ tác động (đếm tối đa 10
-  giây). Nếu câu đó cũng nguy hiểm thì phải gõ tên kết nối. Lưu lưới cũng phải xác nhận. Tắt được trong Settings.
+  giây). Hộp thoại đưa số dòng lên đầu và hiện câu lệnh một lần (nhiều câu thì có tổng và một dòng cho
+  mỗi câu). Nếu câu đó cũng nguy hiểm thì phải gõ tên kết nối. Thanh công cụ của tab Production có nền và viền đỏ. Lưu lưới cũng phải xác nhận,
+  và hộp thoại hiện đủ từng câu lệnh, kể cả `WHERE` (chỉ cắt giữa câu khi giá trị quá dài). Tắt được trong Settings.
 - **SAFE-04** Trên MySQL, cảnh báo khi câu lệnh tự commit (DDL, `LOCK`…) sẽ chốt transaction đang mở.
 - **SAFE-05 Read-only** cưỡng chế ở driver:
 
@@ -546,7 +553,9 @@ Danh sách phím tắt đầy đủ nằm ở [README](README.md#keyboard-shortc
 |---|---|---|
 | Giao diện | Theme | Theo hệ thống |
 | | Cỡ chữ giao diện / editor | 14 / 13 |
-| | Font | JetBrains Mono NL |
+| | Font editor (SQL và dữ liệu) | JetBrains Mono NL |
+| | Font giao diện: như editor, của hệ thống, hoặc một font trên máy (không còn trên máy thì dùng font editor) | như editor |
+| | Mật độ lưới: Comfortable / Compact | Comfortable |
 | Editor | Số dòng / xuống dòng tự động / gợi ý khi gõ | bật / tắt / bật |
 | | Từ khoá / thụt lề / phẩy đầu dòng | HOA / 4 / tắt |
 | Truy vấn | Số dòng khi mở bảng | 500 |

@@ -25,10 +25,10 @@ E2E chạy trên SQLite, trừ khi tên test nêu CSDL khác.
 
 | Mã | Test | Còn thiếu |
 |---|---|---|
-| CONN-01 | — | form: đủ trường theo từng loại (e2e) |
+| CONN-01 | Integration: `special_characters_in_the_path`<br>Unit: `a_failed_file_dialog_is_not_a_cancel`<br>E2E: `a_picked_sqlite_file_connects`, `a_cancelled_file_dialog_changes_nothing`, `only_sqlite_has_a_browse_button`, `a_typed_home_path_is_the_home_folder` | form: đủ trường theo từng loại (e2e) |
 | CONN-02 | — | form: trường nào hiện theo driver (e2e) |
 | CONN-03 | — | giá trị mặc định của form |
-| CONN-04 | Unit: `products_have_their_own_ports`, `hosted_services_start_with_tls_required` | điền sẵn trong form (e2e) |
+| CONN-04 | Unit: `products_have_their_own_ports`, `hosted_services_start_with_tls_required`, `example_urls_name_their_product`<br>E2E: `the_url_example_follows_the_type` | cổng và SSL mode điền sẵn trong form (e2e) |
 | CONN-05 | Unit: `validate_requires_host_or_file`, `jump_hosts_are_validated_and_saved_without_secrets`, `the_database_is_a_number` | file CA, file khoá SSH, user của SQL Server; thông báo trong form (e2e) |
 | CONN-06 | Unit: `parses_postgres_url`, `parses_mysql_ssl_spelling`, `parses_sqlite_path`, `product_schemes_pick_the_product_its_port_and_its_tls_policy`, `rejects_unknown_scheme_and_sslmode` | — |
 | CONN-07 | Integration: `password_auth_forwards_and_learns_the_host_key` | nút Test Connection (e2e) |
@@ -66,11 +66,11 @@ E2E chạy trên SQLite, trừ khi tên test nêu CSDL khác.
 | EXP-02 | Unit: `groups_by_kind_with_counts`, `collections_and_keys_are_not_tables`<br>Integration: `collections_are_listed_as_tables`, `keys_are_listed_as_tables` | — |
 | EXP-03 | E2E: `postgres_databases_filter_and_console` | SQL Server |
 | EXP-04 | Unit: `match_range_ignores_case`, `highlight_follows_the_dotted_query`, `search_counts_and_targets_the_first_match`<br>E2E: `sqlite_rows_act_from_their_hover_buttons_and_search` | — |
-| EXP-05 | E2E: `empty_state_and_toolbar_add_connections`, `postgres_databases_filter_and_console`, `refreshing_a_database_finds_new_tables` | — |
+| EXP-05 | E2E: `empty_state_and_toolbar_add_connections`, `postgres_databases_filter_and_console`, `refreshing_a_database_finds_new_tables`, `icon_buttons_have_a_name` | — |
 | EXP-06 | E2E: `a_disconnected_or_failed_row_connects_from_its_hover_button` | nhấp đúp và nhấp đơn vào bảng (e2e) |
 | EXP-07 | Unit: `dml_from_catalog_uses_key`<br>E2E: `opens_on_the_schema_of_the_table` | mục nào có trong menu của từng loại đối tượng (e2e) |
 | EXP-08 | Unit: `drop_statements`<br>E2E: `dropping_a_table_needs_its_name_typed`, `a_read_only_connection_drops_nothing` | — |
-| EXP-09 | E2E: `empty_state_and_toolbar_add_connections`, `a_disconnected_or_failed_row_connects_from_its_hover_button` | — |
+| EXP-09 | Unit: `an_unreadable_file_refuses_to_save`<br>E2E: `empty_state_and_toolbar_add_connections`, `a_disconnected_or_failed_row_connects_from_its_hover_button`, `an_unreadable_connection_file_is_not_an_empty_list` | — |
 
 ## Console SQL (CON)
 
@@ -112,7 +112,7 @@ E2E chạy trên SQLite, trừ khi tên test nêu CSDL khác.
 
 | Mã | Test | Còn thiếu |
 |---|---|---|
-| GRID-01 | Integration: `generated_paging_and_filter_queries_run_on_the_server`<br>E2E: `rows_are_counted_when_asked` | đổi cỡ trang (e2e) |
+| GRID-01 | Integration: `generated_paging_and_filter_queries_run_on_the_server`<br>E2E: `rows_are_counted_when_asked`, `a_table_without_its_connection_says_it_waits`, `the_table_toolbar_stays_on_one_row` | đổi cỡ trang (e2e) |
 | GRID-02 | Unit: `keyset_first_and_next_page`, `stable_paging_orders_by_key_unless_sorted`, `keyset_pages_expand_the_row_comparison` | — |
 | GRID-03 | Unit: `all_grid_operators`, `value_list_filters_with_null`, `column_filters_combine`<br>Integration: `json_and_array_filters_run_on_the_server`, `json_filters_run_on_the_server` | bộ lọc trên cột (e2e) |
 | GRID-04 | Unit: `filters_any_or_one_column`, `sorts_with_nulls_last`, `data_view_query_takes_typed_condition_and_order` | sắp xếp ở server (e2e) |
@@ -127,6 +127,7 @@ E2E chạy trên SQLite, trừ khi tên test nêu CSDL khác.
 | GRID-16 | E2E: `staged_edits_are_not_lost_to_a_page_or_a_run` | lọc và sắp xếp khi còn sửa chưa lưu (e2e) |
 | GRID-20 | Unit: `csv_quotes_and_nulls`, `tsv_for_spreadsheets`, `json_types`, `markdown_table`, `xml_is_well_formed_and_lossless`, `xlsx_keeps_types_and_refuses_clipboard` | menu Copy as (e2e) |
 | GRID-21 | Unit: `excel_rows_with_trailing_newline`, `header_is_skipped_and_short_rows_keep_defaults`, `errors` | dán vào lưới (e2e) |
+| GRID-22 | Unit: `row_height_follows_density_and_font_size`<br>Integration: `density_survives_a_restart`<br>E2E: `compact_is_chosen_in_settings`, `density_changes_an_open_grid`, `a_compact_cell_is_edited` | — |
 
 ## An toàn dữ liệu (SAFE)
 
@@ -134,7 +135,7 @@ E2E chạy trên SQLite, trừ khi tên test nêu CSDL khác.
 |---|---|---|
 | SAFE-01 | Unit: `update_delete_without_where`, `ddl_dangers`, `redis_writes_and_dangers_are_classified`, `mongo_writes_and_dangers_are_classified`<br>E2E: `sql_from_elsewhere_is_confirmed_too` | tắt xác nhận trong Settings |
 | SAFE-02 | Unit: `partly_selected_write_is_flagged`, `selection_without_the_where_line_is_flagged` | hộp thoại (e2e) |
-| SAFE-03 | Unit: `rows_a_write_will_change_are_counted`, `count_sql_mirrors_the_filter`, `must_match_exactly`<br>E2E: `a_production_write_is_confirmed_and_waits_for_commit`, `a_dangerous_production_write_needs_the_name_typed`, `a_grid_save_on_production_is_confirmed` | tắt xác nhận trong Settings |
+| SAFE-03 | Unit: `rows_a_write_will_change_are_counted`, `count_sql_mirrors_the_filter`, `must_match_exactly`, `row_counts_lead_the_question`, `a_save_question_shows_whole_statements`, `a_save_question_stays_small`<br>E2E: `a_production_write_is_confirmed_and_waits_for_commit`, `a_dangerous_production_write_needs_the_name_typed`, `a_grid_save_on_production_is_confirmed`, `a_grid_save_question_shows_the_whole_statement`, `a_destructive_question_leads_with_the_number` | tắt xác nhận trong Settings |
 | SAFE-04 | Unit: `mysql_ddl_commits_implicitly` | hộp thoại trên MySQL (e2e) |
 | SAFE-05 | Unit: `the_readonly_flag_is_read_from_command_info`, `writes_are_refused`, `saved_safety_settings_not_in_force_are_reported`<br>Integration: `read_only_sessions_reject_writes`, `tls_and_read_only`, `read_only_and_missing_file`, `a_read_only_connection_refuses_writes`, `read_only_connections_refuse_writes`<br>E2E: `a_read_only_connection_changes_nothing`, `a_read_only_connection_drops_nothing`, `a_read_only_connection_restores_nothing`, `apply_is_off_on_a_read_only_connection` | Import, Transfer, Schema Compare, Dashboard (e2e) |
 | SAFE-06 | Unit: `undo_sql_restores_old_values`, `change_record_undoes_in_reverse_order`, `the_capture_select_is_limited_per_dialect`<br>E2E: `the_change_log_follows_the_transaction`, `a_cell_is_edited_previewed_and_saved` | — |

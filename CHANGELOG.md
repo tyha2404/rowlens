@@ -3,6 +3,30 @@
 Packages for every version are on the
 [Releases](https://github.com/tyha2404/rowlens/releases) page.
 
+## Unreleased
+
+- **A connection file that cannot be read is no longer shown as an empty list.**
+  The Explorer says so and offers Retry and Show file. Saving a connection
+  meanwhile reports an error; before, it looked saved and was lost.
+- The toolbar of a table stays on one row at the default window size: SQL and
+  To console moved into the "…" menu. Cancel, Commit and Rollback show only
+  when they can be used.
+- Consoles and tables on Production have a red toolbar.
+- The question before a write leads with the number of rows and shows the
+  statement once. The box for the connection's name starts out blank.
+- Saving grid edits on Production shows each statement in full, with its `WHERE`;
+  before, it was cut after 90 characters.
+- Environment badges are larger, and status colors are readable as text in the
+  light theme.
+- Icon buttons have a name for screen readers.
+- A table that waits for its connection says so instead of showing editor
+  hints. Row counts are grouped (20,000) and no longer repeated.
+- SQLite connections have a Browse… button to pick the database file, and a path
+  may start with `~/`. The URL box shows an example for the chosen type.
+- Settings: **Grid density** (Compact shows a third more rows) and **UI font**
+  (the system's, or any installed font). SQL and data keep the editor font.
+- Settings that cannot be written to disk are reported instead of shown as saved.
+
 ## 1.6.0 - 2026-12-27
 
 - Joins are suggested from foreign keys. After `JOIN`, related tables come first

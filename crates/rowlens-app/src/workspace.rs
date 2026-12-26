@@ -308,6 +308,12 @@ impl Workspace {
                     }
                     ExplorerEvent::ManageConnections => this.open_connections(window, cx),
                     ExplorerEvent::ImportConnections => this.open_import_connections(window, cx),
+                    ExplorerEvent::ReloadConnections => {
+                        this.connections.update(cx, |c, cx| c.reload(cx))
+                    }
+                    ExplorerEvent::ShowConnectionsFile => {
+                        cx.reveal_path(&rowlens_config::config_dir().join("connections.toml"))
+                    }
                     ExplorerEvent::NewConsole { conn_id, database } => {
                         // Opened on a database: locked to it.
                         let binding = if database.is_some() {
@@ -2352,8 +2358,19 @@ impl Workspace {
             }
         }
         let active = self.active_conn.clone();
-        self.explorer
-            .update(cx, |e, cx| e.set_slots(out, active, cx));
+        let load_error = self.connections.read(cx).load_error.clone();
+        self.explorer.update(cx, |e, cx| {
+            e.set_load_error(load_error, cx);
+            e.set_slots(out, active, cx)
+        });
+        for console in &self.consoles {
+            let connecting = console.read(cx).slot_id.as_ref().is_some_and(|id| {
+                self.slots
+                    .get(id)
+                    .is_some_and(|s| matches!(s.state, SourceState::Connecting(_)))
+            });
+            console.update(cx, |c, cx| c.set_connecting(connecting, cx));
+        }
     }
 
     fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3055,7 +3072,7 @@ impl Workspace {
                     .rounded_sm()
                     .border_1()
                     .border_color(color)
-                    .text_color(color)
+                    .text_color(crate::contrast::text(color, cx))
                     .font_semibold()
                     .child(label)
             }))
@@ -3068,11 +3085,17 @@ impl Workspace {
                         .when(connecting, |row| {
                             row.child(Spinner::new().xsmall().color(theme.primary))
                         })
-                        .child(div().text_color(color).truncate().child(text)),
+                        .child(
+                            div()
+                                .text_color(crate::contrast::text(color, cx))
+                                .truncate()
+                                .child(text),
+                        ),
                 )
             })
             .when(!crumbs.is_empty(), |this| {
                 let mut row = h_flex().gap_1().items_center().min_w_0();
+                // Only the dot is green; the names are plain text.
                 row = row.child(div().text_color(color).child("●"));
                 for (ix, (label, conn_id)) in crumbs.into_iter().enumerate() {
                     if ix > 0 {
@@ -3083,10 +3106,10 @@ impl Workspace {
                     let btn = div()
                         .id(("status-crumb", ix))
                         .when(ix == 0, |d| d.min_w_0().max_w(px(280.)))
-                        .when(ix > 0, |d| d.min_w(px(64.)).flex_shrink_0().max_w(px(280.)))
+                        .when(ix > 0, |d| d.flex_shrink_0().max_w(px(280.)))
                         .truncate()
                         .cursor_pointer()
-                        .text_color(color)
+                        .text_color(theme.foreground)
                         .hover(|s| s.underline())
                         .child(label)
                         .on_click(cx.listener(move |this, _, window, cx| {

@@ -8,7 +8,9 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::component::{Root, WindowExt as _};
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AppContext as _, ElementId, Entity, TestAppContext, WindowHandle, px, size};
+use gpui_kit::{
+    AppContext as _, ElementId, Entity, ParentElement as _, TestAppContext, WindowHandle, px, size,
+};
 use rowlens_core::{Connection, ConnectionConfig, Environment, Value};
 
 use crate::connections::Source;
@@ -541,6 +543,31 @@ fn a_grid_save_on_production_is_confirmed(cx: &mut TestAppContext) {
     assert_eq!(bench.name(1), "new");
 }
 
+/// SAFE-03: the question before a save shows the whole statement; a long one
+/// scrolls, and the buttons stay on screen.
+#[gpui_kit::test]
+fn a_grid_save_question_shows_the_whole_statement(cx: &mut TestAppContext) {
+    let bench = open_with(cx, production);
+    bench.frame(cx);
+    bench.editable_rows(cx);
+    bench.edit_first_name(cx, &"long value ".repeat(100));
+    bench.click(cx, "submit-edits");
+    bench.wait(cx, "the question", |b, cx| b.has(cx, "typed-sql"));
+    let (sql, ok) = cx
+        .update_window(bench.window.into(), |_, window, _| {
+            (
+                window.find("typed-sql").bounds(),
+                window.find("ok").bounds(),
+            )
+        })
+        .unwrap();
+    assert!(sql.size.height >= px(120.), "cut short: {sql:?}");
+    assert!(
+        sql.bottom() <= ok.top() && ok.bottom() <= px(800.),
+        "{ok:?}"
+    );
+}
+
 /// GRID-16: staged edits survive: no new page, and a new run asks first.
 #[gpui_kit::test]
 fn staged_edits_are_not_lost_to_a_page_or_a_run(cx: &mut TestAppContext) {
@@ -711,4 +738,180 @@ fn a_second_key_to_the_same_table_is_joined(cx: &mut TestAppContext) {
     bench.click(cx, "run");
     bench.settle(cx);
     assert_eq!(bench.values("SELECT * FROM joined"), [["Hue", "Hanoi"]]);
+}
+
+/// Open `main.t` as a data view, as a click in the Explorer does.
+fn view_table(bench: &Bench, cx: &mut TestAppContext, load: bool) {
+    let console = bench.console.clone();
+    cx.update_window(bench.window.into(), |_, window, cx| {
+        console.update(cx, |c, cx| {
+            c.set_table_view("main", "t", "", "", window, cx);
+            if load {
+                c.refresh_table(window, cx);
+            }
+        })
+    })
+    .unwrap();
+}
+
+/// The toolbar of a table on Production stays on one row at the width the
+/// default window (1280 px) leaves beside the Explorer (260 px).
+#[gpui_kit::test]
+fn the_table_toolbar_stays_on_one_row(cx: &mut TestAppContext) {
+    let bench = open_with(cx, production);
+    cx.simulate_window_resize(bench.window.into(), size(px(1020.), px(760.)));
+    view_table(&bench, cx, true);
+    bench.wait(cx, "the first page", |b, cx| b.shows(cx, "count-rows"));
+    let (first, all) = cx
+        .update_window(bench.window.into(), |_, window, _| {
+            let first = window.find("refresh-table").bounds();
+            let rest = ["tx-mode", "show-sql", "open-in-console", "view-more"];
+            let all: Vec<_> = rest
+                .into_iter()
+                .filter_map(|id| Some((id, window.try_find(id)?.bounds())))
+                .collect();
+            (first, all)
+        })
+        .unwrap();
+    assert!(all.len() >= 2, "{all:?}");
+    for (id, bounds) in all {
+        assert_eq!(bounds.top(), first.top(), "{id} is on another row");
+    }
+}
+
+/// A restored table whose connection is not open yet says that it waits,
+/// instead of showing the hint of the SQL editor.
+#[gpui_kit::test]
+fn a_table_without_its_connection_says_it_waits(cx: &mut TestAppContext) {
+    let bench = open(cx);
+    let console = bench.console.clone();
+    cx.update(|cx| console.update(cx, |c, cx| c.set_source(None, cx)));
+    view_table(&bench, cx, false);
+    bench.frame(cx);
+    assert!(bench.has(cx, "table-waiting"));
+    assert!(!bench.has(cx, "output-log"));
+}
+
+/// SAFE-03: the question leads with the number of rows and shows the
+/// statement once, in a block of its own.
+#[gpui_kit::test]
+fn a_destructive_question_leads_with_the_number(cx: &mut TestAppContext) {
+    let bench = open_with(cx, production);
+    bench.frame(cx);
+    bench.run_sql(cx, "DELETE FROM t");
+    bench.wait(cx, "the question", |b, cx| b.has(cx, "typed-ok"));
+    assert!(bench.has(cx, "typed-headline"));
+    assert!(bench.has(cx, "typed-sql"));
+}
+
+/// Choose `density` in the real Settings form, over the open console, and
+/// save. `ui_font_size` is typed in when it is given.
+fn save_density(b: &Bench, cx: &mut TestAppContext, density: &str, ui_font_size: Option<&str>) {
+    cx.update_window(b.window.into(), |_, window, cx| {
+        let panel = cx.new(|cx| crate::settings::SettingsPanel::new(window, cx));
+        window.open_dialog(cx, move |dialog, _, _| {
+            dialog.title("Settings").w(px(640.)).child(panel.clone())
+        });
+    })
+    .unwrap();
+    b.frame(cx);
+    cx.update_window(b.window.into(), |_, window, cx| {
+        window.within("grid-density").click("input", cx)
+    })
+    .unwrap();
+    b.frame(cx);
+    b.type_text(cx, density);
+    b.press(cx, "enter");
+    if let Some(size) = ui_font_size {
+        b.click(cx, "ui-font-size");
+        let all = if cfg!(target_os = "macos") {
+            "cmd-a"
+        } else {
+            "ctrl-a"
+        };
+        b.press(cx, all);
+        b.type_text(cx, size);
+    }
+    b.click(cx, "save-settings");
+    // The file is written on another thread.
+    b.wait(cx, "the saved settings", |_, _| {
+        rowlens_config::Settings::default_path().is_file()
+    });
+    cx.update_window(b.window.into(), |_, window, cx| window.close_dialog(cx))
+        .unwrap();
+    b.frame(cx);
+    assert!(!b.asks(cx));
+}
+
+/// The bounds of the name in the first row.
+fn first_name_bounds(b: &Bench, cx: &mut TestAppContext) -> gpui_kit::Bounds<gpui_kit::Pixels> {
+    cx.update_window(b.window.into(), |_, window, _| {
+        window.find(("table-cell", 1u64)).bounds()
+    })
+    .unwrap()
+}
+
+/// From the top of the first row to the top of the second.
+fn row_height(b: &Bench, cx: &mut TestAppContext) -> gpui_kit::Pixels {
+    let second = cx
+        .update_window(b.window.into(), |_, window, _| {
+            window.find(("table-cell", (1u64 << 32) | 1)).bounds()
+        })
+        .unwrap();
+    second.top() - first_name_bounds(b, cx).top()
+}
+
+/// GRID-22: the density changes the rows of a grid that is open.
+#[gpui_kit::test]
+fn density_changes_an_open_grid(cx: &mut TestAppContext) {
+    let _serial = crate::test_support::serial();
+    let b = open(cx);
+    std::fs::remove_file(rowlens_config::Settings::default_path()).ok();
+    b.editable_rows(cx);
+    b.edit_first_name(cx, "edited");
+    b.click(cx, ("table-cell", 1u64));
+    let selected =
+        |cx: &mut TestAppContext| cx.read_entity(&b.console, |c, cx| c.selected_grid_cell(cx));
+    let runs = |cx: &mut TestAppContext| cx.read_entity(&b.history, |h, _| h.entries().len());
+    let (before, ran) = (selected(cx), runs(cx));
+    assert!(before.is_some(), "a cell is selected");
+    assert_eq!(row_height(&b, cx), px(32.));
+
+    save_density(&b, cx, "Compact", None);
+    assert_eq!(row_height(&b, cx), px(24.));
+    assert_eq!(b.pending(cx), 1, "the staged edit is kept");
+    assert_eq!(selected(cx), before, "so is the selection");
+    assert_eq!(runs(cx), ran, "nothing ran again");
+
+    save_density(&b, cx, "Comfortable", None);
+    assert_eq!(row_height(&b, cx), px(32.));
+}
+
+/// GRID-22: a cell is edited inside its low row, whatever the font size.
+#[gpui_kit::test]
+fn a_compact_cell_is_edited(cx: &mut TestAppContext) {
+    let _serial = crate::test_support::serial();
+    let b = open(cx);
+    std::fs::remove_file(rowlens_config::Settings::default_path()).ok();
+    b.editable_rows(cx);
+    for font_size in ["14", "20", "24"] {
+        save_density(&b, cx, "Compact", Some(font_size));
+        cx.update_window(b.window.into(), |_, window, cx| {
+            window.double_click(("table-cell", 1u64), cx)
+        })
+        .unwrap();
+        b.frame(cx);
+        let cell = first_name_bounds(&b, cx);
+        let input = cx
+            .update_window(b.window.into(), |_, window, _| {
+                window.find("cell-input").bounds()
+            })
+            .unwrap();
+        assert!(
+            input.top() >= cell.top() && input.bottom() <= cell.bottom(),
+            "font {font_size}: {input:?} in {cell:?}"
+        );
+        b.press(cx, "escape");
+    }
+    b.edit_first_name(cx, "low row");
 }

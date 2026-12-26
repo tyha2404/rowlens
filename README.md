@@ -43,6 +43,7 @@ Rowlens is a desktop client written 100% in Rust. It has no Electron and no JVM,
 - Edit cells, add or delete rows, preview the SQL, then save in one transaction
 - Select many rows by dragging, Shift-click or clicking the corner of the row-number column (select all). Delete, restore, revert, duplicate, copy and "Save selected rows as" then act on every selected row
 - JSON and arrays shown as a tree, copy in several formats, paste rows from Excel
+- Comfortable or compact rows, and a separate font for the interface, in **Settings → Appearance**
 
 **Work safely**
 - Production writes ask for confirmation. Editor SQL runs in a manual transaction (Commit / Rollback) with an open-time badge

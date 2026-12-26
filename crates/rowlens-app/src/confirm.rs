@@ -5,6 +5,7 @@
 use crate::pointer::PointerExt as _;
 use std::rc::Rc;
 
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
@@ -17,6 +18,8 @@ use gpui_kit::*;
 /// What the dialog shows and asks for.
 pub struct TypedConfirm {
     pub title: String,
+    /// What the decision is about, in one short line (the number of rows).
+    pub headline: Option<String>,
     /// Plain-language consequence, e.g. "This cannot be undone."
     pub message: String,
     /// SQL that will run, shown verbatim.
@@ -32,6 +35,22 @@ pub fn typed_matches(typed: &str, expected: &str) -> bool {
     !expected.is_empty() && typed.trim() == expected
 }
 
+/// The SQL of a question, verbatim. A long statement scrolls, so the buttons
+/// stay on screen.
+pub fn sql_block(sql: impl Into<SharedString>, cx: &App) -> impl IntoElement {
+    div()
+        .id("typed-sql")
+        .p_2()
+        .max_h(px(140.))
+        .overflow_y_scroll()
+        .rounded_md()
+        .bg(cx.theme().muted)
+        .font_family(cx.theme().mono_font_family.clone())
+        .text_sm()
+        .child(sql.into())
+        .test_support()
+}
+
 /// Open the dialog; `on_ok` runs only once the expected text was typed.
 pub fn confirm_typed(
     window: &mut Window,
@@ -39,7 +58,7 @@ pub fn confirm_typed(
     spec: TypedConfirm,
     on_ok: impl Fn(&mut Window, &mut App) + 'static,
 ) {
-    let input = cx.new(|cx| InputState::new(window, cx).placeholder(spec.expected.clone()));
+    let input = cx.new(|cx| InputState::new(window, cx));
     let on_ok = Rc::new(on_ok);
     let spec = Rc::new(spec);
     // Fire at most once (button click and Enter can both arrive).
@@ -77,7 +96,6 @@ pub fn confirm_typed(
         window.open_dialog(cx, move |dialog, _, cx| {
             let typed = input.read(cx).value().to_string();
             let ok = typed_matches(&typed, &spec.expected);
-            let code_bg = cx.theme().muted;
             let mono = cx.theme().mono_font_family.clone();
             let confirm = {
                 let (input, spec, on_ok) = (input.clone(), spec.clone(), on_ok.clone());
@@ -118,19 +136,17 @@ pub fn confirm_typed(
                 .child(
                     v_flex()
                         .gap_2()
-                        .child(div().text_sm().child(spec.message.clone()))
-                        .when_some(spec.sql.clone(), |this, sql| {
+                        .when_some(spec.headline.clone(), |this, headline| {
                             this.child(
                                 div()
-                                    .p_2()
-                                    .rounded_md()
-                                    .bg(code_bg)
-                                    .font_family(mono.clone())
-                                    .text_sm()
-                                    .overflow_hidden()
-                                    .child(sql),
+                                    .id("typed-headline")
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(headline)
+                                    .test_support(),
                             )
                         })
+                        .when_some(spec.sql.clone(), |this, sql| this.child(sql_block(sql, cx)))
+                        .child(div().text_sm().child(spec.message.clone()))
                         .child(
                             h_flex()
                                 .gap_1()

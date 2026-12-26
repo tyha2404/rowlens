@@ -33,6 +33,70 @@ impl std::fmt::Display for ThemeChoice {
     }
 }
 
+/// How tall the rows of a result grid are.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GridDensity {
+    #[default]
+    Comfortable,
+    /// More rows on the screen.
+    Compact,
+}
+
+impl GridDensity {
+    pub const ALL: [GridDensity; 2] = [GridDensity::Comfortable, GridDensity::Compact];
+
+    /// Row height in pixels for a UI font size in pixels.
+    pub fn row_height(self, ui_font_size: f32) -> f32 {
+        /// Cell text, relative to the UI font size.
+        const TEXT: f32 = 0.875;
+        /// Tallest letter to lowest descender of the bundled font.
+        const LINE: f32 = 1.32;
+        /// The line between two rows, and a pixel above and below the text.
+        const SPACE: f32 = 3.0;
+        match self {
+            GridDensity::Comfortable => 32.0,
+            GridDensity::Compact => ((ui_font_size * TEXT * LINE).ceil() + SPACE).max(24.0),
+        }
+    }
+}
+
+impl std::fmt::Display for GridDensity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            GridDensity::Comfortable => "Comfortable",
+            GridDensity::Compact => "Compact",
+        })
+    }
+}
+
+/// `Appearance::ui_font_family` for the font of the operating system.
+pub const SYSTEM_UI_FONT: &str = "system";
+
+/// The font of labels, buttons and menus, as chosen in the settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UiFont {
+    /// The same one as the SQL editor.
+    Editor,
+    /// The one of the operating system.
+    System,
+    Named(String),
+}
+
+impl UiFont {
+    /// Read `Appearance::ui_font_family`. A font that is not in `installed`
+    /// is replaced by the editor's: the setting stays, so it works again once
+    /// the font is back.
+    pub fn resolve(setting: &str, installed: &[String]) -> Self {
+        match setting {
+            "" => UiFont::Editor,
+            SYSTEM_UI_FONT => UiFont::System,
+            name if installed.iter().any(|f| f == name) => UiFont::Named(name.to_owned()),
+            _ => UiFont::Editor,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Appearance {
@@ -41,8 +105,12 @@ pub struct Appearance {
     pub ui_font_size: f32,
     /// SQL editor and grid font size in pixels.
     pub editor_font_size: f32,
-    /// Font family used for the whole app; empty means the bundled JetBrains Mono NL.
+    /// Font family of SQL and data; empty means the bundled JetBrains Mono NL.
     pub editor_font_family: String,
+    /// Font family of labels, buttons and menus: empty for the editor's,
+    /// [`SYSTEM_UI_FONT`], or a name. Read it with [`UiFont::resolve`].
+    pub ui_font_family: String,
+    pub grid_density: GridDensity,
 }
 
 impl Default for Appearance {
@@ -52,6 +120,8 @@ impl Default for Appearance {
             ui_font_size: 14.0,
             editor_font_size: 13.0,
             editor_font_family: String::new(),
+            ui_font_family: String::new(),
+            grid_density: GridDensity::default(),
         }
     }
 }
@@ -306,6 +376,7 @@ impl Settings {
         a.ui_font_size = clamp_or(a.ui_font_size, 10.0, 24.0, 14.0);
         a.editor_font_size = clamp_or(a.editor_font_size, 8.0, 32.0, 13.0);
         a.editor_font_family = a.editor_font_family.trim().to_owned();
+        a.ui_font_family = a.ui_font_family.trim().to_owned();
         self.editor.format_indent = self.editor.format_indent.min(8);
         self.query.open_table_limit = self.query.open_table_limit.clamp(1, 1_000_000);
         if self.query.max_result_rows != 0 {
@@ -379,6 +450,44 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn row_height_follows_density_and_font_size() {
+        for size in [10.0, 14.0, 24.0] {
+            assert_eq!(GridDensity::Comfortable.row_height(size), 32.0);
+        }
+        assert_eq!(GridDensity::default().row_height(14.0), 32.0);
+
+        for size in [10.0, 14.0, 18.0] {
+            assert_eq!(GridDensity::Compact.row_height(size), 24.0, "{size}");
+        }
+        // A cell's text is 0.875 of the UI font, and a line of the bundled
+        // font 1.32 of that: a taller line makes the row grow.
+        for size in [19.0, 20.0, 22.0, 24.0] {
+            let line = size * 0.875 * 1.32;
+            let row = GridDensity::Compact.row_height(size);
+            // One pixel is the line between two rows.
+            assert!(row > line + 1.0, "{size}: {line} px of text in {row}");
+            assert!(row <= 32.0, "never taller than Comfortable: {row}");
+        }
+        assert!(GridDensity::Compact.row_height(24.0) > 24.0);
+    }
+
+    #[test]
+    fn the_ui_font_is_resolved() {
+        let installed = ["Arial".to_string(), "System".to_string()];
+        let resolve = |setting: &str| UiFont::resolve(setting, &installed);
+        assert_eq!(
+            resolve(&Appearance::default().ui_font_family),
+            UiFont::Editor
+        );
+        assert_eq!(resolve("system"), UiFont::System);
+        assert_eq!(resolve("Arial"), UiFont::Named("Arial".into()));
+        // Windows has a font of that name; it is not the "system" setting.
+        assert_eq!(resolve("System"), UiFont::Named("System".into()));
+        assert_eq!(resolve("Uninstalled Sans"), UiFont::Editor);
+        assert_eq!(UiFont::resolve("Arial", &[]), UiFont::Editor);
+    }
 
     #[test]
     fn missing_partial_and_damaged_files() {

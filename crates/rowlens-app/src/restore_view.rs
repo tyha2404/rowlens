@@ -157,6 +157,7 @@ impl RestorePanel {
                 cx,
                 TypedConfirm {
                     title: "Restore into Production database?".into(),
+                    headline: None,
                     message: format!(
                         "This will execute SQL statements from {} against {}.",
                         path.display(),

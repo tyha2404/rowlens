@@ -69,7 +69,7 @@ The Cargo workspace is in `crates/`. Library crates hold the pure logic and have
 
 ### Control sizes
 
-Every `Button`, `Input`, `Select` and `Checkbox` uses `.small()`, so controls share one height across the app. The only exception is an icon-only button inside a dense row (a tab's close ×, a tree or grid row action), which uses `.xsmall()` so the row does not grow.
+Every `Button`, `Input`, `Select` and `Checkbox` uses `.small()`, so controls share one height across the app. The exceptions are inside dense rows, which must not grow: an icon-only button there (a tab's close ×, a tree or grid row action) uses `.xsmall()`, and so does the cell editor of a Compact grid when the UI font is too large for `.small()`.
 
 ### Tool tab layout
 

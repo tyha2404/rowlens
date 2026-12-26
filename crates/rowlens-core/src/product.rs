@@ -146,6 +146,26 @@ impl Product {
         }
     }
 
+    /// A URL of this product as [`crate::ConnectionConfig::from_url`] reads it,
+    /// shown as the example in the connection form.
+    pub fn example_url(self) -> &'static str {
+        match self {
+            Product::Postgres => "postgres://user:password@host:5432/db?sslmode=require",
+            Product::CockroachDb => "cockroachdb://user:password@host:26257/defaultdb",
+            Product::YugabyteDb => "yugabytedb://user:password@host:5433/yugabyte",
+            Product::TimescaleDb => "timescaledb://user:password@host:5432/db",
+            Product::Supabase => "supabase://user:password@host:5432/postgres",
+            Product::Neon => "neon://user:password@host:5432/neondb",
+            Product::MySql => "mysql://user:password@host:3306/db",
+            Product::TiDb => "tidb://user:password@host:4000/db",
+            Product::PlanetScale => "planetscale://user:password@host:3306/db",
+            Product::Sqlite => "sqlite:///path/to/database.db",
+            Product::SqlServer => "sqlserver://user:password@host:1433/master",
+            Product::MongoDb => "mongodb://user:password@host:27017/db",
+            Product::Redis => "redis://:password@host:6379/0",
+        }
+    }
+
     /// One line of advice shown under the Type field, for the products that
     /// have a catch.
     pub fn hint(self) -> Option<&'static str> {
@@ -272,6 +292,22 @@ mod tests {
     fn plain_is_the_product_that_shares_the_drivers_name() {
         for kind in DriverKind::ALL {
             assert_eq!(Product::plain(kind).kind(), kind);
+        }
+    }
+
+    #[test]
+    fn example_urls_name_their_product() {
+        for product in Product::ALL {
+            let url = product.example_url();
+            let config = crate::ConnectionConfig::from_url(url)
+                .unwrap_or_else(|e| panic!("{product}: {url}: {e}"));
+            assert_eq!(config.product(), product, "{url}");
+            if product.kind().is_networked() {
+                assert!(!config.host.is_empty(), "{url} names a host");
+                assert_eq!(config.port, product.default_port(), "{url} shows the port");
+            } else {
+                assert_eq!(config.database.as_deref(), Some(product.default_database()));
+            }
         }
     }
 

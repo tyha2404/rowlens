@@ -975,6 +975,7 @@ pub fn grid(
     div().id(id.into()).size_full().overflow_scroll().child(
         v_flex()
             .min_w(width)
+            .font_family(theme.mono_font_family.clone())
             .child(header)
             .children(body)
             .when(more > 0, |this| {

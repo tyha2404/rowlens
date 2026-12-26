@@ -13,7 +13,9 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rowlens_ai::AiProvider;
-use rowlens_config::{AiProviderChoice, FormatKeywordCase, Settings, ThemeChoice};
+use rowlens_config::{
+    AiProviderChoice, FormatKeywordCase, GridDensity, Settings, ThemeChoice, UiFont,
+};
 
 use crate::connection_manager::Choice;
 
@@ -46,6 +48,41 @@ pub fn save_in_background(cx: &mut App) {
     .detach();
 }
 
+/// The fonts on this computer, once they were listed.
+pub struct InstalledFonts(pub Vec<String>);
+
+impl Global for InstalledFonts {}
+
+/// List the installed fonts off the UI thread, once, then put a UI font that
+/// was chosen by name into effect: until then the editor's font is shown.
+fn list_fonts(window: &mut Window, cx: &mut App) {
+    struct Listing;
+    impl Global for Listing {}
+    if cx.has_global::<InstalledFonts>() || cx.has_global::<Listing>() {
+        return;
+    }
+    cx.set_global(Listing);
+    let text_system = cx.text_system().clone();
+    let names = cx.background_spawn(async move { text_system.all_font_names() });
+    window
+        .spawn(cx, async move |cx| {
+            let mut names = names.await;
+            // Private fonts of the system, such as `.SystemUIFont`.
+            names.retain(|name| !name.starts_with('.'));
+            cx.update(|window, cx| {
+                cx.set_global(InstalledFonts(names));
+                apply_appearance(window, cx);
+            })
+            .ok();
+        })
+        .detach();
+}
+
+fn installed_fonts(cx: &App) -> &[String] {
+    cx.try_global::<InstalledFonts>()
+        .map_or(&[], |fonts| fonts.0.as_slice())
+}
+
 /// Apply theme mode and fonts.
 pub fn apply_appearance(window: &mut Window, cx: &mut App) {
     let appearance = settings(cx).appearance.clone();
@@ -54,6 +91,14 @@ pub fn apply_appearance(window: &mut Window, cx: &mut App) {
         ThemeChoice::Light => ThemeMode::Light,
         ThemeChoice::Dark => ThemeMode::Dark,
     };
+    let fonts = installed_fonts(cx);
+    let ui_font = UiFont::resolve(&appearance.ui_font_family, fonts);
+    if !matches!(
+        appearance.ui_font_family.as_str(),
+        "" | rowlens_config::SYSTEM_UI_FONT
+    ) {
+        list_fonts(window, cx);
+    }
     if cx.theme().mode != mode {
         Theme::change(mode, Some(window), cx);
     }
@@ -79,8 +124,12 @@ pub fn apply_appearance(window: &mut Window, cx: &mut App) {
         } else {
             appearance.editor_font_family.clone().into()
         };
-        // One font for the whole app: the UI uses the editor's monospace font.
-        theme.font_family = theme.mono_font_family.clone();
+        theme.font_family = match ui_font {
+            UiFont::Editor => theme.mono_font_family.clone(),
+            // The name GPUI resolves on every platform.
+            UiFont::System => ".SystemUIFont".into(),
+            UiFont::Named(name) => name.into(),
+        };
         // Toasts at the bottom right, above the status bar: at the top they
         // covered the toolbars (Cancel, Commit, AI Assistant).
         theme.notification.placement = gpui_kit::Anchor::BottomRight;
@@ -109,6 +158,8 @@ pub struct SettingsPanel {
     ui_font_size: Entity<InputState>,
     editor_font_size: Entity<InputState>,
     editor_font_family: Entity<InputState>,
+    ui_font: Entity<SelectState<SearchableVec<Choice<String>>>>,
+    grid_density: Entity<SelectState<SearchableVec<Choice<GridDensity>>>>,
     open_table_limit: Entity<InputState>,
     max_result_rows: Entity<InputState>,
     transaction_warn_minutes: Entity<InputState>,
@@ -124,6 +175,8 @@ pub struct SettingsPanel {
     /// The key comes from this environment variable, not from the store.
     ai_key_env: Option<&'static str>,
     draft: Settings,
+    /// `settings.toml` is being written.
+    saving: bool,
     status: Status,
     scroll: ScrollHandle,
 }
@@ -136,6 +189,17 @@ impl SettingsPanel {
             let items = ThemeChoice::ALL
                 .iter()
                 .map(|t| Choice::new(*t, t.to_string()))
+                .collect::<Vec<_>>();
+            SelectState::new(items, Some(IndexPath::new(0)), window, cx).searchable(true)
+        });
+        let ui_font = cx.new(|cx| {
+            let items = ui_font_choices("", installed_fonts(cx));
+            SelectState::new(items, Some(IndexPath::new(0)), window, cx).searchable(true)
+        });
+        let grid_density = cx.new(|cx| {
+            let items = GridDensity::ALL
+                .iter()
+                .map(|d| Choice::new(*d, d.to_string()))
                 .collect::<Vec<_>>();
             SelectState::new(items, Some(IndexPath::new(0)), window, cx).searchable(true)
         });
@@ -187,6 +251,8 @@ impl SettingsPanel {
             ai_key_saved: None,
             ai_key_env: None,
             theme,
+            ui_font,
+            grid_density,
             ui_font_size: input("14", window, cx),
             editor_font_size: input("13", window, cx),
             editor_font_family: input("JetBrains Mono NL", window, cx),
@@ -194,6 +260,7 @@ impl SettingsPanel {
             max_result_rows: input("0 = no limit", window, cx),
             transaction_warn_minutes: input("0 = never", window, cx),
             draft: Settings::default(),
+            saving: false,
             status: Status::None,
             scroll: ScrollHandle::new(),
         };
@@ -225,6 +292,12 @@ impl SettingsPanel {
         {
             cx.observe(&updater, |_, _, cx| cx.notify()).detach();
         }
+        cx.observe_global_in::<InstalledFonts>(window, |this, window, cx| {
+            // Keep what is chosen in the form, saved or not.
+            let chosen = this.ui_font.read(cx).selected_value().cloned();
+            this.set_ui_font(chosen.unwrap_or_default(), window, cx);
+        })
+        .detach();
         this.load(settings(cx).clone(), window, cx);
         this.check_ai_key(cx);
         this
@@ -296,6 +369,7 @@ impl SettingsPanel {
 
     /// Fill the form with the settings in effect, scrolled to the top.
     pub fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        list_fonts(window, cx);
         self.load(settings(cx).clone(), window, cx);
         self.status = Status::None;
         self.scroll.set_offset(gpui_kit::point(px(0.), px(0.)));
@@ -306,6 +380,18 @@ impl SettingsPanel {
     pub fn show_ai(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show(window, cx);
         self.scroll.scroll_to_top_of_item(AI_SECTION);
+    }
+
+    fn set_ui_font(&mut self, font: String, window: &mut Window, cx: &mut Context<Self>) {
+        let items = ui_font_choices(&font, installed_fonts(cx));
+        let ix = items
+            .iter()
+            .position(|c| c.value == font)
+            .map(IndexPath::new);
+        self.ui_font.update(cx, |t, cx| {
+            t.set_items(items, window, cx);
+            t.set_selected_index(ix, window, cx);
+        });
     }
 
     fn load(&mut self, s: Settings, window: &mut Window, cx: &mut Context<Self>) {
@@ -380,6 +466,13 @@ impl SettingsPanel {
             .map(IndexPath::new);
         self.theme
             .update(cx, |t, cx| t.set_selected_index(ix, window, cx));
+        self.set_ui_font(s.appearance.ui_font_family.clone(), window, cx);
+        let density = GridDensity::ALL
+            .iter()
+            .position(|d| *d == s.appearance.grid_density)
+            .map(IndexPath::new);
+        self.grid_density
+            .update(cx, |t, cx| t.set_selected_index(density, window, cx));
         self.draft = s;
     }
 
@@ -403,6 +496,12 @@ impl SettingsPanel {
         s.appearance.ui_font_size = number(&self.ui_font_size, "UI font size")?;
         s.appearance.editor_font_size = number(&self.editor_font_size, "Editor font size")?;
         s.appearance.editor_font_family = text(&self.editor_font_family);
+        if let Some(font) = self.ui_font.read(cx).selected_value() {
+            s.appearance.ui_font_family = font.clone();
+        }
+        if let Some(density) = self.grid_density.read(cx).selected_value() {
+            s.appearance.grid_density = *density;
+        }
         s.query.open_table_limit = text(&self.open_table_limit)
             .parse()
             .map_err(|_| "Open table limit: enter a whole number".to_string())?;
@@ -438,18 +537,50 @@ impl SettingsPanel {
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saving {
+            return;
+        }
         match self.collect(cx) {
             Ok(new) => {
                 cx.set_global(AppSettings(new.clone()));
-                save_in_background(cx);
                 apply_appearance(window, cx);
-                self.load(new, window, cx);
-                self.status = Status::Ok("Saved".into());
+                self.load(new.clone(), window, cx);
                 cx.emit(SettingsEvent::Changed);
+                self.saving = true;
+                self.status = Status::None;
+                self.write(new, cx);
             }
             Err(e) => self.status = Status::Error(e.into()),
         }
         cx.notify();
+    }
+
+    /// Write the settings file, then say how that went.
+    fn write(&self, new: Settings, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let written = crate::runtime::blocking(move || new.save(&Settings::default_path()))
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r.map_err(|e| e.to_string()));
+            this.update(cx, |this, cx| {
+                this.saving = false;
+                this.status = match written {
+                    Ok(()) => Status::Ok("Saved".into()),
+                    Err(e) => {
+                        tracing::warn!("cannot save settings: {e}");
+                        Status::Error(
+                            "The settings are in effect, but could not be saved for the next \
+                             start. Check the disk space and the settings folder, then press \
+                             Save again."
+                                .into(),
+                        )
+                    }
+                };
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -579,6 +710,25 @@ impl SettingsPanel {
     }
 }
 
+/// The entries of the "UI font" dropdown. A chosen font that is not installed
+/// stays in the list, so saving other settings does not drop it.
+fn ui_font_choices(chosen: &str, installed: &[String]) -> Vec<Choice<String>> {
+    let mut items = vec![
+        Choice::new(String::new(), "Same as editor"),
+        Choice::new(rowlens_config::SYSTEM_UI_FONT.to_string(), "System"),
+    ];
+    if UiFont::resolve(chosen, installed) == UiFont::Editor && !chosen.is_empty() {
+        let title = if installed.is_empty() {
+            chosen.to_string() // not listed yet
+        } else {
+            format!("{chosen} (not installed)")
+        };
+        items.push(Choice::new(chosen.to_string(), title));
+    }
+    items.extend(installed.iter().map(|f| Choice::new(f.clone(), f.clone())));
+    items
+}
+
 const AI_EFFORTS: [&str; 3] = ["low", "medium", "high"];
 
 const FORMAT_CASES: [(FormatKeywordCase, &str); 3] = [
@@ -654,10 +804,16 @@ impl Render for SettingsPanel {
                                 crate::pick::select(&self.theme).into_any_element(),
                             ))
                             .child(field(
+                                "UI font",
+                                crate::pick::select(&self.ui_font)
+                                    .id("ui-font")
+                                    .into_any_element(),
+                            ))
+                            .child(field(
                                 "UI font size",
                                 div()
                                     .w(px(100.))
-                                    .child(Input::new(&self.ui_font_size).small())
+                                    .child(Input::new(&self.ui_font_size).id("ui-font-size").small())
                                     .into_any_element(),
                             ))
                             .child(field(
@@ -668,9 +824,16 @@ impl Render for SettingsPanel {
                                     .into_any_element(),
                             ))
                             .child(field(
-                                "Font (whole app)",
+                                "Editor font",
                                 Input::new(&self.editor_font_family)
+                                    .id("editor-font")
                                     .small()
+                                    .into_any_element(),
+                            ))
+                            .child(field(
+                                "Grid density",
+                                crate::pick::select(&self.grid_density)
+                                    .id("grid-density")
                                     .into_any_element(),
                             ))
                             .child(section("EDITOR"))
@@ -945,7 +1108,14 @@ impl Render for SettingsPanel {
                     .pt_2()
                     .border_t_1()
                     .border_color(cx.theme().border)
-                    .child(div().flex_1().text_sm().text_color(color).child(status))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_sm()
+                            .text_color(color)
+                            .child(status),
+                    )
                     .child(
                         Button::new("reset-settings")
                             .cursor_pointer()
@@ -962,8 +1132,13 @@ impl Render for SettingsPanel {
                             .primary()
                             .icon(crate::icons::SAVE)
                             .label("Save")
+                            .disabled(self.saving)
                             .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
                     ),
             )
     }
 }
+
+#[cfg(test)]
+#[path = "settings_ui_tests.rs"]
+mod ui_tests;

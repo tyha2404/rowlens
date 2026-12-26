@@ -308,3 +308,27 @@ async fn join_suggestions_after_table_hints() {
     let conn = connect(&config(&dir.path().join("j.db"))).await.unwrap();
     check_joins_after_table_hints(&*conn, "jh").await;
 }
+
+/// A path is a file name, never a URL: nothing in it is decoded.
+#[tokio::test]
+async fn special_characters_in_the_path() {
+    let dir = tempfile::tempdir().unwrap();
+    // Windows does not allow `?` in a file name.
+    let names: &[&str] = if cfg!(windows) {
+        &["dữ liệu 100%25 #1.db"]
+    } else {
+        &["dữ liệu 100%25 #1.db", "what?mode=ro&x=1.db"]
+    };
+    for name in names {
+        let path = dir.path().join(name);
+        let conn = connect(&config(&path)).await.unwrap();
+        run(&*conn, "CREATE TABLE here (id INTEGER)", 10)
+            .await
+            .unwrap();
+        assert!(path.is_file(), "{name} is the file that was opened");
+        let again = connect(&config(&path)).await.unwrap();
+        run(&*again, "SELECT id FROM here", 10).await.unwrap();
+    }
+    let files = std::fs::read_dir(dir.path()).unwrap().count();
+    assert_eq!(files, names.len(), "no other file was made");
+}

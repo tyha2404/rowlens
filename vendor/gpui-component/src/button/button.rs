@@ -794,6 +794,12 @@ impl RenderOnce for Button {
             .or_else(|| self.label.clone());
         // Like an HTML `title`, the tooltip describes the button.
         let description = self.tooltip.as_ref().map(|(tooltip, _)| tooltip.clone());
+        // Rowlens patch: a button that shows only an icon is named by its
+        // tooltip; without this a screen reader says just "button".
+        let (accessibility_label, description) = match accessibility_label {
+            None if children.is_empty() => (description, None),
+            label => (label, description),
+        };
         // A loading button with no icon shows the spinner where an icon would sit.
         let icon = self.icon.or_else(|| {
             self.loading.then(|| {

@@ -187,6 +187,8 @@ pub struct ConnectionManager {
     /// Extra options of the loaded connection, kept as-is on save.
     options: std::collections::BTreeMap<String, String>,
     confirm_delete: bool,
+    /// The "Open" dialog for a SQLite file is on screen.
+    picking_file: bool,
     status: Status,
     /// Open connections that are not saved (opened from a URL): offered
     /// for saving under the list.
@@ -270,11 +272,7 @@ impl ConnectionManager {
         let mut this = Self {
             connections,
             editing: None,
-            url: input(
-                "postgres://user:password@host:5432/db?sslmode=require",
-                window,
-                cx,
-            ),
+            url: input(Product::Postgres.example_url(), window, cx),
             name: input("My database", window, cx),
             group: input("(none)", window, cx),
             host: input("localhost", window, cx),
@@ -303,6 +301,7 @@ impl ConnectionManager {
             idle_tx_timeout: input("default", window, cx),
             options: Default::default(),
             confirm_delete: false,
+            picking_file: false,
             status: Status::None,
             unsaved: Vec::new(),
             adopting: None,
@@ -498,6 +497,9 @@ impl ConnectionManager {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.url.update(cx, |s, cx| {
+            s.set_placeholder(product.example_url(), window, cx)
+        });
         let port = product
             .default_port()
             .map(|p| p.to_string())
@@ -578,6 +580,40 @@ impl ConnectionManager {
         self.selected_product(cx).kind()
     }
 
+    /// Pick the SQLite file in the system's "Open" dialog.
+    fn browse_database(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.picking_file {
+            return;
+        }
+        self.picking_file = true;
+        cx.notify();
+        let answer = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose SQLite database".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let picked = picked_file(answer.await);
+            this.update_in(cx, |this, window, cx| {
+                this.picking_file = false;
+                match picked {
+                    // The form may show another connection by now.
+                    Ok(Some(path)) if this.selected_kind(cx) == DriverKind::Sqlite => {
+                        let path = path.display().to_string();
+                        this.database
+                            .update(cx, |s, cx| s.set_value(path, window, cx));
+                    }
+                    Ok(_) => {}
+                    Err(message) => this.set_status_error(message.to_owned(), cx),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Fill the form from the URL field.
     fn apply_url(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let url = self.url.read(cx).value();
@@ -630,6 +666,12 @@ impl ConnectionManager {
         c.password = (!password.is_empty()).then_some(password);
         c.remember_password = self.remember_password && kind.is_networked();
         c.database = opt(text(&self.database));
+        if kind == DriverKind::Sqlite {
+            // SQLite takes `~` for a folder of that name.
+            c.database = c
+                .database
+                .map(|p| expand_home(&p).to_string_lossy().into_owned());
+        }
         c.ssl_mode = self
             .ssl_mode
             .read(cx)
@@ -924,7 +966,7 @@ impl ConnectionManager {
                             .cursor_pointer()
                             .small()
                             .ghost()
-                            .icon(IconName::FolderOpen)
+                            .icon(crate::icons::BROWSE)
                             .label("Import…")
                             .on_click(
                                 cx.listener(|_, _, _, cx| cx.emit(ManagerEvent::ImportRequested)),
@@ -1056,7 +1098,12 @@ impl ConnectionManager {
                 "URL",
                 h_flex()
                     .gap_2()
-                    .child(div().flex_1().child(Input::new(&self.url).small()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&self.url).id("connection-url").small()),
+                    )
                     .child(
                         Button::new("apply-url")
                             .cursor_pointer()
@@ -1078,7 +1125,7 @@ impl ConnectionManager {
                 "Type",
                 v_flex()
                     .gap_1()
-                    .child(crate::pick::select(&self.kind))
+                    .child(crate::pick::select(&self.kind).id("connection-type"))
                     .children(self.selected_product(cx).hint().map(|hint| {
                         div()
                             .text_xs()
@@ -1126,7 +1173,29 @@ impl ConnectionManager {
                     _ if networked => "Database",
                     _ => "File",
                 },
-                Input::new(&self.database).small().into_any_element(),
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&self.database).id("connection-database").small()),
+                    )
+                    .when(kind == DriverKind::Sqlite, |this| {
+                        this.child(
+                            Button::new("browse-database")
+                                .flex_shrink_0()
+                                .small()
+                                .icon(crate::icons::BROWSE)
+                                .label("Browse…")
+                                .disabled(self.picking_file)
+                                .pointer_if(!self.picking_file)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.browse_database(window, cx)
+                                })),
+                        )
+                    })
+                    .into_any_element(),
             ))
             .when(kind == DriverKind::Postgres, |this| {
                 this.child(field(
@@ -1370,6 +1439,24 @@ fn expand_home(path: &str) -> PathBuf {
     }
 }
 
+/// What the "Open" dialog answered: a file, or nothing when it was closed.
+/// The error is the sentence for the status line.
+fn picked_file<E: std::fmt::Display, C: std::fmt::Display>(
+    answer: Result<Result<Option<Vec<PathBuf>>, E>, C>,
+) -> Result<Option<PathBuf>, &'static str> {
+    let error = match answer {
+        Ok(Ok(paths)) => return Ok(paths.and_then(|p| p.into_iter().next())),
+        Ok(Err(e)) => e.to_string(),
+        Err(e) => e.to_string(),
+    };
+    tracing::warn!("cannot open the file dialog: {error}");
+    Err("The file dialog could not be opened. Type the path instead.")
+}
+
+#[cfg(test)]
+#[path = "connection_ui_tests.rs"]
+mod ui_tests;
+
 #[cfg(test)]
 mod tests {
     use gpui_kit::component::Root;
@@ -1414,6 +1501,24 @@ mod tests {
             ..SshConfig::default()
         });
         c
+    }
+
+    #[test]
+    fn a_failed_file_dialog_is_not_a_cancel() {
+        use super::picked_file;
+        type Answer = Result<Result<Option<Vec<std::path::PathBuf>>, String>, String>;
+
+        let one: Answer = Ok(Ok(Some(vec!["/tmp/a b.db".into()])));
+        assert_eq!(picked_file(one), Ok(Some("/tmp/a b.db".into())));
+        let closed: Answer = Ok(Ok(None));
+        assert_eq!(picked_file(closed), Ok(None));
+
+        let message = "The file dialog could not be opened. Type the path instead.";
+        let failed: Answer = Ok(Err("portal: org.freedesktop.portal.Desktop".into()));
+        assert_eq!(picked_file(failed), Err(message));
+        // The platform dropped the request without an answer.
+        let dropped: Answer = Err("oneshot canceled".into());
+        assert_eq!(picked_file(dropped), Err(message));
     }
 
     #[gpui_kit::test]

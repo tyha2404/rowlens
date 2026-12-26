@@ -17,6 +17,11 @@ pub enum StoreError {
     Parse { path: PathBuf, message: String },
     #[error("{path} was written by a newer Rowlens (format version {version})")]
     Version { path: PathBuf, version: u32 },
+    #[error(
+        "nothing was saved, because the saved connections could not be read; \
+         repair or remove connections.toml, then press Retry in the Explorer"
+    )]
+    Unreadable,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -71,8 +76,9 @@ impl ConnectionStore {
         Ok(Self { path, connections })
     }
 
-    /// An empty store that is never written to disk (`save` is a no-op
-    /// until a path is set). Used when the config file cannot be read.
+    /// An empty store that stands in for a file that cannot be read. `save`
+    /// fails, so the user's file is not replaced and no change is lost
+    /// without a word.
     pub fn in_memory() -> Self {
         Self {
             path: PathBuf::new(),
@@ -135,7 +141,7 @@ impl ConnectionStore {
     /// Write the file atomically (temp file + rename).
     pub fn save(&self) -> Result<(), StoreError> {
         if self.path.as_os_str().is_empty() {
-            return Ok(());
+            return Err(StoreError::Unreadable);
         }
         let write_err = |source| StoreError::Write {
             path: self.path.clone(),
@@ -248,6 +254,15 @@ mod tests {
         c.remember_password = true;
         c.read_only = true;
         c
+    }
+
+    /// The store that stands in for an unreadable file must not pretend.
+    #[test]
+    fn an_unreadable_file_refuses_to_save() {
+        let mut store = ConnectionStore::in_memory();
+        store.upsert(sample());
+        let err = store.save().expect_err("nothing was written");
+        assert!(err.to_string().contains("could not be read"), "{err}");
     }
 
     #[test]

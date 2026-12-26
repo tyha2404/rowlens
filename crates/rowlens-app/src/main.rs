@@ -11,6 +11,7 @@ mod connections;
 mod console;
 #[cfg(test)]
 mod console_ui_tests;
+mod contrast;
 mod dashboard;
 mod data_tools;
 mod databases;

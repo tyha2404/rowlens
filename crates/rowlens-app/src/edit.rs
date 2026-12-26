@@ -205,6 +205,32 @@ pub struct Change {
     pub refetch: Option<String>,
 }
 
+/// The statements as the question before a save shows them: each one in full,
+/// because its end says which row it changes. Only a huge value is cut, in the
+/// middle, and a long list at its end; "Preview the SQL" has everything.
+pub fn question_sql(changes: &[Change]) -> String {
+    const STATEMENTS: usize = 50;
+    /// Characters kept at each end of a statement.
+    const ENDS: usize = 2_000;
+    let mut lines: Vec<String> = changes
+        .iter()
+        .take(STATEMENTS)
+        .map(|c| {
+            let hidden = c.sql.chars().count().saturating_sub(2 * ENDS);
+            if hidden == 0 {
+                return format!("{};", c.sql);
+            }
+            let start: String = c.sql.chars().take(ENDS).collect();
+            let end: String = c.sql.chars().skip(ENDS + hidden).collect();
+            format!("{start} … {hidden} characters not shown … {end};")
+        })
+        .collect();
+    if changes.len() > STATEMENTS {
+        lines.push(format!("… and {} more", changes.len() - STATEMENTS));
+    }
+    lines.join("\n")
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChangeKind {
     Delete { row: usize },
@@ -1035,6 +1061,41 @@ mod tests {
             Some("SELECT `id`, `name`, `note` FROM `users` WHERE `id` = LAST_INSERT_ID()")
         );
         assert_eq!(changes[2].sql, "INSERT INTO `users` () VALUES ()");
+    }
+
+    fn update(sql: &str) -> Change {
+        Change {
+            sql: sql.into(),
+            kind: ChangeKind::Delete { row: 0 },
+            before: None,
+            refetch: None,
+        }
+    }
+
+    /// SAFE-03: the end of a statement says which row it changes.
+    #[test]
+    fn a_save_question_shows_whole_statements() {
+        let long = format!(
+            "UPDATE \"t\" SET \"name\" = '{}\n  y' WHERE \"id\" = 1",
+            "x".repeat(200)
+        );
+        let text = question_sql(&[update(&long), update("DELETE FROM t WHERE id = 2")]);
+        assert_eq!(text, format!("{long};\nDELETE FROM t WHERE id = 2;"));
+    }
+
+    /// A huge value is cut in the middle, and a long list at its end.
+    #[test]
+    fn a_save_question_stays_small() {
+        let huge = format!("UPDATE t SET a = '{}' WHERE id = 1", "é".repeat(1_000_000));
+        let text = question_sql(&[update(&huge)]);
+        assert!(text.chars().count() < 5_000);
+        assert!(text.starts_with("UPDATE t SET a = '") && text.ends_with("' WHERE id = 1;"));
+        assert!(text.contains("characters not shown"));
+
+        let many: Vec<_> = (0..60).map(|i| update(&format!("DELETE {i}"))).collect();
+        let text = question_sql(&many);
+        assert!(text.contains("DELETE 49;") && !text.contains("DELETE 50;"));
+        assert!(text.ends_with("… and 10 more"));
     }
 }
 

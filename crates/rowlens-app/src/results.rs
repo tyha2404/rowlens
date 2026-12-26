@@ -9,6 +9,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName;
+use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::Size as ComponentSize;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
@@ -331,14 +333,27 @@ impl TableDelegate for ResultDelegate {
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
         if self.editing == Some((self.row_ref(row_ix), col_ix)) {
+            // The box of a small input is 1.5 lines of the UI font: with a
+            // large font it is taller than a compact row.
+            let row = grid_row_height(cx);
+            let small = f32::from(cx.theme().font_size) * 1.5 < f32::from(row);
+            let compact = crate::settings::settings(cx).appearance.grid_density
+                == rowlens_config::GridDensity::Compact;
             return h_flex()
                 .size_full()
                 .px_1()
                 .items_center()
                 .child(
-                    div()
-                        .w_full()
-                        .child(Input::new(&self.cell_input).small().appearance(false)),
+                    div().w_full().child(
+                        Input::new(&self.cell_input)
+                            .id("cell-input")
+                            .with_size(if compact && !small {
+                                ComponentSize::XSmall
+                            } else {
+                                ComponentSize::Small
+                            })
+                            .appearance(false),
+                    ),
                 )
                 .into_any_element();
         }
@@ -355,9 +370,9 @@ impl TableDelegate for ResultDelegate {
                     None => {
                         let v = &self.data.data_row(ix)[col_ix];
                         tone = match v {
-                            Value::Bool(true) => Some(theme.success),
-                            Value::Bool(false) => Some(theme.danger),
-                            Value::Json(_) => Some(theme.info),
+                            Value::Bool(true) => Some(crate::contrast::text(theme.success, cx)),
+                            Value::Bool(false) => Some(crate::contrast::text(theme.danger, cx)),
+                            Value::Json(_) => Some(crate::contrast::text(theme.info, cx)),
                             _ => None,
                         };
                         let shown = match v {
@@ -450,6 +465,12 @@ impl TableDelegate for ResultDelegate {
     fn cell_label(&self, row_ix: usize, col_ix: usize, _: &App) -> Option<SharedString> {
         Some(self.current_text(row_ix, col_ix).into())
     }
+}
+
+/// Row height of the result grids, as chosen in the settings.
+fn grid_row_height(cx: &App) -> Pixels {
+    let appearance = &crate::settings::settings(cx).appearance;
+    px(appearance.grid_density.row_height(appearance.ui_font_size))
 }
 
 /// The cells of a selected block: its columns and the fetched rows in it
@@ -2107,6 +2128,12 @@ impl ResultsPanel {
         }
     }
 
+    /// The selected cell of the first result, for the UI tests.
+    #[cfg(test)]
+    pub fn first_selected_cell(&self, cx: &App) -> Option<(usize, usize)> {
+        self.selected_cell(0, cx)
+    }
+
     /// The rows an action applies to: every row of the selected block when
     /// `row` (the one a menu was opened on) is part of it, else just `row`.
     /// Without `row`, the selected block or the selected row. Ascending.
@@ -2977,8 +3004,13 @@ impl ResultsPanel {
 
         let mut tabs = vec![tab(0, output_label, self.active == 0, cx).into_any_element()];
         for (i, set) in self.sets.iter().enumerate() {
-            let rows = set.table.read(cx).delegate().data.len();
-            let label = format!("{} ({rows})", set.title).into();
+            // One result: the line below the grid says how many rows it has.
+            let label = if self.sets.len() == 1 {
+                set.title.clone()
+            } else {
+                let rows = set.table.read(cx).delegate().data.len() as u64;
+                format!("{} ({})", set.title, crate::data_tools::group_digits(rows)).into()
+            };
             tabs.push(tab(i + 1, label, self.active == i + 1, cx).into_any_element());
         }
         h_flex()
@@ -2992,14 +3024,15 @@ impl ResultsPanel {
     fn render_grid_toolbar(&self, set_ix: usize, cx: &mut Context<Self>) -> impl IntoElement {
         let set = &self.sets[set_ix];
         let data = &set.table.read(cx).delegate().data;
-        // Server paging already says how many rows there are; repeat the
-        // page's own count only when a filter hides some of them.
+        // The line below the grid says how many rows there are. Here only what
+        // it does not say: how many a filter leaves, and how far a run is.
         let count: Option<SharedString> = if data.is_filtered() {
-            Some(format!("{} of {}", data.visible_len(), plural(data.len(), "row")).into())
-        } else if set.server.is_some() {
-            None
-        } else {
+            let visible = crate::data_tools::group_digits(data.visible_len() as u64);
+            Some(format!("{visible} of {}", plural(data.len(), "row")).into())
+        } else if set.server.is_none() && set.summary.is_none() {
             Some(plural(data.len(), "row").into())
+        } else {
+            None
         };
         let panel = cx.entity().downgrade();
         let export_panel = panel.clone();
@@ -3537,11 +3570,9 @@ impl ResultsPanel {
                     .child(
                         div()
                             .id("editable")
-                            .child(
-                                gpui_kit::component::Icon::new(IconName::Pencil)
-                                    .xsmall()
-                                    .text_color(muted),
-                            )
+                            .text_xs()
+                            .text_color(muted)
+                            .child("Editable")
                             .mr_1()
                             .tooltip({
                                 let table = target.table.clone();
@@ -3584,7 +3615,7 @@ impl ResultsPanel {
                             .cursor_pointer()
                             .small()
                             .ghost()
-                            .label("NULL")
+                            .label("Set NULL")
                             .tooltip("Set the selected cell to NULL")
                             .disabled(busy)
                             .pointer_if(!busy)
@@ -3705,10 +3736,18 @@ impl ResultsPanel {
                                     this.child(render_grid_skeleton(cx))
                                 }
                                 _ => this.child(
-                                    DataTable::new(&set.table)
-                                        .stripe(true)
-                                        .bordered(false)
-                                        .header_row_height(px(44.)),
+                                    // A custom row height sets no text size.
+                                    div()
+                                        .size_full()
+                                        .text_sm()
+                                        .font_family(cx.theme().mono_font_family.clone())
+                                        .child(
+                                            DataTable::new(&set.table)
+                                                .with_size(ComponentSize::Size(grid_row_height(cx)))
+                                                .stripe(true)
+                                                .bordered(false)
+                                                .header_row_height(px(44.)),
+                                        ),
                                 ),
                             }),
                     )
@@ -3744,7 +3783,7 @@ impl ResultsPanel {
                             plural(*count as usize, "row"),
                             format_ms(elapsed.as_millis() as u64)
                         ),
-                        theme.success,
+                        crate::contrast::text(theme.success, cx),
                     ),
                     LogStatus::Affected { count, elapsed } => (
                         format!(
@@ -3752,10 +3791,14 @@ impl ResultsPanel {
                             plural(*count as usize, "row"),
                             format_ms(elapsed.as_millis() as u64)
                         ),
-                        theme.success,
+                        crate::contrast::text(theme.success, cx),
                     ),
-                    LogStatus::Failed(msg) => (msg.clone(), theme.danger),
-                    LogStatus::Cancelled => ("cancelled".into(), theme.warning),
+                    LogStatus::Failed(msg) => {
+                        (msg.clone(), crate::contrast::text(theme.danger, cx))
+                    }
+                    LogStatus::Cancelled => {
+                        ("cancelled".into(), crate::contrast::text(theme.warning, cx))
+                    }
                     LogStatus::Info => (String::new(), theme.muted_foreground),
                 };
                 let is_info = matches!(entry.status, LogStatus::Info);
@@ -3792,6 +3835,7 @@ impl ResultsPanel {
                 crate::motion::log_enter(SharedString::from(format!("log-{run}-{entry_ix}")), line)
                     .into_any_element()
             }))
+            .test_support()
     }
 }
 
@@ -4144,7 +4188,7 @@ impl Render for ResultsPanel {
     }
 }
 
-fn render_grid_skeleton(cx: &App) -> impl IntoElement {
+pub fn render_grid_skeleton(cx: &App) -> impl IntoElement {
     let theme = cx.theme();
     let widths = [px(70.), px(160.), px(220.), px(140.), px(110.)];
     v_flex()
@@ -4213,20 +4257,29 @@ pub fn clean_display_sql(sql: &str, dialect: Dialect) -> String {
     rowlens_sql::format_sql(&unwrapped, dialect, &rowlens_sql::FormatOptions::default())
 }
 
-/// `1 row`, `2 rows`.
+/// `1 row`, `2 rows`, `20,000 rows`.
 pub fn plural<N>(n: N, noun: &str) -> String
 where
     N: Copy + std::fmt::Display + PartialEq + From<u8>,
 {
     if n == N::from(1) {
-        format!("1 {noun}")
-    } else {
-        format!("{n} {noun}s")
+        return format!("1 {noun}");
     }
+    let n = n.to_string();
+    let n = n.parse().map_or(n, crate::data_tools::group_digits);
+    format!("{n} {noun}s")
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn counts_group_their_digits() {
+        assert_eq!(super::plural(1, "row"), "1 row");
+        assert_eq!(super::plural(999, "row"), "999 rows");
+        assert_eq!(super::plural(20000, "row"), "20,000 rows");
+        assert_eq!(super::plural(1234567, "row"), "1,234,567 rows");
+    }
+
     #[test]
     fn clean_display_sql_unwraps_and_formats_plain_table_queries() {
         let raw = "SELECT * FROM (\nSELECT * FROM \"public\".\"articles\"\n) _rowlens_q WHERE \"source_id\" IN ('2') LIMIT 500";

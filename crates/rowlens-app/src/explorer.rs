@@ -90,6 +90,10 @@ pub enum ExplorerEvent {
     ManageConnections,
     /// Import connections from another tool.
     ImportConnections,
+    /// Read the connection file again after it could not be read.
+    ReloadConnections,
+    /// Show the connection file in the file manager.
+    ShowConnectionsFile,
 }
 
 /// Schemas a table search does not load on its own.
@@ -283,6 +287,8 @@ pub struct Explorer {
     hit_id: Option<SharedString>,
     /// Rows the current search found.
     match_count: usize,
+    /// Why the saved connections could not be read, if they could not.
+    load_error: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -360,8 +366,15 @@ impl Explorer {
             hit: None,
             hit_id: None,
             match_count: 0,
+            load_error: None,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// Say that the saved connections could not be read (`None`: they were).
+    pub fn set_load_error(&mut self, error: Option<String>, cx: &mut Context<Self>) {
+        self.load_error = error.map(Into::into);
+        cx.notify();
     }
 
     /// Replace the list of connection slots and active connection from the workspace.
@@ -1932,14 +1945,22 @@ impl Explorer {
                 this.child(
                     div()
                         .flex_shrink_0()
+                        .id("explorer-open-count")
                         .mr_1()
                         .px_1p5()
                         .rounded_full()
                         .bg(cx.theme().success.opacity(0.14))
                         .text_size(px(10.))
                         .line_height(px(14.))
-                        .text_color(cx.theme().success)
-                        .child(format!("{connected_count} live")),
+                        .text_color(crate::contrast::text_on_tint(cx.theme().success, 0.14, cx))
+                        .child(format!("{connected_count} open"))
+                        .tooltip(move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(format!(
+                                "{} open",
+                                crate::results::plural(connected_count, "connection")
+                            ))
+                            .build(window, cx)
+                        }),
                 )
             })
             .child(
@@ -2060,6 +2081,74 @@ impl Explorer {
                     .prefix(Icon::new(IconName::Search).small().text_color(muted)),
             )
             .children(status)
+    }
+
+    /// The connection file is there but cannot be read. Never shown as an
+    /// empty list: the user would think the connections are gone.
+    fn render_load_error(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        v_flex()
+            .when(self.slots.is_empty(), |this| {
+                this.flex_1().justify_center().pb_10()
+            })
+            .items_center()
+            .gap_3()
+            .px_6()
+            .py_3()
+            .child(
+                Icon::new(IconName::TriangleAlert)
+                    .size_6()
+                    .text_color(theme.danger),
+            )
+            .child(
+                v_flex()
+                    .w_full()
+                    .items_center()
+                    .gap_1()
+                    .text_center()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_semibold()
+                            .child("Saved connections could not be read"),
+                    )
+                    .child(div().text_xs().text_color(theme.muted_foreground).child(
+                        "Your file was not changed. Repair connections.toml, then retry. \
+                         Until then, no connection can be saved.",
+                    )),
+            )
+            .child(
+                v_flex()
+                    .gap_1p5()
+                    .w_full()
+                    .max_w(px(200.))
+                    .child(
+                        Button::new("explorer-load-retry")
+                            .cursor_pointer()
+                            .small()
+                            .primary()
+                            .w_full()
+                            .icon(IconName::RefreshCw)
+                            .label("Retry")
+                            .on_click(
+                                cx.listener(|_, _, _, cx| {
+                                    cx.emit(ExplorerEvent::ReloadConnections)
+                                }),
+                            ),
+                    )
+                    .child(
+                        Button::new("explorer-load-show")
+                            .cursor_pointer()
+                            .small()
+                            .ghost()
+                            .w_full()
+                            .icon(IconName::FolderOpen)
+                            .label("Show file")
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                cx.emit(ExplorerEvent::ShowConnectionsFile)
+                            })),
+                    ),
+            )
     }
 
     /// No saved connection yet: say so, and offer the two ways to add one.
@@ -2348,8 +2437,11 @@ impl Render for Explorer {
             .when(!self.slots.is_empty(), |this| {
                 this.child(self.render_search(cx))
             })
-            .when(self.slots.is_empty(), |this| {
-                this.child(self.render_empty(cx))
+            .map(|this| match self.load_error.is_some() {
+                // Above the connections opened without saving, if any.
+                true => this.child(self.render_load_error(cx)),
+                false if self.slots.is_empty() => this.child(self.render_empty(cx)),
+                false => this,
             })
             .child(
                 div().flex_1().min_h_0().child(
@@ -3200,6 +3292,8 @@ mod ui_tests {
             }
             ExplorerEvent::ManageConnections => "manage".into(),
             ExplorerEvent::ImportConnections => "import".into(),
+            ExplorerEvent::ReloadConnections => "reload".into(),
+            ExplorerEvent::ShowConnectionsFile => "show file".into(),
         }
     }
 
@@ -3372,6 +3466,42 @@ mod ui_tests {
         click(cx, handle, "explorer-empty-import");
         click(cx, handle, "explorer-new-connection");
         assert_eq!(take(&log), ["manage", "import", "manage"]);
+    }
+
+    /// EXP-09: a connection file that cannot be read is an error, not an
+    /// empty list that invites the user to start over.
+    #[gpui_kit::test]
+    fn an_unreadable_connection_file_is_not_an_empty_list(cx: &mut TestAppContext) {
+        let (handle, explorer, log) = open(cx);
+        cx.update(|cx| explorer.update(cx, |e, cx| e.set_load_error(Some("bad".into()), cx)));
+        frame(cx, handle);
+        let has = |cx: &mut TestAppContext, id: &'static str| {
+            cx.update_window(handle.into(), |_, window, _| window.try_find(id).is_some())
+                .unwrap()
+        };
+        assert!(!has(cx, "explorer-empty-new"), "looks like a first start");
+        assert!(has(cx, "explorer-load-retry"), "no way to try again");
+        click(cx, handle, "explorer-load-retry");
+        click(cx, handle, "explorer-load-show");
+        assert_eq!(take(&log), ["reload", "show file"]);
+
+        cx.update(|cx| explorer.update(cx, |e, cx| e.set_load_error(None, cx)));
+        frame(cx, handle);
+        assert!(has(cx, "explorer-empty-new"));
+    }
+
+    /// EXP-05: a button that shows only an icon is announced by its tooltip.
+    #[gpui_kit::test]
+    fn icon_buttons_have_a_name(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestQueryExt as _;
+        let (handle, _, _) = open(cx);
+        frame(cx, handle);
+        cx.update_window(handle.into(), |_, window, _| {
+            for name in ["New connection…", "Collapse all"] {
+                assert!(window.try_find_by_label(name).is_some(), "no {name:?}");
+            }
+        })
+        .unwrap();
     }
 
     /// Refresh on a database (which names no schema) reads its tables again.

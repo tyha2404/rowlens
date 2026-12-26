@@ -681,8 +681,9 @@ fn confirm_drop(
     let production = ctx.source.environment == rowlens_core::Environment::Production;
     let spec = crate::confirm::TypedConfirm {
         title: format!("Drop {} {}?", r.kind.label(), r.name),
+        headline: None,
         message: format!(
-            "This runs the statement below on {}{}. It cannot be undone.",
+            "This runs the statement above on {}{}. It cannot be undone.",
             ctx.source.display_name(),
             if production { " (PRODUCTION)" } else { "" }
         ),
