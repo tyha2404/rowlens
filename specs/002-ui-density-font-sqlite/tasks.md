@@ -95,7 +95,7 @@ Mọi test chỉ cần SQLite, không cần database server.
 ## Phase 6: Finish
 
 - [X] T032 Cập nhật SPEC.md (CONN-01, CONN-04, GRID-22, bảng cài đặt), README.md, CHANGELOG.md và docs/test-coverage.md
-- [ ] T033 Kiểm tra trong app đang chạy theo specs/002-ui-density-font-sqlite/quickstart.md: hộp thoại thật, font ô dữ liệu và khối SQL, theme sáng và tối, cửa sổ 800×500
+- [X] T033 Kiểm tra trong app đang chạy theo specs/002-ui-density-font-sqlite/quickstart.md: hộp thoại thật, font ô dữ liệu và khối SQL, theme sáng và tối, cửa sổ 800×500
 - [X] T034 Chạy `scripts/tdd gate` và sửa những gì nó báo
 
 ---
