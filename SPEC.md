@@ -1,6 +1,6 @@
 # Rowlens: Đặc tả tính năng hiện có
 
-> Phiên bản ứng dụng: **1.6.0**, gồm các bản sửa lỗi ở mục 17 · Cập nhật: 2026-12-27
+> Phiên bản ứng dụng: **1.7.0**, gồm các bản sửa lỗi ở mục 17 · Cập nhật: 2026-12-28
 >
 > Tài liệu mô tả những gì **mã nguồn đang làm**, không phải kế hoạch. Kế hoạch nằm ở
 > [docs/SPEC-remaining-sprints.md](docs/SPEC-remaining-sprints.md).

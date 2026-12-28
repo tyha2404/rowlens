@@ -3,7 +3,7 @@
 Packages for every version are on the
 [Releases](https://github.com/tyha2404/rowlens/releases) page.
 
-## Unreleased
+## 1.7.0 - 2026-12-28
 
 - **New black and gold look**, in both the light and the dark theme. Warnings and
   Staging are orange, so they are not mistaken for a selection. New installs
