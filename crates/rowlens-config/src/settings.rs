@@ -13,9 +13,9 @@ use crate::StoreError;
 #[serde(rename_all = "lowercase")]
 pub enum ThemeChoice {
     /// Follow the desktop's light / dark preference.
-    #[default]
     System,
     Light,
+    #[default]
     Dark,
 }
 
@@ -116,7 +116,7 @@ pub struct Appearance {
 impl Default for Appearance {
     fn default() -> Self {
         Self {
-            theme: ThemeChoice::System,
+            theme: ThemeChoice::default(),
             ui_font_size: 14.0,
             editor_font_size: 13.0,
             editor_font_family: String::new(),

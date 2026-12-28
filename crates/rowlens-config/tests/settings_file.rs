@@ -63,3 +63,17 @@ fn ui_font_survives_a_restart() {
         old_file_keeps_its_settings(&again);
     }
 }
+
+#[test]
+fn a_new_install_is_dark_and_a_saved_theme_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.toml");
+    let (settings, error) = Settings::load(&path);
+    assert_eq!(error, None);
+    assert_eq!(settings.appearance.theme, ThemeChoice::Dark);
+
+    fs::write(&path, "[appearance]\ntheme = \"system\"\n").unwrap();
+    let (settings, error) = Settings::load(&path);
+    assert_eq!(error, None);
+    assert_eq!(settings.appearance.theme, ThemeChoice::System);
+}

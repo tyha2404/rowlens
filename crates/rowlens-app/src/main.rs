@@ -49,6 +49,7 @@ mod slots;
 mod table_designer;
 #[cfg(test)]
 mod test_support;
+mod theme;
 mod tool_ui;
 mod tools;
 mod updater;

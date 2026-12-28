@@ -2379,7 +2379,7 @@ fn hover_actions(selected: bool, keep: Pixels, buttons: Vec<Button>, cx: &App) -
         .when(keep == px(0.), |this| this.rounded_r_md())
         .invisible()
         .group_hover("explorer-row", |s| s.visible())
-        .bg(theme.background)
+        .bg(theme.sidebar)
         .child(
             h_flex()
                 .h_full()
@@ -2431,6 +2431,7 @@ impl Render for Explorer {
 
         v_flex()
             .size_full()
+            .bg(cx.theme().sidebar)
             .min_w_0()
             .child(self.render_toolbar(window, cx))
             // Always there once a connection exists: no extra click to search.
@@ -2988,7 +2989,7 @@ fn render_connection_row(
             .size(px(7.))
             .rounded_full()
             .border_1()
-            .border_color(theme.background);
+            .border_color(theme.sidebar);
         if connected {
             // The fill fades in when the state flips (the key carries it).
             Some(

@@ -221,10 +221,8 @@ impl TableDelegate for ResultDelegate {
         let col = &self.data.columns[col_ix];
         let active = self.data.column_filter(col_ix).is_some();
         let theme = cx.theme();
-        // `primary` is near white/black in the default themes: use the
-        // accent blue so an active filter stands out.
         let funnel_color = if active {
-            theme.info
+            theme.link
         } else {
             theme.muted_foreground
         };

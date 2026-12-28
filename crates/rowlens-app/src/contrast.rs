@@ -33,7 +33,7 @@ fn readable(color: Hsla, background: Hsla) -> Hsla {
     color
 }
 
-fn contrast(a: Hsla, b: Hsla) -> f32 {
+pub(crate) fn contrast(a: Hsla, b: Hsla) -> f32 {
     let (a, b) = (luminance(a), luminance(b));
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }

@@ -232,7 +232,7 @@ E2E chạy trên SQLite, trừ khi tên test nêu CSDL khác.
 | APP-01 | Unit: `macos_has_app_and_window_menus`, `other_platforms_put_about_and_quit_in_file_and_help`, `menus_are_well_formed`<br>E2E: `every_menu_command_has_a_handler_in_the_workspace` | — |
 | APP-02 | E2E: `typing_narrows_the_list_and_enter_runs_the_top_match`, `arrow_keys_move_the_selection_and_wrap`, `view_menu_actions_do_their_job` | — |
 | APP-03 | Unit: `catalog_tables_skips_unloaded_schemas`, `matches_the_label_and_the_detail` | mở bảng từ Quick Open (e2e) |
-| APP-04 | Unit: `round_trip` | cửa sổ 800 × 500 (xem tay) |
+| APP-04 | Unit: `round_trip`<br>Integration: `a_new_install_is_dark_and_a_saved_theme_is_kept` | cửa sổ 800 × 500 (xem tay) |
 | APP-05 | — | `--version`, `--help` |
 | APP-10 | Unit: `semver_comparison` | — |
 | APP-11 | — | banner cập nhật (e2e) |

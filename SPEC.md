@@ -551,7 +551,7 @@ Danh sách phím tắt đầy đủ nằm ở [README](README.md#keyboard-shortc
 
 | Nhóm | Tuỳ chọn | Mặc định |
 |---|---|---|
-| Giao diện | Theme | Theo hệ thống |
+| Giao diện | Theme (cài đặt đã lưu được giữ nguyên) | Tối |
 | | Cỡ chữ giao diện / editor | 14 / 13 |
 | | Font editor (SQL và dữ liệu) | JetBrains Mono NL |
 | | Font giao diện: như editor, của hệ thống, hoặc một font trên máy (không còn trên máy thì dùng font editor) | như editor |

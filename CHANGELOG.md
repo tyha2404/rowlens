@@ -5,6 +5,9 @@ Packages for every version are on the
 
 ## Unreleased
 
+- **New black and gold look**, in both the light and the dark theme. Warnings and
+  Staging are orange, so they are not mistaken for a selection. New installs
+  start with the dark theme; a saved theme choice is kept.
 - **A connection file that cannot be read is no longer shown as an empty list.**
   The Explorer says so and offers Retry and Show file. Saving a connection
   meanwhile reports an error; before, it looked saved and was lost.
