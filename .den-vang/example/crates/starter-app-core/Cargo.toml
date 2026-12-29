@@ -1,0 +1,10 @@
+[package]
+name = "starter-app-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Core logic for Starter App"
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true

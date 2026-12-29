@@ -1,0 +1,7 @@
+/target
+*.swp
+.DS_Store
+.env
+/dist
+# Build output when the vendored crate is built or tested on its own
+/vendor/gpui-component/target

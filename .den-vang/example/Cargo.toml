@@ -1,0 +1,50 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+exclude = ["vendor"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+starter-app-core = { path = "crates/starter-app-core" }
+starter-app-config = { path = "crates/starter-app-config" }
+
+dirs = "7"
+futures = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+toml = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[profile.dev]
+# GPUI is very slow in pure debug builds; optimize dependencies only.
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+# No debug info for dependencies: less to emit and link on every build.
+debug = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
+# Quick local release-like builds: `cargo build --profile fast-release`.
+# No LTO and parallel codegen: several times faster to build than `release`.
+[profile.fast-release]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
+strip = false
+
+[patch.crates-io]
+# Local copy of gpui-component 0.12.0 with framework patches (see vendor/gpui-component).
+gpui-component = { path = "vendor/gpui-component" }

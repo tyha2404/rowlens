@@ -1,0 +1,29 @@
+[package]
+name = "starter-app-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Starter App desktop application"
+
+[[bin]]
+name = "starter-app"
+path = "src/main.rs"
+
+[dependencies]
+starter-app-core.workspace = true
+starter-app-config.workspace = true
+dirs.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+gpui-kit = "0.12"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+raw-window-handle = "0.6"
+x11rb = "0.13"
+
+[dev-dependencies]
+futures.workspace = true
+tempfile = "3"
+gpui-kit = { version = "0.12", features = ["test-support"] }

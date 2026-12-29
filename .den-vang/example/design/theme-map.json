@@ -1,0 +1,81 @@
+{
+  "theme": "crates/starter-app-app/assets/theme.json",
+  "mode": "dark",
+  "colors": {
+    "film": [
+      "sidebar.background",
+      "tab_bar.background",
+      "tab_bar.segmented.background",
+      "title_bar.background",
+      "status_bar.background"
+    ],
+    "well": [
+      "background",
+      "list.background",
+      "table.background",
+      "tab.active.background",
+      "accordion.background"
+    ],
+    "panel": [
+      "popover.background",
+      "muted.background"
+    ],
+    "raised": [
+      "border",
+      "window.border"
+    ],
+    "line": [
+      "input.border"
+    ],
+    "quiet": [
+      "muted.foreground",
+      "tab.foreground",
+      "table.head.foreground"
+    ],
+    "ink": [
+      "foreground",
+      "popover.foreground",
+      "sidebar.foreground",
+      "ring",
+      "caret"
+    ],
+    "wax": [
+      "primary.background",
+      "link",
+      "sidebar.primary.background",
+      "list.active.border",
+      "table.active.border"
+    ],
+    "wax-soft": [
+      "primary.hover.background",
+      "link.hover"
+    ],
+    "on-wax": [
+      "primary.foreground",
+      "sidebar.primary.foreground",
+      "danger.foreground",
+      "warning.foreground",
+      "success.foreground"
+    ],
+    "wax-face": [
+      "list.active.background",
+      "table.active.background"
+    ],
+    "alarm": [
+      "danger.background"
+    ],
+    "warn": [
+      "warning.background"
+    ],
+    "ok": [
+      "success.background"
+    ],
+    "overlay": [
+      "overlay"
+    ]
+  },
+  "radius": {
+    "control": "radius",
+    "dialog": "radius.lg"
+  }
+}

@@ -1,0 +1,910 @@
+#!/usr/bin/env -S python3 -B
+"""Design token validation, syncing, and standalone drift checking."""
+
+import json
+import os
+import re
+import sys
+import tempfile
+from pathlib import Path
+from typing import Optional
+
+sys.dont_write_bytecode = True
+
+_HEX_RE = re.compile(r"^#[0-9a-f]{6}([0-9a-f]{2})?$")
+_HEX_LITERAL_RE = re.compile(r'"#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?"')
+_COLOR_CALL_RE = re.compile(
+    r"\b(?:rgb|rgba)\(\s*0x|\bhsla\("
+    r"|\b(?:Hsla|Rgba)\s*\{"
+    r"|\bgpui(?:_kit)?::(?:red|green|blue|yellow|black|white|transparent_black|transparent_white|opaque_grey)\s*\("
+)
+_STD_IO_RE = re.compile(r"\bstd::(?:fs|net)\b|\bstd::\{[^}]*\b(?:fs|net)\b")
+_TOML_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?)?$")
+_MIN_SIZE_RE = re.compile(r"window_min_size\s*(?:=\s*|\()([^\n;]+)")
+_NUM_RE = re.compile(r"(\d+(?:\.\d*)?)")
+
+PLACEHOLDERS = (
+    "starter-owner/starter-app",
+    "app.starter.desktop",
+    "Starter App",
+    "StarterApp",
+    "STARTER_APP",
+    "starter_app",
+    "starter-app",
+)
+
+EXPECTED_CHANNEL = "1.100"
+EXPECTED_EDITION = "2024"
+EXPECTED_GPUI_KIT_MM = "0.12"
+SKIP_DIRS = {".den-vang", "vendor", "target", ".git", "__pycache__", "dist"}
+MACHINE_RULES = (
+    "DV-TECH-1",
+    "DV-TECH-2",
+    "DV-TECH-3",
+    "DV-ARCH-1",
+    "DV-ARCH-2",
+    "DV-LAYOUT-1",
+    "DV-DESIGN-1",
+    "DV-DESIGN-2",
+)
+
+
+class TokenError(Exception):
+    """Raised when tokens, theme-map, or theme files are invalid."""
+
+
+def _read_json(path: Path, label: str) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as err:
+        raise TokenError(f"{label} ({path}): {err}") from err
+    if not isinstance(data, dict):
+        raise TokenError(f"{label} ({path}): expected JSON object")
+    return data
+
+
+def load_tokens(tokens_path: Path) -> dict:
+    data = _read_json(tokens_path, "tokens.json")
+    errors: list[str] = []
+
+    version = data.get("version")
+    if not isinstance(version, str) or not version.strip():
+        errors.append("version: expected non-empty string")
+
+    colors = data.get("colors")
+    if not isinstance(colors, dict):
+        errors.append("colors: expected object")
+    else:
+        for name, value in colors.items():
+            if not isinstance(value, str) or not _HEX_RE.fullmatch(value):
+                errors.append(f"color {name}: expected #rrggbb or #rrggbbaa, got {value!r}")
+
+    radius = data.get("radius")
+    if not isinstance(radius, dict):
+        errors.append("radius: expected object")
+    else:
+        for name, value in radius.items():
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                errors.append(f"radius {name}: expected integer >= 0, got {value!r}")
+
+    if errors:
+        raise TokenError("\n".join(errors))
+    return data
+
+
+def load_theme_map(app_dir: Path) -> dict:
+    map_path = app_dir / "design" / "theme-map.json"
+    data = _read_json(map_path, "theme-map.json")
+    if not isinstance(data.get("theme"), str) or not data["theme"]:
+        raise TokenError(f"theme-map.json ({map_path}): missing 'theme' path")
+    if not isinstance(data.get("mode"), str) or not data["mode"]:
+        raise TokenError(f"theme-map.json ({map_path}): missing 'mode'")
+    if not isinstance(data.get("colors", {}), dict):
+        raise TokenError(f"theme-map.json ({map_path}): 'colors' must be an object")
+    if not isinstance(data.get("radius", {}), dict):
+        raise TokenError(f"theme-map.json ({map_path}): 'radius' must be an object")
+    return data
+
+
+def load_theme(app_dir: Path, theme_map: dict) -> tuple[Path, dict, dict]:
+    theme_path = app_dir / theme_map["theme"]
+    theme_data = _read_json(theme_path, "theme.json")
+    themes = theme_data.get("themes")
+    if not isinstance(themes, list):
+        raise TokenError(f"theme.json ({theme_path}): missing 'themes' list")
+    mode = theme_map["mode"]
+    target = next((t for t in themes if isinstance(t, dict) and t.get("mode") == mode), None)
+    if target is None:
+        raise TokenError(f"theme.json ({theme_path}): no theme with mode {mode!r}")
+    if not isinstance(target.get("colors"), dict):
+        raise TokenError(f"theme.json ({theme_path}): mode {mode!r} missing 'colors'")
+    return theme_path, theme_data, target
+
+
+def validate_bundle(tokens_path: Path, app_dir: Path) -> tuple[dict, dict, Path, dict, dict]:
+    tokens = load_tokens(tokens_path)
+    theme_map = load_theme_map(app_dir)
+    theme_path, theme_data, target_theme = load_theme(app_dir, theme_map)
+
+    errors: list[str] = []
+    token_colors = tokens["colors"]
+    token_radius = tokens["radius"]
+    theme_colors = target_theme["colors"]
+
+    for token_name, keys in theme_map.get("colors", {}).items():
+        if token_name not in token_colors:
+            errors.append(f"theme-map.json: unknown color token {token_name!r}")
+            continue
+        if not isinstance(keys, list):
+            errors.append(f"theme-map.json: keys for {token_name!r} must be a list")
+            continue
+        for key in keys:
+            if key not in theme_colors:
+                errors.append(f"theme.json: key {key!r} (for {token_name}) not found")
+
+    for token_name, key in theme_map.get("radius", {}).items():
+        if token_name not in token_radius:
+            errors.append(f"theme-map.json: unknown radius token {token_name!r}")
+            continue
+        if key not in target_theme:
+            errors.append(f"theme.json: radius key {key!r} (for {token_name}) not found")
+
+    if errors:
+        raise TokenError("\n".join(errors))
+    return tokens, theme_map, theme_path, theme_data, target_theme
+
+
+def _format_json(data: dict) -> str:
+    return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+
+
+def apply_tokens(tokens_path: Path, app_dir: Path) -> list[tuple[str, str, str, str]]:
+    tokens, theme_map, theme_path, theme_data, target_theme = validate_bundle(tokens_path, app_dir)
+    changes: list[tuple[str, str, str, str]] = []
+    token_colors = tokens["colors"]
+    token_radius = tokens["radius"]
+    theme_colors = target_theme["colors"]
+
+    for token_name, keys in theme_map.get("colors", {}).items():
+        expected = token_colors[token_name]
+        for key in keys:
+            old = theme_colors[key]
+            if old != expected:
+                changes.append((token_name, key, str(old), expected))
+                theme_colors[key] = expected
+
+    for token_name, key in theme_map.get("radius", {}).items():
+        expected = token_radius[token_name]
+        old = target_theme[key]
+        if old != expected:
+            changes.append((token_name, key, str(old), str(expected)))
+            target_theme[key] = expected
+
+    if changes:
+        rollback: list[tuple[Path, Optional[bytes], Optional[int]]] = []
+        _atomic_write(theme_path, _format_json(theme_data).encode("utf-8"), None, rollback)
+    return changes
+
+
+def _atomic_write(
+    path: Path,
+    content: bytes,
+    mode: Optional[int],
+    rollback: list[tuple[Path, Optional[bytes], Optional[int]]],
+) -> None:
+    prev_bytes: Optional[bytes] = None
+    prev_mode: Optional[int] = None
+    if path.exists():
+        prev_bytes = path.read_bytes()
+        prev_mode = path.stat().st_mode & 0o777
+    tmp_path: Optional[Path] = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb", dir=path.parent, prefix=f".{path.name}.tmp-", delete=False
+        ) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(content)
+        if mode is not None:
+            os.chmod(tmp_path, mode)
+        elif prev_mode is not None:
+            os.chmod(tmp_path, prev_mode)
+        os.replace(tmp_path, path)
+        rollback.append((path, prev_bytes, prev_mode))
+    except OSError as err:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        raise TokenError(f"could not write {path}: {err}") from err
+
+
+def _rollback_writes(rollback: list[tuple[Path, Optional[bytes], Optional[int]]]) -> None:
+    for path, prev_bytes, prev_mode in reversed(rollback):
+        try:
+            if prev_bytes is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.write_bytes(prev_bytes)
+                if prev_mode is not None:
+                    os.chmod(path, prev_mode)
+        except OSError:
+            pass
+
+
+def check_app(app_dir: Path, tokens_path: Optional[Path] = None) -> list[str]:
+    resolved_tokens = tokens_path or (app_dir / "design" / "tokens.json")
+    tokens = load_tokens(resolved_tokens)
+    theme_map = load_theme_map(app_dir)
+    _, _, target_theme = load_theme(app_dir, theme_map)
+
+    token_colors = tokens["colors"]
+    token_radius = tokens["radius"]
+    theme_colors = target_theme["colors"]
+    mismatches: list[str] = []
+
+    for token_name, keys in theme_map.get("colors", {}).items():
+        if token_name not in token_colors:
+            mismatches.append(f"theme-map.json: unknown color token {token_name!r}")
+            continue
+        expected = token_colors[token_name]
+        for key in keys:
+            if key not in theme_colors:
+                mismatches.append(f"{key} ({token_name}): missing, expected {expected}")
+            elif theme_colors[key] != expected:
+                mismatches.append(
+                    f"{key} ({token_name}): found {theme_colors[key]}, expected {expected}"
+                )
+
+    for token_name, key in theme_map.get("radius", {}).items():
+        if token_name not in token_radius:
+            mismatches.append(f"theme-map.json: unknown radius token {token_name!r}")
+            continue
+        expected = token_radius[token_name]
+        if key not in target_theme:
+            mismatches.append(f"{key} ({token_name}): missing, expected {expected}")
+        elif target_theme[key] != expected:
+            mismatches.append(
+                f"{key} ({token_name}): found {target_theme[key]}, expected {expected}"
+            )
+
+    return mismatches
+
+
+def app_status(tokens_path: Path, app_dir: Path) -> tuple[str, bool]:
+    latest_tokens = load_tokens(tokens_path)
+    latest = latest_tokens["version"]
+    app_tokens_path = app_dir / "design" / "tokens.json"
+    map_path = app_dir / "design" / "theme-map.json"
+    if not app_tokens_path.is_file() or not map_path.is_file():
+        return f"{app_dir}  -  not a den-vang app", False
+
+    try:
+        app_tokens = load_tokens(app_tokens_path)
+        app_ver = app_tokens["version"]
+        mismatches = check_app(app_dir, app_tokens_path)
+    except TokenError:
+        return f"{app_dir}  -  edited by hand", False
+
+    if mismatches:
+        return f"{app_dir}  {app_ver}  edited by hand", False
+    if app_ver != latest:
+        return f"{app_dir}  {app_ver}  behind (latest {latest})", False
+    if app_tokens != latest_tokens:
+        return f"{app_dir}  {app_ver}  out of sync (same version {app_ver})", False
+    return f"{app_dir}  {app_ver}  current", True
+
+
+class TomlError(Exception):
+    """Raised when a TOML file cannot be parsed."""
+
+
+def _split_toml_items(raw: str, open_ch: str, close_ch: str) -> list[str]:
+    items: list[str] = []
+    cur: list[str] = []
+    depth = 0
+    quote: Optional[str] = None
+    escaped = False
+    for ch in raw:
+        if quote is not None:
+            cur.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\" and quote == '"':
+                escaped = True
+            elif ch == quote:
+                quote = None
+            continue
+        if ch in ('"', "'"):
+            quote = ch
+            cur.append(ch)
+        elif ch in ("[", "{"):
+            depth += 1
+            cur.append(ch)
+        elif ch in ("]", "}"):
+            depth -= 1
+            cur.append(ch)
+        elif ch == "," and depth == 0:
+            item = "".join(cur).strip()
+            if item:
+                items.append(item)
+            cur = []
+        else:
+            cur.append(ch)
+    tail = "".join(cur).strip()
+    if tail:
+        items.append(tail)
+    return items
+
+
+def _strip_toml_comment(line: str) -> str:
+    quote: Optional[str] = None
+    escaped = False
+    for ix, ch in enumerate(line):
+        if quote is not None:
+            if escaped:
+                escaped = False
+            elif ch == "\\" and quote == '"':
+                escaped = True
+            elif ch == quote:
+                quote = None
+        elif ch in ('"', "'"):
+            quote = ch
+        elif ch == "#":
+            return line[:ix]
+    return line
+
+
+def _parse_toml_value(raw: str, line_no: int) -> object:
+    s = raw.strip()
+    if not s:
+        raise TomlError(f"line {line_no}: missing value")
+    if (s.startswith('"""') and s.endswith('"""') and len(s) >= 6) or (
+        s.startswith("'''") and s.endswith("'''") and len(s) >= 6
+    ):
+        inner = s[3:-3]
+        if inner.startswith("\n"):
+            inner = inner[1:]
+        return inner
+    if (s.startswith('"') and s.endswith('"')) or (s.startswith("'") and s.endswith("'")):
+        if len(s) < 2:
+            raise TomlError(f"line {line_no}: unterminated string")
+        inner = s[1:-1]
+        if s.startswith('"'):
+            return bytes(inner, "utf-8").decode("unicode_escape")
+        return inner
+    if s == "true":
+        return True
+    if s == "false":
+        return False
+    if _TOML_DATE_RE.fullmatch(s):
+        return s
+    if s.startswith("[") and s.endswith("]"):
+        return [_parse_toml_value(part, line_no) for part in _split_toml_items(s[1:-1], "[", "]")]
+    if s.startswith("{") and s.endswith("}"):
+        out: dict[str, object] = {}
+        for part in _split_toml_items(s[1:-1], "{", "}"):
+            if "=" not in part:
+                raise TomlError(f"line {line_no}: expected '=' in inline table")
+            k, v = part.split("=", 1)
+            _set_dotted(out, _parse_toml_key(k, line_no), _parse_toml_value(v, line_no))
+        return out
+    try:
+        return int(s)
+    except ValueError:
+        pass
+    try:
+        return float(s)
+    except ValueError as err:
+        raise TomlError(f"line {line_no}: invalid value {s!r}") from err
+
+
+def _parse_toml_key(raw: str, line_no: int) -> list[str]:
+    parts: list[str] = []
+    cur: list[str] = []
+    quote: Optional[str] = None
+    for ch in raw.strip():
+        if quote is not None:
+            if ch == quote:
+                quote = None
+            else:
+                cur.append(ch)
+        elif ch in ('"', "'"):
+            quote = ch
+        elif ch == ".":
+            part = "".join(cur).strip()
+            if not part:
+                raise TomlError(f"line {line_no}: empty key")
+            parts.append(part)
+            cur = []
+        else:
+            cur.append(ch)
+    if quote is not None:
+        raise TomlError(f"line {line_no}: unterminated quoted key")
+    tail = "".join(cur).strip()
+    if not tail:
+        raise TomlError(f"line {line_no}: empty key")
+    parts.append(tail)
+    return parts
+
+
+def _set_dotted(root: dict, path: list[str], value: object) -> None:
+    cur = root
+    for part in path[:-1]:
+        nxt = cur.get(part)
+        if not isinstance(nxt, dict):
+            nxt = {}
+            cur[part] = nxt
+        cur = nxt
+    cur[path[-1]] = value
+
+
+def _get_dotted(root: dict, path: list[str], default: object = None) -> object:
+    cur: object = root
+    for part in path:
+        if not isinstance(cur, dict) or part not in cur:
+            return default
+        cur = cur[part]
+    return cur
+
+
+def parse_toml(text: str, filename: str = "TOML") -> tuple[dict, dict[tuple[str, ...], int]]:
+    root: dict = {}
+    lines_map: dict[tuple[str, ...], int] = {}
+    section: list[str] = []
+    raw_lines = text.splitlines()
+    ix = 0
+    while ix < len(raw_lines):
+        line_no = ix + 1
+        line = _strip_toml_comment(raw_lines[ix]).strip()
+        ix += 1
+        if not line:
+            continue
+        if line.startswith("[[") and line.endswith("]]"):
+            section = _parse_toml_key(line[2:-2], line_no)
+            cur = root
+            for part in section[:-1]:
+                nxt = cur.get(part)
+                if not isinstance(nxt, dict):
+                    nxt = {}
+                    cur[part] = nxt
+                cur = nxt
+            arr = cur.setdefault(section[-1], [])
+            if not isinstance(arr, list):
+                raise TomlError(f"{filename}:{line_no}: key is not an array of tables")
+            item: dict = {}
+            arr.append(item)
+            # Subsequent keys belong to the newly appended table item.
+            section = []
+            continue
+        if line.startswith("["):
+            if not line.endswith("]"):
+                raise TomlError(f"{filename}:{line_no}: unsupported or invalid section header")
+            section = _parse_toml_key(line[1:-1], line_no)
+            cur = root
+            for part in section:
+                nxt = cur.get(part)
+                if not isinstance(nxt, dict):
+                    nxt = {}
+                    cur[part] = nxt
+                cur = nxt
+            lines_map.setdefault(tuple(section), line_no)
+            continue
+        if "=" not in line:
+            raise TomlError(f"{filename}:{line_no}: expected key = value")
+        key_raw, val_raw = line.split("=", 1)
+        val_buf = val_raw.strip()
+        for delim in ('"""', "'''"):
+            if val_buf.startswith(delim) and (len(val_buf) < 6 or not val_buf[3:].endswith(delim)):
+                while ix < len(raw_lines):
+                    nxt_line = raw_lines[ix]
+                    ix += 1
+                    val_buf += "\n" + nxt_line
+                    if delim in nxt_line:
+                        break
+                else:
+                    raise TomlError(f"{filename}:{line_no}: unterminated multiline string")
+        while (val_buf.count("[") > val_buf.count("]")) or (
+            val_buf.count("{") > val_buf.count("}")
+        ):
+            if ix >= len(raw_lines):
+                raise TomlError(f"{filename}:{line_no}: unterminated collection")
+            val_buf += " " + _strip_toml_comment(raw_lines[ix]).strip()
+            ix += 1
+        key_parts = section + _parse_toml_key(key_raw, line_no)
+        try:
+            value = _parse_toml_value(val_buf, line_no)
+        except TomlError as err:
+            raise TomlError(f"{filename}: {err}") from err
+        _set_dotted(root, key_parts, value)
+        lines_map[tuple(key_parts)] = line_no
+    return root, lines_map
+
+
+def _strip_rust_comments_and_tests(text: str) -> list[str]:
+    out_chars: list[str] = []
+    no_lit_chars: list[str] = []
+    i = 0
+    n = len(text)
+    in_str = False
+    in_char = False
+    in_block = 0
+    in_line = False
+    escaped = False
+    while i < n:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+        if in_line:
+            if ch == "\n":
+                in_line = False
+                out_chars.append("\n")
+                no_lit_chars.append("\n")
+            i += 1
+            continue
+        if in_block > 0:
+            if ch == "/" and nxt == "*":
+                in_block += 1
+                i += 2
+            elif ch == "*" and nxt == "/":
+                in_block -= 1
+                i += 2
+            else:
+                if ch == "\n":
+                    out_chars.append("\n")
+                    no_lit_chars.append("\n")
+                i += 1
+            continue
+        if in_str:
+            out_chars.append(ch)
+            no_lit_chars.append("\n" if ch == "\n" else " ")
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_str = False
+            i += 1
+            continue
+        if in_char:
+            out_chars.append(ch)
+            no_lit_chars.append(" ")
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == "'":
+                in_char = False
+            i += 1
+            continue
+        if ch == "/" and nxt == "/":
+            in_line = True
+            i += 2
+            continue
+        if ch == "/" and nxt == "*":
+            in_block = 1
+            i += 2
+            continue
+        if ch == '"':
+            in_str = True
+            out_chars.append(ch)
+            no_lit_chars.append(" ")
+            i += 1
+            continue
+        if ch == "'":
+            # Distinguish char literals ('"' or '\'' or 'a') from lifetimes ('a).
+            if (i + 2 < n and text[i + 2] == "'" and text[i + 1] != "\\") or (
+                i + 3 < n and text[i + 1] == "\\" and text[i + 3] == "'"
+            ):
+                in_char = True
+                out_chars.append(ch)
+                no_lit_chars.append(" ")
+                i += 1
+                continue
+        out_chars.append(ch)
+        no_lit_chars.append(ch)
+        i += 1
+
+    lines = "".join(out_chars).splitlines()
+    no_lit_lines = "".join(no_lit_chars).splitlines()
+    kept: list[str] = []
+    skip_next_item = False
+    brace_depth = 0
+    in_brace_item = False
+    for line, no_lit in zip(lines, no_lit_lines):
+        if in_brace_item:
+            brace_depth += no_lit.count("{") - no_lit.count("}")
+            kept.append("")
+            if brace_depth <= 0:
+                in_brace_item = False
+                brace_depth = 0
+            continue
+        if skip_next_item:
+            kept.append("")
+            stripped = no_lit.strip()
+            if not stripped or stripped.startswith("#["):
+                continue
+            if "{" in stripped:
+                brace_depth = stripped.count("{") - stripped.count("}")
+                if brace_depth > 0:
+                    in_brace_item = True
+                skip_next_item = False
+            elif ";" in stripped:
+                skip_next_item = False
+            continue
+        if "#[cfg(test)]" in no_lit:
+            kept.append("")
+            rest = no_lit.split("#[cfg(test)]", 1)[1].strip()
+            if rest:
+                if "{" in rest:
+                    brace_depth = rest.count("{") - rest.count("}")
+                    if brace_depth > 0:
+                        in_brace_item = True
+                elif ";" not in rest:
+                    skip_next_item = True
+            else:
+                skip_next_item = True
+            continue
+        kept.append(line)
+    return kept
+
+
+def _iter_app_files(app_dir: Path) -> list[Path]:
+    files: list[Path] = []
+    for root, dirs, filenames in os.walk(app_dir):
+        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
+        root_path = Path(root)
+        for name in sorted(filenames):
+            files.append(root_path / name)
+    return files
+
+
+def _is_test_rust_path(rel: Path) -> bool:
+    return "tests" in rel.parts or rel.name.endswith("_tests.rs")
+
+
+def _major_minor(spec: object) -> Optional[str]:
+    ver = spec.get("version") if isinstance(spec, dict) else spec
+    if not isinstance(ver, str):
+        return None
+    parts = ver.strip().lstrip("^~=").split(".")
+    if len(parts) >= 2:
+        return f"{parts[0]}.{parts[1]}"
+    return None
+
+
+def _check_rules(app_dir: Path) -> tuple[list[tuple[str, str]], bool]:
+    problems: list[tuple[str, str]] = []
+
+    def add(code: str, msg: str) -> None:
+        problems.append((code, msg))
+
+    cargo_path = app_dir / "Cargo.toml"
+    toolchain_path = app_dir / "rust-toolchain.toml"
+    if not cargo_path.is_file():
+        return problems, False
+
+    cargo, cargo_lines = parse_toml(cargo_path.read_text(encoding="utf-8"), "Cargo.toml")
+
+    # DV-TECH-1: channel, edition, gpui-kit version.
+    if not toolchain_path.is_file():
+        add("DV-TECH-1", f"rust-toolchain.toml:1: missing toolchain channel {EXPECTED_CHANNEL}")
+    else:
+        tc, tc_lines = parse_toml(
+            toolchain_path.read_text(encoding="utf-8"), "rust-toolchain.toml"
+        )
+        channel = _get_dotted(tc, ["toolchain", "channel"])
+        if channel != EXPECTED_CHANNEL:
+            ln = tc_lines.get(("toolchain", "channel"), 1)
+            add(
+                "DV-TECH-1",
+                f"rust-toolchain.toml:{ln}: channel is {channel!r}, expected {EXPECTED_CHANNEL!r}",
+            )
+
+    edition = _get_dotted(cargo, ["workspace", "package", "edition"])
+    if edition != EXPECTED_EDITION:
+        ln = cargo_lines.get(("workspace", "package", "edition"), 1)
+        add("DV-TECH-1", f"Cargo.toml:{ln}: edition is {edition!r}, expected {EXPECTED_EDITION!r}")
+
+    # DV-TECH-2: [patch.crates-io].gpui-component -> vendor/gpui-component.
+    patch = _get_dotted(cargo, ["patch", "crates-io", "gpui-component"])
+    if not isinstance(patch, dict) or patch.get("path") != "vendor/gpui-component":
+        ln = cargo_lines.get(("patch", "crates-io", "gpui-component"), 1)
+        add(
+            "DV-TECH-2",
+            f"Cargo.toml:{ln}: [patch.crates-io].gpui-component must point to vendor/gpui-component",
+        )
+
+    # Discover crates under crates/.
+    crates_dir = app_dir / "crates"
+    crate_dirs = sorted(p for p in crates_dir.iterdir() if p.is_dir()) if crates_dir.is_dir() else []
+    core_crates = [p for p in crate_dirs if p.name.endswith("-core")]
+    config_crates = [p for p in crate_dirs if p.name.endswith("-config")]
+    app_crates = [p for p in crate_dirs if p.name.endswith("-app")]
+
+    # DV-ARCH-1: must have all three crates.
+    if not core_crates or not config_crates or not app_crates:
+        add("DV-ARCH-1", "Cargo.toml:1: workspace must have *-core, *-config, and *-app crates")
+
+    ws_deps = _get_dotted(cargo, ["workspace", "dependencies"], {})
+    if not isinstance(ws_deps, dict):
+        ws_deps = {}
+
+    for crate in crate_dirs:
+        rel_toml = crate.relative_to(app_dir) / "Cargo.toml"
+        if not (crate / "Cargo.toml").is_file():
+            continue
+        ctoml, clines = parse_toml((crate / "Cargo.toml").read_text(encoding="utf-8"), str(rel_toml))
+        dep_tables: list[tuple[tuple[str, ...], dict]] = []
+        top_deps = _get_dotted(ctoml, ["dependencies"], {})
+        if isinstance(top_deps, dict):
+            dep_tables.append((("dependencies",), top_deps))
+        target_tbl = _get_dotted(ctoml, ["target"], {})
+        if isinstance(target_tbl, dict):
+            for cfg_key, cfg_val in target_tbl.items():
+                if isinstance(cfg_val, dict) and isinstance(cfg_val.get("dependencies"), dict):
+                    dep_tables.append((("target", cfg_key, "dependencies"), cfg_val["dependencies"]))
+
+        for prefix, deps in dep_tables:
+            if crate in app_crates:
+                if "gpui-kit" in deps:
+                    spec = deps["gpui-kit"]
+                    if isinstance(spec, dict) and spec.get("workspace") is True:
+                        spec = ws_deps.get("gpui-kit")
+                    if _major_minor(spec) != EXPECTED_GPUI_KIT_MM:
+                        ln = clines.get(prefix + ("gpui-kit",), 1)
+                        add(
+                            "DV-TECH-1",
+                            f"{rel_toml}:{ln}: gpui-kit version must be {EXPECTED_GPUI_KIT_MM}.x",
+                        )
+            else:
+                for dep_name in deps:
+                    if dep_name.startswith("gpui"):
+                        ln = clines.get(prefix + (dep_name,), 1)
+                        add(
+                            "DV-ARCH-1",
+                            f"{rel_toml}:{ln}: {crate.name} must not depend on {dep_name}",
+                        )
+            if crate in core_crates:
+                for forbidden in ("tokio", "reqwest", "dirs"):
+                    if forbidden in deps:
+                        ln = clines.get(prefix + (forbidden,), 1)
+                        add(
+                            "DV-ARCH-2",
+                            f"{rel_toml}:{ln}: core crate must not depend on {forbidden}",
+                        )
+
+    # DV-TECH-3 (names & contents), DV-ARCH-2 (std::fs/net), DV-LAYOUT-1, DV-DESIGN-2.
+    found_min_size = False
+    for path in _iter_app_files(app_dir):
+        rel = path.relative_to(app_dir)
+        rel_str = rel.as_posix()
+        for ph in PLACEHOLDERS:
+            if ph in rel_str:
+                add("DV-TECH-3", f"{rel_str}:1: placeholder name {ph!r} left in path")
+                break
+
+        if path.suffix in (".rs", ".toml", ".json", ".md", ".yml", ".yaml"):
+            if path.suffix == ".rs":
+                if _is_test_rust_path(rel):
+                    continue
+                lines = _strip_rust_comments_and_tests(path.read_text(encoding="utf-8"))
+            else:
+                lines = path.read_text(encoding="utf-8").splitlines()
+
+            in_core = any(rel.parts[:2] == ("crates", c.name) for c in core_crates)
+            in_app = any(rel.parts[:2] == ("crates", c.name) for c in app_crates)
+            for idx, line in enumerate(lines, start=1):
+                if path.suffix == ".toml" and line.lstrip().startswith("#"):
+                    continue
+                for ph in PLACEHOLDERS:
+                    if ph in line:
+                        add("DV-TECH-3", f"{rel_str}:{idx}: placeholder {ph!r} left in code")
+                        break
+                if in_core and _STD_IO_RE.search(line):
+                    add("DV-ARCH-2", f"{rel_str}:{idx}: I/O belongs in *-config, not *-core")
+                if in_app and path.suffix == ".rs":
+                    m = _MIN_SIZE_RE.search(line)
+                    if m:
+                        found_min_size = True
+                        nums = [float(x) for x in _NUM_RE.findall(m.group(1))]
+                        if len(nums) < 2 or nums[0] != 800.0 or nums[1] != 500.0:
+                            add(
+                                "DV-LAYOUT-1",
+                                f"{rel_str}:{idx}: window_min_size must be 800x500",
+                            )
+                    if rel.name not in ("theme.rs", "contrast.rs"):
+                        if _COLOR_CALL_RE.search(line) or _HEX_LITERAL_RE.search(line):
+                            add(
+                                "DV-DESIGN-2",
+                                f"{rel_str}:{idx}: color written in code. Take it from cx.theme().",
+                            )
+
+    if app_crates and not found_min_size:
+        main_rs = app_crates[0].relative_to(app_dir) / "src" / "main.rs"
+        add("DV-LAYOUT-1", f"{main_rs.as_posix()}:1: missing window_min_size(800, 500)")
+
+    # DV-DESIGN-1: theme values match tokens.
+    for msg in check_app(app_dir):
+        add("DV-DESIGN-1", f"{msg}. Run scripts/den-vang check --fix.")
+
+    return problems, True
+
+
+def _resolve_app_dir() -> Path:
+    here = Path(__file__).resolve()
+    if here.parent.name == "scripts":
+        return here.parents[1]
+    return Path.cwd()
+
+
+def load_exceptions(app_dir: Path) -> dict[str, str]:
+    app_json = app_dir / ".den-vang" / "app.json"
+    if not app_json.is_file():
+        return {}
+    data = _read_json(app_json, "app.json")
+    raw = data.get("exceptions", {})
+    if not isinstance(raw, dict):
+        raise TokenError(f"app.json ({app_json}): 'exceptions' must be an object")
+    out: dict[str, str] = {}
+    for code, reason in raw.items():
+        if code not in MACHINE_RULES:
+            raise TokenError(f"app.json ({app_json}): unknown rule code {code!r}")
+        if not isinstance(reason, str) or not reason.strip():
+            raise TokenError(f"app.json ({app_json}): exception {code} must have a reason")
+        out[code] = reason.strip()
+    return out
+
+
+def _installed_version(app_dir: Path) -> str:
+    state_path = app_dir / ".den-vang" / "state.json"
+    if state_path.is_file():
+        try:
+            data = json.loads(state_path.read_text(encoding="utf-8"))
+            ver = data.get("version") if isinstance(data, dict) else None
+            if isinstance(ver, str) and ver.strip():
+                return ver.strip()
+        except (OSError, ValueError):
+            pass
+    return os.environ.get("DEN_VANG_VERSION", "0.1.0")
+
+
+def _standalone_main(argv: Optional[list[str]] = None) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    app_dir = _resolve_app_dir()
+    if args in (["check"], ["check", "--fix"]):
+        fix = args == ["check", "--fix"]
+        try:
+            exceptions = load_exceptions(app_dir)
+            if not (app_dir / "Cargo.toml").is_file():
+                print("No app here yet. Start with the den-vang-new-app skill.")
+                return 1
+            problems, has_app = _check_rules(app_dir)
+            if fix and has_app:
+                apply_tokens(app_dir / "design" / "tokens.json", app_dir)
+                problems, has_app = _check_rules(app_dir)
+        except (TokenError, TomlError, ValueError, OSError) as err:
+            print(str(err), file=sys.stderr)
+            return 1
+        if not has_app:
+            print("No app here yet. Start with the den-vang-new-app skill.")
+            return 1
+        if os.environ.get("DEN_VANG_SKIP_PLACEHOLDER_CHECK") == "1":
+            exceptions.setdefault("DV-TECH-3", "example app keeps placeholder names")
+        remaining = [(c, m) for c, m in problems if c not in exceptions]
+        for code, msg in remaining:
+            print(f"{code} {msg}")
+        for code, reason in exceptions.items():
+            print(f"exception {code}: {reason}")
+        if remaining:
+            n = len(remaining)
+            noun = "problem" if n == 1 else "problems"
+            print(f"{n} {noun}. Rules: .den-vang/standard/")
+            return 1
+        exc_count = len(exceptions)
+        exc_noun = "exception" if exc_count == 1 else "exceptions"
+        ver = _installed_version(app_dir)
+        print(f"The app follows den-vang {ver} (8 rules checked, {exc_count} {exc_noun}).")
+        return 0
+    print("usage: den-vang check [--fix]", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(_standalone_main())

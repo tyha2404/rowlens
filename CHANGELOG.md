@@ -3,6 +3,10 @@
 Packages for every version are on the
 [Releases](https://github.com/tyha2404/rowlens/releases) page.
 
+## 1.7.1 - 2026-12-29
+
+- Synced `den-vang` Black & Gold design system standard and aligned dark theme tokens (`line`, `quiet`, `alarm`, `ok`, `on-wax`, `overlay`).
+
 ## 1.7.0 - 2026-12-28
 
 - **New black and gold look**, in both the light and the dark theme. Warnings and
