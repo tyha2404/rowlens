@@ -10,13 +10,13 @@ Rowlens is a native database IDE written 100% in Rust: the UI uses GPUI through 
 cargo run -p rowlens-app                            # run the app (binary: `rowlens`)
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings   # CI fails on any warning
-cargo test --workspace                             # unit tests + SQLite; PG/MySQL tests skip themselves
+cargo test --workspace                             # unit tests + SQLite; tests of other databases skip themselves
 cargo test -p rowlens-sql                           # one crate
 cargo test -p rowlens-drivers --test postgres       # one integration test file
 cargo test -p rowlens-sql split::tests::some_name   # one test by path filter
 ```
 
-Integration tests for PostgreSQL and MySQL need Docker:
+Integration tests for every database except SQLite need Docker:
 
 ```sh
 eval "$(scripts/test-db.sh up)"   # starts PG 17 (TLS on, self-signed) on :54329 and MySQL 8.4 on :33069, exports ROWLENS_TEST_PG_URL / ROWLENS_TEST_MYSQL_URL
@@ -26,15 +26,18 @@ eval "$(scripts/test-db.sh nosql)"   # + MongoDB :27018 and Redis :63799 (ROWLEN
 scripts/test-db.sh down
 ```
 
-If `ROWLENS_TEST_PG_URL` / `ROWLENS_TEST_MYSQL_URL` are unset, those tests print "skipping" and pass. Shared test helpers are in `crates/*/tests/common/mod.rs`.
+When a `ROWLENS_TEST_*_URL` is unset, its tests skip themselves and still pass. Shared test helpers are in `crates/*/tests/common/mod.rs`.
 
-CI runs the PG/MySQL integration tests against these TLS-enabled databases. Before pushing, run fmt check, clippy and `cargo test --workspace` with `scripts/test-db.sh up` active, so those tests actually run and are not skipped.
+On Linux, CI starts all four database groups; on macOS it runs clippy and the tests without databases. Before pushing, run `scripts/tdd gate --no-feature`: it runs the same checks as CI (fmt, clippy, the two scripts below) and every test with all databases up.
 
-Linux builds need `libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libfreetype-dev`. The Rust toolchain is pinned to 1.100 in `rust-toolchain.toml`, with edition 2024. In the dev profile, dependencies are built at `opt-level = 2` because GPUI is too slow in pure debug builds.
+- `scripts/third-party-licenses.py --check` fails when dependencies changed: run it without `--check` and commit `THIRD_PARTY_LICENSES.txt`.
+- `scripts/spec-coverage.py` fails when a requirement of `SPEC.md` is missing from `docs/test-coverage.md`.
+
+Linux builds need `libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libfreetype-dev`. The Rust toolchain is pinned to 1.100 in `rust-toolchain.toml`, with edition 2024. In the dev profile, dependencies are built at `opt-level = 2` because GPUI is too slow in pure debug builds. `cargo build --profile fast-release` is a release-like build without LTO, much faster to build.
 
 Packaging: `scripts/package.sh` builds Linux/macOS packages into `dist/`, `scripts/package-macos.sh --universal` builds universal macOS packages, and `scripts/package-windows.ps1` builds Windows packages. `.github/workflows/release.yml` builds releases on `v*` tags. `scripts/generate-manifests.sh [version]` generates Homebrew Cask, Scoop and Winget manifests from `dist/SHA256SUMS`, so run it after packaging. `scripts/install.sh` downloads assets from GitHub Releases.
 
-Runtime env vars: `ROWLENS_DATABASE_URL` connects at startup without saving the connection; `ROWLENS_CONFIG_DIR` overrides the config directory.
+Runtime env vars: `ROWLENS_DATABASE_URL` connects at startup without saving the connection; `ROWLENS_CONFIG_DIR` overrides the config directory; `ROWLENS_EXTRA_DATABASE_URLS` offers extra connections in the data tools; `ROWLENS_BACKEND=x11` keeps X11 in a Wayland session.
 
 ## Tests and specs in Rowlens
 
@@ -55,7 +58,7 @@ The Cargo workspace is in `crates/`. Library crates hold the pure logic and have
   - `driver_for(kind)` returns the driver for a connection kind.
   - SSH connections are wrapped in `ssh::Tunneled` (russh), which delegates every `Connection` method.
   - `registry.rs` lists planned driver families too, but only entries with `available` set may be offered in the UI.
-- **Adding a server-side capability** means adding a method to the `Connection` trait, with a default `Unsupported` error where that makes sense. Then implement it for all three drivers **and** forward it in `Tunneled`.
+- **Adding a server-side capability** means adding a method to the `Connection` trait, with a default `Unsupported` error where that makes sense. Then implement it for every driver it applies to **and** forward it in `ssh::Tunneled`: a method with a default that is not forwarded compiles, but silently uses the default over SSH.
 - **`rowlens-sql`** holds the dialect-aware tooling:
   - lexer and script splitter (handles `$$` bodies, MySQL `DELIMITER`, `BEGIN…END`)
   - parser, statement classifier and completion
@@ -64,8 +67,18 @@ The Cargo workspace is in `crates/`. Library crates hold the pure logic and have
   - the query builder model and AI prompt helpers
 - **`rowlens-meta`** holds the schema object models, DDL generation and diffs. **`rowlens-introspect`** fills those models from each database.
 - **`rowlens-compare`** (schema/data compare), **`rowlens-transfer`** (import/export/transfer, `DriverSource`/`DriverSink`), **`rowlens-export`** (streaming writers), **`rowlens-diagram`** (ER diagram and query canvas), **`rowlens-report`** (HTML/PDF) and **`rowlens-ai`** (Anthropic/Gemini/OpenAI clients) are feature crates that the app calls.
+- **`rowlens-import`** reads connections saved by other tools (DataGrip, DBeaver, pgAdmin, …; `docs/importing-connections.md`). It only reads files: the app shows the result and saves what the user picks.
+- **`rowlens-updater`** checks GitHub Releases and replaces the app. Verification fails closed (`SHA256SUMS`, a minisign signature when `ROWLENS_UPDATE_PUBKEY` is embedded at build time, the macOS Team ID); keep it that way.
 - **`rowlens-config`** owns the TOML stores under the config dir (`connections.toml` with mode 0600, `consoles.toml`, `settings.toml`, `snippets.toml`, `history.jsonl`) and the secret store (`secrets.rs`). Always get it through `shared_secret_store()`: on every platform it is `FileSecrets` (AES-GCM `secrets.enc`, key = `.secrets.key` mixed with the machine id, both 0600). The OS keychain is never used, because the macOS Keychain asks for the login password after every update of an ad-hoc signed build. Passwords, SSH passphrases and API keys never go to plain-text files or logs, and `Debug` impls must mask them.
 - **`rowlens-app`**: `main.rs` declares the GPUI actions and keybindings, and `workspace.rs` is the root view. Each feature is in its own module (`console.rs`, `results.rs`/`grid.rs`, `explorer.rs`, `data_tools/`, …).
+
+### Patched gpui-component
+
+`vendor/gpui-component` is a local copy of gpui-component 0.12.0, used through `[patch.crates-io]`. Mark every change there with a `Rowlens patch:` comment that says why, so the patches can be found and carried over on an upgrade.
+
+### Theme
+
+`DESIGN.md` has the color roles and rules. Colors come from `cx.theme()`, never from literals in view code. `design/tokens.json` holds the shared tokens and `design/theme-map.json` maps them to keys of `crates/rowlens-app/assets/theme.json`; after changing a token, run `scripts/den-vang check --fix` to write it into the theme.
 
 ### Control sizes
 
@@ -92,7 +105,7 @@ Every write the app performs must produce SQL that the user can preview. It must
 `docs/SPEC-remaining-sprints.md`, written in Vietnamese, is the sprint roadmap (S7–S19) and defines the Definition of Done:
 
 - fmt and clippy are clean;
-- new logic has tests, including PG/MySQL integration tests;
+- new logic has tests, including integration tests on the real databases it is for;
 - README usage and shortcuts are updated;
 - each report states what was and was not manually verified in the running UI.
 
