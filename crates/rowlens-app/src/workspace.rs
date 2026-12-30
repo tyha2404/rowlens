@@ -23,7 +23,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rowlens_config::{
-    ConsoleDrafts, ConsoleInfo, SavedConsole, SavedConsoles, move_tab, reusable_console,
+    ConsoleDrafts, ConsoleInfo, SavedConsole, SavedConsoles, SavedTool, TabOrder, move_tab,
+    reusable_console,
 };
 use rowlens_core::{Connection, ConnectionConfig};
 
@@ -85,17 +86,19 @@ const WINDOW_SAVE_DELAY: Duration = Duration::from_millis(1000);
 /// shortened with an ellipsis (hover shows the whole text).
 const TAB_MAX_WIDTH: f32 = 300.;
 
-/// A console or data tab being dragged to another place in the strip.
-struct DraggedConsole {
-    console: Entity<ConsoleTab>,
-    ix: usize,
-    title: SharedString,
+/// One tab of the strip: consoles, tables and tools share one order.
+#[derive(Debug, Clone, PartialEq)]
+enum TabKey {
+    Console(EntityId),
+    /// The key of a [`ToolTab`].
+    Tool(String),
 }
 
-/// A tool tab being dragged. Its own type, so tools stay after the consoles.
-struct DraggedTool {
-    key: String,
-    ix: usize,
+/// A tab being dragged to another place in the strip.
+struct DraggedTab {
+    tab: TabKey,
+    /// Its place when the drag started.
+    from: usize,
     title: SharedString,
 }
 
@@ -119,6 +122,21 @@ impl Render for TabPreview {
             .shadow_md()
             .child(self.0.clone())
     }
+}
+
+/// Time between two steps of the strip while a dragged tab is held at its end.
+const DRAG_SCROLL_EVERY: Duration = Duration::from_millis(16);
+
+/// How far the strip from `left` to `right` scrolls on each step with a
+/// dragged tab at `x`: faster closer to the end, nothing away from both.
+fn edge_scroll(x: Pixels, left: Pixels, right: Pixels) -> Pixels {
+    const EDGE: f32 = 40.;
+    const FASTEST: f32 = 14.;
+    let speed = |inside: Pixels| {
+        let near = 1. - (f32::from(inside) / EDGE).clamp(0., 1.);
+        (near * FASTEST).ceil()
+    };
+    px(speed(x - left) - speed(right - x))
 }
 
 /// Marks the edge of tab `ix` where the tab dragged from `from` will land.
@@ -206,14 +224,21 @@ pub struct Workspace {
     /// Scroll position of the tab strip, and the tab last scrolled into view.
     tab_scroll: ScrollHandle,
     tab_shown: std::cell::Cell<Option<usize>>,
+    /// While a tab is dragged near an end of the strip: how far it scrolls on
+    /// each step, and the task that does it.
+    tab_drag_step: Pixels,
+    tab_drag_scroll: Option<Task<()>>,
     history: Entity<QueryHistory>,
     history_panel: Entity<HistoryPanel>,
     settings_panel: Entity<SettingsPanel>,
     window_save: Option<Task<()>>,
     consoles: Vec<Entity<ConsoleTab>>,
     active: usize,
-    /// Open tool tabs (shown after the consoles).
+    /// Open tool tabs.
     tools: Vec<ToolTab>,
+    /// The order of consoles and tools in the strip. `consoles` keeps the same
+    /// order among themselves, since that is what is saved.
+    tab_order: TabOrder<TabKey>,
     /// The open Bookmarks tab, refreshed when a bookmark is added.
     bookmarks_panel: Option<WeakEntity<BookmarksPanel>>,
     /// The tool tab shown instead of the active console.
@@ -406,6 +431,8 @@ impl Workspace {
             menu_bar: (!cfg!(target_os = "macos")).then(|| AppMenuBar::new(cx)),
             tab_scroll: ScrollHandle::new(),
             tab_shown: std::cell::Cell::new(None),
+            tab_drag_step: px(0.),
+            tab_drag_scroll: None,
             history,
             history_panel,
             settings_panel,
@@ -415,6 +442,7 @@ impl Workspace {
             tools: Vec::new(),
             bookmarks_panel: None,
             active_tool: None,
+            tab_order: TabOrder::default(),
             autosave: None,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
@@ -439,67 +467,10 @@ impl Workspace {
         let loaded = SavedConsoles::try_load(&consoles_path);
         let had_saved_consoles = loaded.is_some();
         let saved = loaded.unwrap_or_default();
-        for console in &saved.consoles {
-            this.add_console(
-                Some(console.title.clone()),
-                &console.text,
-                console.database.clone(),
-                window,
-                cx,
-            );
-            if let Some(table) = console.table.clone() {
-                let as_console = settings(cx).query.open_tables_as_console;
-                if let Some(active) = this.active_console() {
-                    active.update(cx, |c, cx| match table.split_once('.') {
-                        // Data views come back as data views (reloaded on connect).
-                        Some((schema, name)) if !as_console => c.set_table_view(
-                            schema,
-                            name,
-                            &console.filter,
-                            &console.order,
-                            window,
-                            cx,
-                        ),
-                        _ => c.table = Some(table),
-                    });
-                }
-            }
-            let connection = console.connection.clone();
-            let restored_slot_id = connection.as_deref().and_then(|ident| {
-                this.connections
-                    .read(cx)
-                    .list()
-                    .into_iter()
-                    // Also the saved twin of a URL it was opened from.
-                    .find(|c| c.identity() == ident || adhoc_identity(c) == ident)
-                    .map(|c| (c.id.clone(), c.kind))
-            });
-            let (restored_slot_id, restored_kind) = match restored_slot_id {
-                Some((id, kind)) => (Some(id), Some(kind)),
-                None => (None, None),
-            };
-            let binding = if console.pinned {
-                DbBinding::Pinned
-            } else {
-                DbBinding::Switchable
-            };
-            if let Some(active) = this.active_console() {
-                active.update(cx, |c, cx| {
-                    c.connection = connection;
-                    c.slot_id = restored_slot_id;
-                    c.kind_hint = restored_kind;
-                    c.set_binding(binding, cx);
-                });
-            }
-        }
+        this.restore_tabs(&saved, window, cx);
         if this.consoles.is_empty() && !had_saved_consoles {
             this.add_console(None, WELCOME_SQL, None, window, cx);
         }
-        this.active = if this.consoles.is_empty() {
-            0
-        } else {
-            saved.active.min(this.consoles.len() - 1)
-        };
         this.active_conn = this
             .active_console()
             .and_then(|c| c.read(cx).slot_id.clone());
@@ -583,6 +554,261 @@ impl Workspace {
 
     // ----- consoles -------------------------------------------------------
 
+    /// Bring back the tabs of the previous session.
+    fn restore_tabs(&mut self, saved: &SavedConsoles, window: &mut Window, cx: &mut Context<Self>) {
+        for console in &saved.consoles {
+            self.add_console(
+                Some(console.title.clone()),
+                &console.text,
+                console.database.clone(),
+                window,
+                cx,
+            );
+            if let Some(table) = console.table.clone() {
+                let as_console = settings(cx).query.open_tables_as_console;
+                if let Some(active) = self.active_console() {
+                    active.update(cx, |c, cx| match table.split_once('.') {
+                        // Data views come back as data views (reloaded on connect).
+                        Some((schema, name)) if !as_console => c.set_table_view(
+                            schema,
+                            name,
+                            &console.filter,
+                            &console.order,
+                            window,
+                            cx,
+                        ),
+                        _ => c.table = Some(table),
+                    });
+                }
+            }
+            let connection = console.connection.clone();
+            let restored_slot_id = connection
+                .as_deref()
+                .and_then(|ident| self.saved_connection(ident, cx))
+                .map(|c| (c.id, c.kind));
+            let (restored_slot_id, restored_kind) = match restored_slot_id {
+                Some((id, kind)) => (Some(id), Some(kind)),
+                None => (None, None),
+            };
+            let binding = if console.pinned {
+                DbBinding::Pinned
+            } else {
+                DbBinding::Switchable
+            };
+            if let Some(active) = self.active_console() {
+                active.update(cx, |c, cx| {
+                    c.connection = connection;
+                    c.slot_id = restored_slot_id;
+                    c.kind_hint = restored_kind;
+                    c.set_binding(binding, cx);
+                });
+            }
+        }
+        self.active = saved.active.min(self.consoles.len().saturating_sub(1));
+        for tool in &saved.tools {
+            self.restore_tool(tool, cx);
+        }
+    }
+
+    /// Put back the tab of a tool, empty until it is shown (see
+    /// [`Self::fill_shown_tool`]). One whose connection was deleted is gone.
+    fn restore_tool(&mut self, tool: &SavedTool, cx: &App) {
+        let config = match &tool.connection {
+            Some(ident) => match self.saved_connection(ident, cx) {
+                Some(config) => Some(config),
+                None => return,
+            },
+            None => None,
+        };
+        let conn_id = config.as_ref().map(slot_id);
+        let key = tool_key(conn_id.as_deref(), &tool.key);
+        let tab = TabKey::Tool(key.clone());
+        if !can_reopen(&tool.kind) || self.tab_order.position(&tab).is_some() {
+            return;
+        }
+        self.tab_order.push(tab.clone());
+        self.tab_order.move_to(&tab, tool.place);
+        self.tools.push(ToolTab {
+            key,
+            title: tool.title.clone().into(),
+            conn_id,
+            conn_badge: config.map(|c| (c.display_name().into(), c.environment)),
+            view: None,
+            saved: tool.clone(),
+            dirty: false,
+            _subscription: None,
+        });
+        if tool.shown {
+            self.active_tool = Some(self.tools.len() - 1);
+        }
+    }
+
+    /// The saved connection known as `ident`, also when it was opened from
+    /// its URL then.
+    fn saved_connection(&self, ident: &str, cx: &App) -> Option<ConnectionConfig> {
+        self.connections
+            .read(cx)
+            .list()
+            .into_iter()
+            .find(|c| c.identity() == ident || adhoc_identity(c) == ident)
+            .cloned()
+    }
+
+    /// The restored tool on screen can be built now.
+    fn shown_tool_is_ready(&self) -> bool {
+        let Some(tool) = self.active_tool.and_then(|ix| self.tools.get(ix)) else {
+            return false;
+        };
+        tool.view.is_none()
+            && tool
+                .conn_id
+                .as_ref()
+                .is_none_or(|id| self.slots.get(id).is_some_and(|s| s.is_connected()))
+    }
+
+    /// Build the restored tool on screen, in its own tab.
+    fn fill_shown_tool(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.shown_tool_is_ready() {
+            return;
+        }
+        let Some(tool) = self.active_tool.and_then(|ix| self.tools.get(ix)) else {
+            return;
+        };
+        let (key, saved) = (tool.key.clone(), tool.saved.clone());
+        if let Some(id) = tool.conn_id.clone() {
+            self.active_conn = Some(id);
+        }
+        self.reopen_tool(saved, window, cx);
+        // The tool could not be opened (or opened as another tab): an empty
+        // tab must not stay behind.
+        if let Some(ix) = self
+            .tools
+            .iter()
+            .position(|t| t.key == key && t.view.is_none())
+        {
+            self.remove_tool(ix, window, cx);
+        }
+    }
+
+    /// Open the tool `saved` describes, on the active connection.
+    /// [`can_reopen`] lists the kinds.
+    fn reopen_tool(&mut self, saved: SavedTool, window: &mut Window, cx: &mut Context<Self>) {
+        let SavedTool {
+            kind,
+            database,
+            schema,
+            object,
+            object_kind,
+            object_extra,
+            tables,
+            sql,
+            ..
+        } = saved;
+        match kind.as_str() {
+            "bookmarks" => self.open_bookmarks(window, cx),
+            "sql-diff" => self.open_sql_diff(window, cx),
+            "er-diagram" => self.open_diagram_for(database, window, cx),
+            "dashboard" => self.open_dashboard_for(database, window, cx),
+            "import" => self.open_import(window, cx),
+            "data-transfer" => self.open_data_transfer(window, cx),
+            "schema-compare" => self.open_schema_compare(window, cx),
+            "data-compare" => self.open_data_compare(window, cx),
+            "query-builder" => crate::query_builder_view::open_query_builder(self, window, cx),
+            "restore" => self.open_restore(RestoreRequest { database }, window, cx),
+            "dump" => {
+                let request = DumpRequest {
+                    database,
+                    schema,
+                    tables,
+                };
+                self.open_dump(request, window, cx);
+            }
+            "export" => {
+                self.open_export(sql.unwrap_or_default(), database, object, window, cx);
+            }
+            "designer" => {
+                let schema = schema.unwrap_or_default();
+                crate::table_designer::open_designer(self, database, schema, object, window, cx);
+            }
+            "ddl" => {
+                let kind = object_kind
+                    .as_deref()
+                    .and_then(crate::objects::ObjectKind::from_key);
+                if let (Some(kind), Some(name)) = (kind, object) {
+                    let target = crate::objects::ObjectRef {
+                        database,
+                        schema: schema.unwrap_or_default(),
+                        kind,
+                        name,
+                        extra: object_extra,
+                    };
+                    crate::ddl_viewer::open_object_ddl(self, target, window, cx);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// What a restored tool shows before its connection is open.
+    fn render_waiting_tool(&self, tool: &ToolTab, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let slot = tool.conn_id.as_ref().and_then(|id| self.slots.get(id));
+        let name = tool.conn_badge.as_ref().map(|(name, _)| name.clone());
+        let name = name.unwrap_or_default();
+        // The text, the button that connects, and whether it is under way.
+        let (text, button, busy): (String, Option<&'static str>, bool) = match slot {
+            None if tool.conn_id.is_some() => {
+                let text = format!("The connection {name} was deleted. Close this tab.");
+                (text, None, false)
+            }
+            None => ("Opening…".into(), None, true),
+            Some(slot) => match &slot.state {
+                SourceState::Disconnected => {
+                    let text = format!("Connect to {name} to open this tab again.");
+                    (text, Some("Connect"), false)
+                }
+                SourceState::Connecting(_) => (format!("Connecting to {name}…"), None, true),
+                SourceState::Failed(error) => (error.clone(), Some("Retry"), false),
+                SourceState::Connected { .. } => ("Opening…".into(), None, true),
+            },
+        };
+        let conn_id = tool.conn_id.clone();
+        v_flex()
+            .id("tool-waiting")
+            .size_full()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .p_6()
+            .when(busy, |this| {
+                this.child(Spinner::new().small().color(theme.primary))
+            })
+            .child(
+                div()
+                    .max_w(px(480.))
+                    .min_w_0()
+                    .text_center()
+                    .whitespace_normal()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(text),
+            )
+            .when_some(button.zip(conn_id), |this, (label, id)| {
+                this.child(
+                    Button::new("tool-connect")
+                        .cursor_pointer()
+                        .small()
+                        .primary()
+                        .label(label)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.connect_by_id(&id, window, cx)
+                        })),
+                )
+            })
+            .test_support()
+            .into_any_element()
+    }
+
     pub(crate) fn add_console(
         &mut self,
         title: Option<String>,
@@ -626,69 +852,69 @@ impl Workspace {
                 c.kind_hint = kind;
             });
         }
-        self._subscriptions.push(cx.subscribe_in(
+        // Detached: they end with the console, not with the workspace.
+        cx.subscribe_in(
             &console,
             window,
-            |this, console, event: &ConsoleEvent, window, cx| {
-                match event {
-                    ConsoleEvent::TextChanged => this.schedule_autosave(cx),
-                    ConsoleEvent::DatabaseChanged => {
-                        if this
-                            .active_console()
-                            .is_some_and(|active| console == active)
-                        {
-                            this.sync_focus(cx);
-                        }
+            |this, console, event: &ConsoleEvent, window, cx| match event {
+                ConsoleEvent::TextChanged => this.schedule_autosave(cx),
+                ConsoleEvent::DatabaseChanged => {
+                    if this
+                        .active_console()
+                        .is_some_and(|active| console == active)
+                    {
+                        this.sync_focus(cx);
                     }
-                    ConsoleEvent::OpenQuery {
-                        title,
-                        sql,
-                        database,
-                        binding,
-                    } => {
-                        let conn_id = console.read(cx).slot_id.clone();
-                        this.open_console(
-                            OpenConsole {
-                                conn_id,
-                                database: database.clone(),
-                                binding: *binding,
-                                title: Some(title.clone()),
-                                sql: sql.clone(),
-                                run: true,
-                                ..Default::default()
-                            },
-                            window,
-                            cx,
-                        );
-                    }
-                    ConsoleEvent::OpenInConsole {
-                        sql,
-                        database,
-                        binding,
-                    } => {
-                        let conn_id = console.read(cx).slot_id.clone();
-                        this.open_console(
-                            OpenConsole {
-                                conn_id,
-                                database: database.clone(),
-                                binding: *binding,
-                                sql: sql.clone(),
-                                ..Default::default()
-                            },
-                            window,
-                            cx,
-                        );
-                    }
-                    ConsoleEvent::ExportAll {
-                        sql,
-                        table,
-                        database,
-                    } => this.open_export(sql.clone(), database.clone(), table.clone(), window, cx),
                 }
+                ConsoleEvent::OpenQuery {
+                    title,
+                    sql,
+                    database,
+                    binding,
+                } => {
+                    let conn_id = console.read(cx).slot_id.clone();
+                    this.open_console(
+                        OpenConsole {
+                            conn_id,
+                            database: database.clone(),
+                            binding: *binding,
+                            title: Some(title.clone()),
+                            sql: sql.clone(),
+                            run: true,
+                            ..Default::default()
+                        },
+                        window,
+                        cx,
+                    );
+                }
+                ConsoleEvent::OpenInConsole {
+                    sql,
+                    database,
+                    binding,
+                } => {
+                    let conn_id = console.read(cx).slot_id.clone();
+                    this.open_console(
+                        OpenConsole {
+                            conn_id,
+                            database: database.clone(),
+                            binding: *binding,
+                            sql: sql.clone(),
+                            ..Default::default()
+                        },
+                        window,
+                        cx,
+                    );
+                }
+                ConsoleEvent::ExportAll {
+                    sql,
+                    table,
+                    database,
+                } => this.open_export(sql.clone(), database.clone(), table.clone(), window, cx),
             },
-        ));
-        self._subscriptions
-            .push(cx.observe(&console, |_, _, cx| cx.notify()));
+        )
+        .detach();
+        cx.observe(&console, |_, _, cx| cx.notify()).detach();
+        self.tab_order.push(TabKey::Console(console.entity_id()));
         self.consoles.push(console);
         // A new console is shown, even when a tool tab was active.
         self.active_tool = None;
@@ -823,6 +1049,7 @@ impl Workspace {
             return;
         }
         self.active_tool = Some(ix);
+        self.schedule_autosave(cx);
         if let Some(cid) = self.tools.get(ix).and_then(|t| t.conn_id.clone()) {
             self.active_conn = Some(cid.clone());
             self.explorer
@@ -849,37 +1076,106 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Put a console or data tab at position `to`. The shown tab stays shown,
-    /// and the order is saved with the consoles.
-    fn move_console(&mut self, console: &Entity<ConsoleTab>, to: usize, cx: &mut Context<Self>) {
-        let Some(from) = self.consoles.iter().position(|c| c == console) else {
+    /// The tab on screen.
+    fn shown_tab(&self) -> Option<TabKey> {
+        match self.active_tool {
+            Some(ix) => self.tools.get(ix).map(|t| TabKey::Tool(t.key.clone())),
+            None => self
+                .active_console()
+                .map(|c| TabKey::Console(c.entity_id())),
+        }
+    }
+
+    fn console_ix(&self, id: EntityId) -> Option<usize> {
+        self.consoles.iter().position(|c| c.entity_id() == id)
+    }
+
+    fn show_tab(&mut self, tab: &TabKey, cx: &mut Context<Self>) {
+        match tab {
+            TabKey::Console(id) => {
+                if let Some(ix) = self.console_ix(*id) {
+                    self.activate(ix, cx);
+                }
+            }
+            TabKey::Tool(key) => {
+                if let Some(ix) = self.tools.iter().position(|t| t.key == *key) {
+                    self.activate_tool(ix, cx);
+                }
+            }
+        }
+    }
+
+    /// Put a tab at position `to` of the strip. The shown tab stays shown,
+    /// and the order is saved.
+    fn move_tab_to(&mut self, tab: &TabKey, to: usize, cx: &mut Context<Self>) {
+        if !self.tab_order.move_to(tab, to) {
             return; // closed during the drag
-        };
-        self.active = move_tab(&mut self.consoles, self.active, from, to);
+        }
+        if let TabKey::Console(id) = tab
+            && let Some(from) = self.console_ix(*id)
+        {
+            let to = self
+                .tab_order
+                .iter()
+                .take_while(|t| *t != tab)
+                .filter(|t| matches!(t, TabKey::Console(_)))
+                .count();
+            self.active = move_tab(&mut self.consoles, self.active, from, to);
+        }
         self.schedule_autosave(cx);
         cx.notify();
     }
 
-    fn move_tool(&mut self, key: &str, to: usize, cx: &mut Context<Self>) {
-        let Some(from) = self.tools.iter().position(|t| t.key == key) else {
-            return;
+    /// A tab is dragged over the window: near an end of the strip, keep
+    /// scrolling that way for as long as it is held there.
+    fn drag_tab_moved(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let strip = self.tab_scroll.bounds();
+        self.tab_drag_step = if (strip.top()..=strip.bottom()).contains(&at.y) {
+            edge_scroll(at.x, strip.left(), strip.right())
+        } else {
+            px(0.)
         };
-        let active = move_tab(&mut self.tools, self.active_tool.unwrap_or(0), from, to);
-        self.active_tool = self.active_tool.map(|_| active);
+        if self.tab_drag_step == px(0.) {
+            self.tab_drag_scroll = None;
+        } else if self.tab_drag_scroll.is_none() {
+            self.tab_drag_scroll = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(DRAG_SCROLL_EVERY).await;
+                    if !matches!(
+                        this.update(cx, |ws, cx| ws.scroll_dragged_tab(cx)),
+                        Ok(true)
+                    ) {
+                        return;
+                    }
+                }
+            }));
+        }
+    }
+
+    /// One step of the scrolling; `false` when it is over.
+    fn scroll_dragged_tab(&mut self, cx: &mut Context<Self>) -> bool {
+        let mut offset = self.tab_scroll.offset();
+        let x = (offset.x + self.tab_drag_step)
+            .min(px(0.))
+            .max(-self.tab_scroll.max_offset().x);
+        if !cx.has_active_drag() || x == offset.x {
+            self.tab_drag_scroll = None;
+            return false;
+        }
+        offset.x = x;
+        self.tab_scroll.set_offset(offset);
         cx.notify();
+        true
     }
 
     /// Move the shown tab one place left or right.
     fn move_active_tab(&mut self, right: bool, cx: &mut Context<Self>) {
-        let step = |ix: usize| {
-            if right { ix + 1 } else { ix.saturating_sub(1) }
+        let Some(tab) = self.shown_tab() else {
+            return;
         };
-        if let Some(ix) = self.active_tool {
-            if let Some(key) = self.tools.get(ix).map(|t| t.key.clone()) {
-                self.move_tool(&key, step(ix), cx);
-            }
-        } else if let Some(console) = self.active_console().cloned() {
-            self.move_console(&console, step(self.active), cx);
+        if let Some(ix) = self.tab_order.position(&tab) {
+            let to = if right { ix + 1 } else { ix.saturating_sub(1) };
+            self.move_tab_to(&tab, to, cx);
         }
     }
 
@@ -1095,26 +1391,39 @@ impl Workspace {
         let Some(ix) = self.consoles.iter().position(|c| c == console) else {
             return;
         };
+        let tab = TabKey::Console(console.entity_id());
+        let was_shown = self.shown_tab().as_ref() == Some(&tab);
         self.keep_draft(console, cx);
         console.update(cx, |c, cx| c.set_source(None, cx)); // closes its session
         self.consoles.remove(ix);
         if self.active >= ix && self.active > 0 {
             self.active -= 1;
         }
-        if !self.consoles.is_empty() {
-            self.activate(self.active, cx);
-            return;
+        let next = self.tab_order.remove(&tab);
+        self.schedule_autosave(cx);
+        // The assistant lets go of the closed console.
+        self.sync_focus(cx);
+        if was_shown {
+            self.show_after_close(next, window, cx);
+        } else if let Some(ix) = self.active_tool {
+            // The explorer stays on the shown tool's connection.
+            self.activate_tool(ix, cx);
         }
-        // Last console gone: show an open tool rather than the empty screen,
-        // and move focus to the workspace so Cmd/Ctrl+T keeps working.
-        self.active = 0;
-        if self.active_tool.is_none() && !self.tools.is_empty() {
-            self.active_tool = Some(self.tools.len() - 1);
+        cx.notify();
+    }
+
+    /// Show the tab next to the one just closed. The focus was inside the
+    /// closed tab: it goes to the workspace, so the shortcuts keep working.
+    fn show_after_close(
+        &mut self,
+        next: Option<TabKey>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(tab) = next {
+            self.show_tab(&tab, cx);
         }
         self.focus.focus(window, cx);
-        self.schedule_autosave(cx);
-        self.sync_focus(cx);
-        cx.notify();
     }
 
     // ----- tools ----------------------------------------------------------
@@ -1129,61 +1438,60 @@ impl Workspace {
         })
     }
 
-    /// Show the tool tab `key` for the active connection, creating it with
+    /// Show the tab of `tool` for the active connection, creating it with
     /// `create` if it is not open.
     pub fn open_tool<V: Render + EventEmitter<ToolEvent>>(
         &mut self,
-        key: impl Into<String>,
-        title: impl Into<SharedString>,
+        tool: SavedTool,
         window: &mut Window,
         cx: &mut Context<Self>,
         create: impl FnOnce(&mut Window, &mut Context<Self>) -> Entity<V>,
     ) {
-        self.open_tool_in(key.into(), title.into(), false, window, cx, create);
+        self.open_tool_in(tool, false, window, cx, create);
     }
 
     /// Show a tool tab that does not belong to any connection (one per app).
     pub fn open_global_tool<V: Render + EventEmitter<ToolEvent>>(
         &mut self,
-        key: impl Into<String>,
-        title: impl Into<SharedString>,
+        tool: SavedTool,
         window: &mut Window,
         cx: &mut Context<Self>,
         create: impl FnOnce(&mut Window, &mut Context<Self>) -> Entity<V>,
     ) {
-        self.open_tool_in(key.into(), title.into(), true, window, cx, create);
+        self.open_tool_in(tool, true, window, cx, create);
     }
 
     fn open_tool_in<V: Render + EventEmitter<ToolEvent>>(
         &mut self,
-        raw_key: String,
-        title: SharedString,
+        saved: SavedTool,
         global: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
         create: impl FnOnce(&mut Window, &mut Context<Self>) -> Entity<V>,
     ) {
+        let title = SharedString::from(saved.title.clone());
         let (key, conn_id, conn_badge) = if global {
-            (raw_key, None, None)
+            (saved.key.clone(), None, None)
         } else {
             let conn_id = self.active_conn.clone();
-            let scoped_key = match &conn_id {
-                Some(id) => format!("{id}:{raw_key}"),
-                None => raw_key,
-            };
+            let scoped_key = tool_key(conn_id.as_deref(), &saved.key);
             let badge = self.active_slot().map(|slot| {
                 let cfg = slot.config();
                 (SharedString::from(cfg.display_name()), cfg.environment)
             });
             (scoped_key, conn_id, badge)
         };
-        if let Some(ix) = self.tools.iter().position(|t| t.key == key) {
+        let existing = self.tools.iter().position(|t| t.key == key);
+        if let Some(ix) = existing
+            && self.tools[ix].view.is_some()
+        {
             self.active_tool = Some(ix);
+            self.schedule_autosave(cx);
             cx.notify();
             return;
         }
         let view = create(window, cx);
-        let tool_key = key.clone();
+        let event_key = key.clone();
         let tool_conn = conn_id.clone();
         let subscription = cx.subscribe_in(
             &view,
@@ -1240,29 +1548,42 @@ impl Workspace {
                     );
                 }
                 ToolEvent::TitleChanged(title) => {
-                    if let Some(tab) = this.tools.iter_mut().find(|t| t.key == tool_key) {
+                    if let Some(tab) = this.tools.iter_mut().find(|t| t.key == event_key) {
                         tab.title = title.clone();
                         cx.notify();
                     }
                 }
                 ToolEvent::DirtyChanged(dirty) => {
-                    if let Some(tab) = this.tools.iter_mut().find(|t| t.key == tool_key) {
+                    if let Some(tab) = this.tools.iter_mut().find(|t| t.key == event_key) {
                         tab.dirty = *dirty;
                         cx.notify();
                     }
                 }
             },
         );
-        self.tools.push(ToolTab {
+        self.tab_order.push(TabKey::Tool(key.clone()));
+        let tab = ToolTab {
             key,
             title,
             conn_id,
             conn_badge,
-            view: view.into(),
+            view: Some(view.into()),
+            saved,
             dirty: false,
-            _subscription: subscription,
+            _subscription: Some(subscription),
+        };
+        self.active_tool = Some(match existing {
+            // A restored tab is filled where it is.
+            Some(ix) => {
+                self.tools[ix] = tab;
+                ix
+            }
+            None => {
+                self.tools.push(tab);
+                self.tools.len() - 1
+            }
         });
-        self.active_tool = Some(self.tools.len() - 1);
+        self.schedule_autosave(cx);
         cx.notify();
     }
 
@@ -1272,7 +1593,7 @@ impl Workspace {
             return;
         };
         if !tab.dirty {
-            return self.remove_tool(ix, cx);
+            return self.remove_tool(ix, window, cx);
         }
         let key = tab.key.clone();
         let title = tab.title.clone();
@@ -1288,11 +1609,11 @@ impl Workspace {
                 ))
                 .show_cancel(true)
                 .ok_text("Discard and close")
-                .on_ok(move |_, _, cx| {
+                .on_ok(move |_, window, cx| {
                     let key = key.clone();
                     this.update(cx, |ws, cx| {
                         if let Some(ix) = ws.tools.iter().position(|t| t.key == key) {
-                            ws.remove_tool(ix, cx);
+                            ws.remove_tool(ix, window, cx);
                         }
                     })
                     .ok();
@@ -1301,16 +1622,21 @@ impl Workspace {
         });
     }
 
-    fn remove_tool(&mut self, ix: usize, cx: &mut Context<Self>) {
+    fn remove_tool(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if ix >= self.tools.len() {
             return;
         }
-        self.tools.remove(ix);
-        self.active_tool = match self.active_tool {
-            Some(a) if a == ix => None,
-            Some(a) if a > ix => Some(a - 1),
-            other => other,
-        };
+        let tab = TabKey::Tool(self.tools.remove(ix).key);
+        self.schedule_autosave(cx);
+        let next = self.tab_order.remove(&tab);
+        match self.active_tool {
+            Some(a) if a == ix => {
+                self.active_tool = None;
+                self.show_after_close(next, window, cx);
+            }
+            Some(a) if a > ix => self.active_tool = Some(a - 1),
+            _ => {}
+        }
         cx.notify();
     }
 
@@ -1330,11 +1656,16 @@ impl Workspace {
     /// AI assistant, seeded with the console's current statement.
     pub fn open_bookmarks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut created = None;
-        self.open_global_tool("bookmarks", "Saved queries", window, cx, |window, cx| {
-            let panel = cx.new(|cx| BookmarksPanel::new(window, cx));
-            created = Some(panel.downgrade());
-            panel
-        });
+        self.open_global_tool(
+            SavedTool::new("bookmarks", "bookmarks", "Saved queries"),
+            window,
+            cx,
+            |window, cx| {
+                let panel = cx.new(|cx| BookmarksPanel::new(window, cx));
+                created = Some(panel.downgrade());
+                panel
+            },
+        );
         if created.is_some() {
             self.bookmarks_panel = created;
         }
@@ -1690,7 +2021,11 @@ impl Workspace {
             Some(db) => (format!("er-diagram:{db}"), format!("ER Diagram · {db}")),
             None => ("er-diagram".to_owned(), "ER Diagram".to_owned()),
         };
-        self.open_tool(key, title, window, cx, move |window, cx| {
+        let tool = SavedTool {
+            database: database.clone(),
+            ..SavedTool::new("er-diagram", key, title)
+        };
+        self.open_tool(tool, window, cx, move |window, cx| {
             cx.new(|cx| DiagramPanel::new(ctx, database, window, cx))
         });
     }
@@ -1714,7 +2049,11 @@ impl Workspace {
             Some(db) => (format!("dashboard:{db}"), format!("Dashboard · {db}")),
             None => ("dashboard".to_owned(), "Dashboard".to_owned()),
         };
-        self.open_tool(key, title, window, cx, move |window, cx| {
+        let tool = SavedTool {
+            database: database.clone(),
+            ..SavedTool::new("dashboard", key, title)
+        };
+        self.open_tool(tool, window, cx, move |window, cx| {
             cx.new(|cx| DashboardPanel::new(ctx, database, window, cx))
         });
     }
@@ -1736,7 +2075,13 @@ impl Workspace {
             (_, Some(schema)) => format!("Dump {schema}"),
             _ => "Dump / Backup".to_owned(),
         };
-        self.open_tool(key, title, window, cx, move |window, cx| {
+        let tool = SavedTool {
+            database: req.database.clone(),
+            schema: req.schema.clone(),
+            tables: req.tables.clone(),
+            ..SavedTool::new("dump", key, title)
+        };
+        self.open_tool(tool, window, cx, move |window, cx| {
             cx.new(|cx| DumpPanel::new(ctx, req, window, cx))
         });
     }
@@ -1751,7 +2096,11 @@ impl Workspace {
             return;
         };
         let key = format!("restore:{}", req.database.as_deref().unwrap_or("default"));
-        self.open_tool(key, "Restore", window, cx, move |window, cx| {
+        let tool = SavedTool {
+            database: req.database.clone(),
+            ..SavedTool::new("restore", key, "Restore")
+        };
+        self.open_tool(tool, window, cx, move |window, cx| {
             cx.new(|cx| RestorePanel::new(ctx, req, window, cx))
         });
     }
@@ -1803,6 +2152,39 @@ impl Workspace {
         .detach();
     }
 
+    /// The tool tabs the next start can open again.
+    fn saved_tools(&self) -> Vec<SavedTool> {
+        let restorable = |tab: &TabKey| match tab {
+            TabKey::Console(_) => None,
+            TabKey::Tool(key) => {
+                let ix = self.tools.iter().position(|t| t.key == *key)?;
+                let tool = &self.tools[ix];
+                let connection = match &tool.conn_id {
+                    Some(id) => Some(self.connection_identity(Some(id))?),
+                    None => None,
+                };
+                (!tool.saved.kind.is_empty()).then(|| SavedTool {
+                    title: tool.title.to_string(),
+                    shown: self.active_tool == Some(ix),
+                    connection,
+                    ..tool.saved.clone()
+                })
+            }
+        };
+        // The place counts only the tabs that come back.
+        let mut place = 0;
+        let mut out = Vec::new();
+        for tab in self.tab_order.iter() {
+            match restorable(tab) {
+                Some(tool) => out.push(SavedTool { place, ..tool }),
+                None if matches!(tab, TabKey::Tool(_)) => continue,
+                None => {}
+            }
+            place += 1;
+        }
+        out
+    }
+
     fn saved_consoles(&self, cx: &App) -> SavedConsoles {
         SavedConsoles {
             active: self.active,
@@ -1823,6 +2205,7 @@ impl Workspace {
                     }
                 })
                 .collect(),
+            tools: self.saved_tools(),
         }
     }
 
@@ -2232,6 +2615,11 @@ impl Workspace {
                     c.connection = Some(identity.clone());
                 }
             });
+        }
+        for tool in &mut self.tools {
+            if tool.conn_id.as_deref() == Some(adhoc) {
+                tool.conn_id = Some(new_id.clone());
+            }
         }
         if self.active_conn.as_deref() == Some(adhoc) {
             self.active_conn = Some(new_id.clone());
@@ -2686,205 +3074,59 @@ impl Workspace {
     }
 
     fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let multi_conn = self.slots.values().filter(|s| s.is_connected()).count() > 1;
-        let tabs = self.consoles.iter().enumerate().map(|(ix, console)| {
-            let c = console.read(cx);
-            let active = ix == self.active && self.active_tool.is_none();
-            let running = c.is_running();
-            let in_tx = !running && c.in_transaction();
-            let env_tag = c.source().and_then(|s| environment_tag(s.environment, cx));
-            let switchable = c
-                .slot_id
-                .as_deref()
-                .and_then(|id| self.slots.get(id))
-                .is_some_and(|s| s.databases.read(cx).switchable());
-            // `[connection · database]` as separate parts, so a long connection
-            // name shortens first and the database after it stays readable.
-            let scope: Option<(Option<String>, Option<String>)> = c.source().and_then(|s| {
-                let name = s.display_name();
-                match c.database() {
-                    Some(db) if multi_conn => Some((Some(name), Some(db.to_string()))),
-                    Some(db) if switchable => Some((None, Some(db.to_string()))),
-                    _ if multi_conn => Some((Some(name), None)),
-                    _ => None,
-                }
-            });
-            // Hover shows everything, however long: title, connection, database.
-            let full: SharedString = {
-                let mut lines = vec![c.title.to_string()];
-                if let Some(s) = c.source() {
-                    lines.push(format!("Connection: {}", s.display_name()));
-                }
-                if let Some(db) = c.database() {
-                    lines.push(format!("Database: {db}"));
-                }
-                lines.join("\n").into()
-            };
-            h_flex()
-                .id(("console-tab", ix))
-                .max_w(px(TAB_MAX_WIDTH))
-                .overflow_hidden()
-                .tooltip(move |window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(full.clone()).build(window, cx)
-                })
-                .gap_1()
-                .pl_3()
-                .pr_1()
-                .py_1()
-                .text_sm()
-                .cursor_pointer()
-                .border_r_1()
-                .border_color(theme.border)
-                .when(active, |this| this.bg(theme.background).font_semibold())
-                .when(!active, |this| this.text_color(theme.muted_foreground))
-                .children(env_tag)
-                .when(running, |this| {
-                    this.child(Spinner::new().xsmall().color(theme.primary))
-                })
-                .when(in_tx, |this| {
-                    this.child(div().text_color(theme.warning).child("●"))
-                })
-                .child(div().min_w(px(48.)).truncate().child(c.title.clone()))
-                .when_some(scope, |this, (conn, db)| {
-                    this.child(
-                        h_flex()
-                            .min_w_0()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child("[")
-                            .when_some(conn.clone(), |row, name| {
-                                row.child(div().min_w_0().truncate().child(name))
-                            })
-                            .when(conn.is_some() && db.is_some(), |row| {
-                                row.child(div().flex_shrink_0().px_1().child("·"))
-                            })
-                            .when_some(db, |row, db| {
-                                row.child(div().min_w(px(32.)).truncate().child(db))
-                            })
-                            .child("]"),
-                    )
-                })
-                .child(
-                    Button::new(("close-console", ix))
-                        .cursor_pointer()
-                        .xsmall()
-                        .ghost()
-                        .icon(IconName::Close)
-                        .tooltip("Close tab")
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.close_console(ix, window, cx);
-                        })),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| this.activate(ix, cx)))
-                .on_drag(
-                    DraggedConsole {
-                        console: console.clone(),
-                        ix,
-                        title: c.title.clone(),
-                    },
-                    |drag, _, _, cx| {
-                        let title = drag.title.clone();
-                        cx.new(|_| TabPreview(title))
-                    },
-                )
-                .drag_over::<DraggedConsole>(move |style, drag, _, cx| {
-                    drop_edge(style, drag.ix, ix, cx.theme().primary)
-                })
-                .on_drop(cx.listener(move |this, drag: &DraggedConsole, _, cx| {
-                    cx.stop_propagation();
-                    this.move_console(&drag.console, ix, cx);
-                }))
-                // Middle click closes the tab, as in a browser.
-                .on_mouse_up(
-                    MouseButton::Middle,
-                    cx.listener(move |this, _, window, cx| this.close_console(ix, window, cx)),
-                )
-        });
-        let console_active = self.active_tool.is_none();
-        let tabs = tabs.map(move |tab| tab.when(!console_active, |t| t.font_normal()));
-        let tool_tabs = self.tools.iter().enumerate().map(|(ix, tool)| {
-            let active = self.active_tool == Some(ix);
-            let badge = tool.conn_badge.as_ref().filter(|_| multi_conn);
-            h_flex()
-                .id(("tool-tab", ix))
-                .max_w(px(TAB_MAX_WIDTH))
-                .overflow_hidden()
-                .gap_1()
-                .pl_3()
-                .pr_1()
-                .py_1()
-                .text_sm()
-                .cursor_pointer()
-                .border_r_1()
-                .border_color(theme.border)
-                .when(active, |this| this.bg(theme.background).font_semibold())
-                .when(!active, |this| this.text_color(theme.muted_foreground))
-                .children(badge.and_then(|(_, env)| environment_tag(*env, cx)))
-                .child(div().min_w(px(48.)).truncate().child(tool.title.clone()))
-                .when(tool.dirty, |t| {
-                    t.child(div().size_1p5().rounded_full().bg(theme.warning))
-                })
-                .when_some(badge, |this, (name, _)| {
-                    this.child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(format!("[{name}]")),
-                    )
-                })
-                .child(
-                    Button::new(("close-tool", ix))
-                        .cursor_pointer()
-                        .xsmall()
-                        .ghost()
-                        .icon(IconName::Close)
-                        .tooltip("Close tab")
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.close_tool(ix, window, cx);
-                        })),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| this.activate_tool(ix, cx)))
-                .on_drag(
-                    DraggedTool {
-                        key: tool.key.clone(),
-                        ix,
-                        title: tool.title.clone(),
-                    },
-                    |drag, _, _, cx| {
-                        let title = drag.title.clone();
-                        cx.new(|_| TabPreview(title))
-                    },
-                )
-                .drag_over::<DraggedTool>(move |style, drag, _, cx| {
-                    drop_edge(style, drag.ix, ix, cx.theme().primary)
-                })
-                .on_drop(cx.listener(move |this, drag: &DraggedTool, _, cx| {
-                    cx.stop_propagation();
-                    this.move_tool(&drag.key, ix, cx);
-                }))
-                .on_mouse_up(
-                    MouseButton::Middle,
-                    cx.listener(move |this, _, window, cx| this.close_tool(ix, window, cx)),
-                )
-        });
-
         if self.consoles.is_empty() && self.tools.is_empty() {
             return div().into_any_element();
         }
+        let theme = cx.theme();
+        let multi_conn = self.slots.values().filter(|s| s.is_connected()).count() > 1;
+        let shown = self.shown_tab();
+        let tabs: Vec<_> = self
+            .tab_order
+            .iter()
+            .enumerate()
+            .filter_map(|(place, tab)| {
+                let active = shown.as_ref() == Some(tab);
+                let (title, element) = match tab {
+                    TabKey::Console(id) => {
+                        let ix = self.console_ix(*id)?;
+                        let title = self.consoles[ix].read(cx).title.clone();
+                        (title, self.render_console_tab(ix, active, multi_conn, cx))
+                    }
+                    TabKey::Tool(key) => {
+                        let ix = self.tools.iter().position(|t| t.key == *key)?;
+                        let title = self.tools[ix].title.clone();
+                        (title, self.render_tool_tab(ix, active, multi_conn, cx))
+                    }
+                };
+                let drag = DraggedTab {
+                    tab: tab.clone(),
+                    from: place,
+                    title,
+                };
+                Some(
+                    element
+                        .flex_shrink_0()
+                        .on_drag(drag, |drag, _, _, cx| {
+                            let title = drag.title.clone();
+                            cx.new(|_| TabPreview(title))
+                        })
+                        .drag_over::<DraggedTab>(move |style, drag, _, cx| {
+                            drop_edge(style, drag.from, place, cx.theme().primary)
+                        })
+                        .on_drop(cx.listener(move |this, drag: &DraggedTab, _, cx| {
+                            cx.stop_propagation();
+                            this.move_tab_to(&drag.tab, place, cx);
+                        }))
+                        .test_support(),
+                )
+            })
+            .collect();
 
         // Bring a newly active tab into view (it may be past the right edge).
-        if let Some(active_tab) = match self.active_tool {
-            Some(t) => Some(self.consoles.len() + t),
-            None if !self.consoles.is_empty() => Some(self.active),
-            None => None,
-        } && self.tab_shown.replace(Some(active_tab)) != Some(active_tab)
+        if let Some(place) = shown.and_then(|tab| self.tab_order.position(&tab))
+            && self.tab_shown.replace(Some(place)) != Some(place)
         {
-            self.tab_scroll.scroll_to_item(active_tab);
+            self.tab_scroll.scroll_to_item(place);
         }
 
         h_flex()
@@ -2899,37 +3141,199 @@ impl Workspace {
                     .min_w_0()
                     .overflow_x_scroll()
                     .track_scroll(&self.tab_scroll)
+                    .on_drag_move(
+                        cx.listener(|this, event: &DragMoveEvent<DraggedTab>, _, cx| {
+                            this.drag_tab_moved(event.event.position, cx)
+                        }),
+                    )
                     // Dropped after the last tab: move it to the end.
-                    .on_drop(cx.listener(|this, drag: &DraggedConsole, _, cx| {
-                        this.move_console(&drag.console, usize::MAX, cx);
+                    .on_drop(cx.listener(|this, drag: &DraggedTab, _, cx| {
+                        this.move_tab_to(&drag.tab, usize::MAX, cx);
                     }))
-                    .on_drop(cx.listener(|this, drag: &DraggedTool, _, cx| {
-                        this.move_tool(&drag.key, usize::MAX, cx);
-                    }))
-                    .children(tabs.map(|t| t.flex_shrink_0()))
-                    .children(tool_tabs.map(|t| t.flex_shrink_0())),
+                    .children(tabs),
             )
             .child(self.render_tab_list(cx))
             .into_any_element()
     }
 
+    fn render_console_tab(
+        &self,
+        ix: usize,
+        active: bool,
+        multi_conn: bool,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let theme = cx.theme();
+        let console = &self.consoles[ix];
+        let c = console.read(cx);
+        let running = c.is_running();
+        let in_tx = !running && c.in_transaction();
+        let env_tag = c.source().and_then(|s| environment_tag(s.environment, cx));
+        let switchable = c
+            .slot_id
+            .as_deref()
+            .and_then(|id| self.slots.get(id))
+            .is_some_and(|s| s.databases.read(cx).switchable());
+        // `[connection · database]` as separate parts, so a long connection
+        // name shortens first and the database after it stays readable.
+        let scope: Option<(Option<String>, Option<String>)> = c.source().and_then(|s| {
+            let name = s.display_name();
+            match c.database() {
+                Some(db) if multi_conn => Some((Some(name), Some(db.to_string()))),
+                Some(db) if switchable => Some((None, Some(db.to_string()))),
+                _ if multi_conn => Some((Some(name), None)),
+                _ => None,
+            }
+        });
+        // Hover shows everything, however long: title, connection, database.
+        let full: SharedString = {
+            let mut lines = vec![c.title.to_string()];
+            if let Some(s) = c.source() {
+                lines.push(format!("Connection: {}", s.display_name()));
+            }
+            if let Some(db) = c.database() {
+                lines.push(format!("Database: {db}"));
+            }
+            lines.join("\n").into()
+        };
+        h_flex()
+            .id(("console-tab", ix))
+            .max_w(px(TAB_MAX_WIDTH))
+            .overflow_hidden()
+            .tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(full.clone()).build(window, cx)
+            })
+            .gap_1()
+            .pl_3()
+            .pr_1()
+            .py_1()
+            .text_sm()
+            .cursor_pointer()
+            .border_r_1()
+            .border_color(theme.border)
+            .when(active, |this| this.bg(theme.background).font_semibold())
+            .when(!active, |this| this.text_color(theme.muted_foreground))
+            .children(env_tag)
+            .when(running, |this| {
+                this.child(Spinner::new().xsmall().color(theme.primary))
+            })
+            .when(in_tx, |this| {
+                this.child(div().text_color(theme.warning).child("●"))
+            })
+            .child(div().min_w(px(48.)).truncate().child(c.title.clone()))
+            .when_some(scope, |this, (conn, db)| {
+                this.child(
+                    h_flex()
+                        .min_w_0()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child("[")
+                        .when_some(conn.clone(), |row, name| {
+                            row.child(div().min_w_0().truncate().child(name))
+                        })
+                        .when(conn.is_some() && db.is_some(), |row| {
+                            row.child(div().flex_shrink_0().px_1().child("·"))
+                        })
+                        .when_some(db, |row, db| {
+                            row.child(div().min_w(px(32.)).truncate().child(db))
+                        })
+                        .child("]"),
+                )
+            })
+            .child(
+                Button::new(("close-console", ix))
+                    .cursor_pointer()
+                    .xsmall()
+                    .ghost()
+                    .icon(IconName::Close)
+                    .tooltip("Close tab")
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.close_console(ix, window, cx);
+                    })),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| this.activate(ix, cx)))
+            // Middle click closes the tab, as in a browser.
+            .on_mouse_up(
+                MouseButton::Middle,
+                cx.listener(move |this, _, window, cx| this.close_console(ix, window, cx)),
+            )
+    }
+
+    fn render_tool_tab(
+        &self,
+        ix: usize,
+        active: bool,
+        multi_conn: bool,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let theme = cx.theme();
+        let tool = &self.tools[ix];
+        let badge = tool.conn_badge.as_ref().filter(|_| multi_conn);
+        h_flex()
+            .id(("tool-tab", ix))
+            .max_w(px(TAB_MAX_WIDTH))
+            .overflow_hidden()
+            .gap_1()
+            .pl_3()
+            .pr_1()
+            .py_1()
+            .text_sm()
+            .cursor_pointer()
+            .border_r_1()
+            .border_color(theme.border)
+            .when(active, |this| this.bg(theme.background).font_semibold())
+            .when(!active, |this| this.text_color(theme.muted_foreground))
+            .children(badge.and_then(|(_, env)| environment_tag(*env, cx)))
+            .child(div().min_w(px(48.)).truncate().child(tool.title.clone()))
+            .when(tool.dirty, |t| {
+                t.child(div().size_1p5().rounded_full().bg(theme.warning))
+            })
+            .when_some(badge, |this, (name, _)| {
+                this.child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(format!("[{name}]")),
+                )
+            })
+            .child(
+                Button::new(("close-tool", ix))
+                    .cursor_pointer()
+                    .xsmall()
+                    .ghost()
+                    .icon(IconName::Close)
+                    .tooltip("Close tab")
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.close_tool(ix, window, cx);
+                    })),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| this.activate_tool(ix, cx)))
+            .on_mouse_up(
+                MouseButton::Middle,
+                cx.listener(move |this, _, window, cx| this.close_tool(ix, window, cx)),
+            )
+    }
+
     /// Every open tab in one menu, so tabs scrolled past the edge of a
     /// narrow window stay one click away.
     fn render_tab_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let consoles: Vec<(usize, SharedString, bool)> = self
-            .consoles
+        let shown = self.shown_tab();
+        let tabs: Vec<(TabKey, SharedString, bool)> = self
+            .tab_order
             .iter()
-            .enumerate()
-            .map(|(ix, c)| {
-                let active = self.active_tool.is_none() && self.active == ix;
-                (ix, c.read(cx).title.clone(), active)
+            .filter_map(|tab| {
+                let title = match tab {
+                    TabKey::Console(id) => {
+                        self.consoles[self.console_ix(*id)?].read(cx).title.clone()
+                    }
+                    TabKey::Tool(key) => self.tools.iter().find(|t| t.key == *key)?.title.clone(),
+                };
+                Some((tab.clone(), title, shown.as_ref() == Some(tab)))
             })
-            .collect();
-        let tools: Vec<(usize, SharedString, bool)> = self
-            .tools
-            .iter()
-            .enumerate()
-            .map(|(ix, t)| (ix, t.title.clone(), self.active_tool == Some(ix)))
             .collect();
         let this = cx.entity().downgrade();
         div()
@@ -2945,26 +3349,13 @@ impl Workspace {
                     .icon(IconName::ChevronDown)
                     .tooltip("All open tabs")
                     .dropdown_menu(move |mut menu, _, _| {
-                        for (ix, title, active) in consoles.clone() {
+                        for (tab, title, active) in tabs.clone() {
                             let this = this.clone();
                             menu = menu.item(
                                 PopupMenuItem::new(ellipsize(&title, 60))
                                     .checked(active)
                                     .on_click(move |_, _, cx| {
-                                        this.update(cx, |ws, cx| ws.activate(ix, cx)).ok();
-                                    }),
-                            );
-                        }
-                        if !consoles.is_empty() && !tools.is_empty() {
-                            menu = menu.separator();
-                        }
-                        for (ix, title, active) in tools.clone() {
-                            let this = this.clone();
-                            menu = menu.item(
-                                PopupMenuItem::new(ellipsize(&title, 60))
-                                    .checked(active)
-                                    .on_click(move |_, _, cx| {
-                                        this.update(cx, |ws, cx| ws.activate_tool(ix, cx)).ok();
+                                        this.update(cx, |ws, cx| ws.show_tab(&tab, cx)).ok();
                                     }),
                             );
                         }
@@ -3564,11 +3955,17 @@ impl Render for Workspace {
         let show_titlebar = !cfg!(target_os = "linux")
             || matches!(window.window_decorations(), Decorations::Client { .. });
         let menu_bar = self.menu_bar.clone();
+        if self.shown_tool_is_ready() {
+            cx.defer_in(window, |this, window, cx| this.fill_shown_tool(window, cx));
+        }
         // The content fades in when the shown tab changes (the key is the tab).
         let content: AnyElement = match self.active_tool.and_then(|ix| self.tools.get(ix)) {
             Some(tool) => crate::motion::tab_enter(
                 SharedString::from(format!("tab-tool-{}", tool.key)),
-                div().size_full().child(tool.view.clone()),
+                div().size_full().child(match tool.view.clone() {
+                    Some(view) => view.into_any_element(),
+                    None => self.render_waiting_tool(tool, cx),
+                }),
             )
             .into_any_element(),
             None => match self.active_console() {
@@ -3790,6 +4187,36 @@ pub(crate) fn short_database_name(db: &str) -> String {
     db.to_owned()
 }
 
+/// The key of a tool tab: the same tool opens once per connection.
+fn tool_key(conn_id: Option<&str>, key: &str) -> String {
+    match conn_id {
+        Some(id) => format!("{id}:{key}"),
+        None => key.to_owned(),
+    }
+}
+
+/// Kinds of [`SavedTool`] that `Workspace::reopen_tool` knows.
+fn can_reopen(kind: &str) -> bool {
+    [
+        "bookmarks",
+        "sql-diff",
+        "er-diagram",
+        "dashboard",
+        "import",
+        "data-transfer",
+        "schema-compare",
+        "data-compare",
+        "query-builder",
+        "restore",
+        "dump",
+        "export",
+        "designer",
+        "ddl",
+    ]
+    .contains(&kind)
+}
+
+/// The identity `config` would have if it were opened from a URL, unsaved.
 /// The identity `config` would have if it were opened from a URL, unsaved.
 fn adhoc_identity(config: &ConnectionConfig) -> String {
     ConnectionConfig {
@@ -3952,6 +4379,7 @@ mod menu_action_tests {
         cx.update_window(handle.into(), |_, window, cx| {
             ws.update(cx, |ws, cx| {
                 ws.consoles.clear();
+                ws.tab_order = Default::default();
                 for title in ["a", "b", "c"] {
                     ws.add_console(Some(title.into()), "", None, window, cx);
                 }
@@ -4010,6 +4438,205 @@ mod menu_action_tests {
         dispatch(cx, handle, crate::MoveTabLeft);
         assert_eq!(state(cx), "cba b");
     }
+
+    /// Titles of every tab from left to right as drawn, the shown one in brackets.
+    fn strip(
+        cx: &mut TestAppContext,
+        handle: WindowHandle<Root>,
+        ws: &Entity<Workspace>,
+    ) -> String {
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let ws = ws.read(cx);
+            let mut tabs = Vec::new();
+            for (ix, c) in ws.consoles.iter().enumerate() {
+                let shown = ws.active_tool.is_none() && ws.active == ix;
+                let left = window.find(("console-tab", ix)).bounds().left();
+                tabs.push((left, c.read(cx).title.clone(), shown));
+            }
+            for (ix, t) in ws.tools.iter().enumerate() {
+                let left = window.find(("tool-tab", ix)).bounds().left();
+                tabs.push((left, t.title.clone(), ws.active_tool == Some(ix)));
+            }
+            tabs.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+            tabs.iter()
+                .map(|(_, title, shown)| match shown {
+                    true => format!("[{title}]"),
+                    false => title.to_string(),
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .unwrap()
+    }
+
+    fn open_mixed_tabs(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<Workspace>) {
+        let (handle, ws) = open(cx);
+        cx.update_window(handle.into(), |_, window, cx| {
+            ws.update(cx, |ws, cx| {
+                // The welcome console is the first tab.
+                ws.consoles[0].update(cx, |c, _| c.title = "a".into());
+                ws.open_bookmarks(window, cx);
+                ws.add_console(Some("b".into()), "", None, window, cx);
+            });
+            window.render_frame(cx);
+        })
+        .unwrap();
+        (handle, ws)
+    }
+
+    #[gpui_kit::test]
+    fn a_new_tab_opens_last_and_any_tab_can_be_dragged(cx: &mut TestAppContext) {
+        let _serial = crate::test_support::serial();
+        let (handle, ws) = open_mixed_tabs(cx);
+        assert_eq!(strip(cx, handle, &ws), "a Saved queries [b]");
+
+        let drag = |cx: &mut TestAppContext, from: &'static str, to: &'static str, ix: usize| {
+            cx.update_window(handle.into(), |_, window, cx| {
+                let at = |id: &'static str, ix: usize| {
+                    let close = window.find((id, ix)).bounds();
+                    gpui_kit::point(close.left() - px(20.), close.center().y)
+                };
+                let (from, to) = (at(from, 0), at(to, ix));
+                window.drag(from, to, cx);
+                window.render_frame(cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        // A console over a tool, then the tool past the last console.
+        drag(cx, "close-console", "close-tool", 0);
+        assert_eq!(strip(cx, handle, &ws), "Saved queries a [b]");
+        drag(cx, "close-tool", "close-console", 1);
+        assert_eq!(strip(cx, handle, &ws), "a [b] Saved queries");
+
+        cx.update_window(handle.into(), |_, window, cx| {
+            ws.read(cx).focus.clone().focus(window, cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        dispatch(cx, handle, crate::MoveTabRight);
+        assert_eq!(strip(cx, handle, &ws), "a Saved queries [b]");
+        dispatch(cx, handle, crate::MoveTabLeft);
+        dispatch(cx, handle, crate::MoveTabLeft);
+        assert_eq!(strip(cx, handle, &ws), "[b] a Saved queries");
+    }
+
+    #[gpui_kit::test]
+    fn holding_a_dragged_tab_at_the_edge_scrolls_the_strip(cx: &mut TestAppContext) {
+        use gpui_kit::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
+        let _serial = crate::test_support::serial();
+        let (handle, ws) = open(cx);
+        cx.update_window(handle.into(), |_, window, cx| {
+            ws.update(cx, |ws, cx| {
+                for n in 0..40 {
+                    ws.add_console(Some(format!("console {n}")), "", None, window, cx);
+                }
+            });
+            window.render_frame(cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        let offset = |cx: &mut TestAppContext| {
+            cx.read_entity(&ws, |ws, _| f32::from(ws.tab_scroll.offset().x))
+        };
+        let hold = |cx: &mut TestAppContext| {
+            for _ in 0..10 {
+                cx.executor()
+                    .advance_clock(std::time::Duration::from_millis(20));
+                cx.run_until_parked();
+                cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+            }
+        };
+        let start = offset(cx);
+        assert!(
+            start < -200.,
+            "the last tab is shown, so the strip is scrolled"
+        );
+        let edge = cx
+            .update_window(handle.into(), |_, window, cx| {
+                let close = window.find(("close-console", 40usize)).bounds();
+                let from = gpui_kit::point(close.left() - px(20.), close.center().y);
+                let strip = ws.read(cx).tab_scroll.bounds();
+                let edge = gpui_kit::point(strip.left() + px(6.), from.y);
+                let button = MouseButton::Left;
+                window.dispatch_event(
+                    PlatformInput::MouseDown(MouseDownEvent {
+                        button,
+                        position: from,
+                        click_count: 1,
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+                for position in [from - gpui_kit::point(px(20.), px(0.)), edge, edge] {
+                    window.dispatch_event(
+                        PlatformInput::MouseMove(MouseMoveEvent {
+                            position,
+                            pressed_button: Some(button),
+                            ..Default::default()
+                        }),
+                        cx,
+                    );
+                    window.render_frame(cx);
+                }
+                assert!(cx.has_active_drag());
+                edge
+            })
+            .unwrap();
+        hold(cx);
+        let scrolled = offset(cx);
+        assert!(scrolled > start + 50., "{start} -> {scrolled}");
+
+        // Dropped: it stops.
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.dispatch_event(
+                PlatformInput::MouseUp(MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: edge,
+                    click_count: 1,
+                    ..Default::default()
+                }),
+                cx,
+            );
+            window.render_frame(cx);
+        })
+        .unwrap();
+        let dropped = offset(cx);
+        hold(cx);
+        assert_eq!(offset(cx), dropped);
+    }
+
+    #[gpui_kit::test]
+    fn closing_a_tab_shows_its_neighbour_or_keeps_the_shown_one(cx: &mut TestAppContext) {
+        let _serial = crate::test_support::serial();
+        let (handle, ws) = open_mixed_tabs(cx);
+        // Closing a tab in the background leaves the shown one alone.
+        cx.update_window(handle.into(), |_, window, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.activate_tool(0, cx);
+                ws.close_console(0, window, cx);
+            })
+        })
+        .unwrap();
+        assert_eq!(strip(cx, handle, &ws), "[Saved queries] b");
+
+        // Closing the shown one, by the shortcut from the editor: the tab on
+        // its left is next, and the shortcut keeps working after it.
+        cx.update_window(handle.into(), |_, window, cx| {
+            ws.update(cx, |ws, cx| ws.activate(0, cx));
+            window.render_frame(cx);
+            let console = ws.read(cx).consoles[0].clone();
+            console.update(cx, |c, cx| c.focus_editor(window, cx));
+            window.render_frame(cx);
+        })
+        .unwrap();
+        dispatch(cx, handle, crate::CloseConsole);
+        assert_eq!(strip(cx, handle, &ws), "[Saved queries]");
+        dispatch(cx, handle, crate::CloseConsole);
+        assert_eq!(strip(cx, handle, &ws), "");
+    }
 }
 
 /// What the workspace asks before work or data is lost, on a real SQLite file.
@@ -4064,6 +4691,7 @@ mod safety_tests {
         };
         bench.update(cx, |ws, window, cx| {
             ws.consoles.clear();
+            ws.tab_order = Default::default();
             ws.connect_with(live, window, cx);
         });
         bench.wait(cx, "the connection", |ws, _| ws.tool_context().is_some());
@@ -4186,6 +4814,173 @@ mod safety_tests {
         fn name(&self) -> Option<String> {
             run(&self.config, "SELECT name FROM t")
         }
+    }
+
+    /// CON-21: tool tabs come back in their place, and wait for their connection.
+    #[gpui_kit::test]
+    fn tool_tabs_come_back_after_a_restart(cx: &mut TestAppContext) {
+        let _serial = crate::test_support::serial();
+        let bench = open(cx, false);
+        let mut config = bench.config.clone();
+        config.name = "restart".into();
+        let id = cx.update(|cx| {
+            let connections = bench.ws.read(cx).connections.clone();
+            connections
+                .update(cx, |c, cx| c.save(config, cx))
+                .expect("saved")
+        });
+        bench.update(cx, |ws, window, cx| ws.connect_by_id(&id, window, cx));
+        bench.wait(cx, "the saved connection", |ws, _| {
+            ws.slots[&id].is_connected()
+        });
+        bench.update(cx, |ws, window, cx| {
+            ws.active_conn = Some(id.clone());
+            ws.open_dashboard(window, cx);
+            ws.add_console(Some("last".into()), "", None, window, cx);
+            ws.open_bookmarks(window, cx);
+            // A new table has nothing to come back to.
+            ws.active_conn = Some(id.clone());
+            crate::table_designer::open_designer(ws, None, "main".into(), None, window, cx);
+            let dashboard = ws.tools.iter().position(|t| t.title == "Dashboard");
+            ws.activate_tool(dashboard.unwrap(), cx);
+        });
+        let titles = |ws: &Workspace, cx: &gpui_kit::App| -> Vec<String> {
+            ws.tab_order
+                .iter()
+                .map(|tab| match tab {
+                    super::TabKey::Console(id) => ws.consoles[ws.console_ix(*id).unwrap()]
+                        .read(cx)
+                        .title
+                        .to_string(),
+                    super::TabKey::Tool(key) => ws
+                        .tools
+                        .iter()
+                        .find(|t| t.key == *key)
+                        .unwrap()
+                        .title
+                        .to_string(),
+                })
+                .collect()
+        };
+        let before = cx.read_entity(&bench.ws, titles);
+        assert_eq!(
+            before[before.len() - 4..],
+            ["Dashboard", "last", "Saved queries", "New table"]
+        );
+
+        // Through the file, as a restart does.
+        let path = bench._dir.path().join("consoles.toml");
+        let saved = cx.read_entity(&bench.ws, |ws, cx| ws.saved_consoles(cx));
+        saved.save(&path).unwrap();
+        let saved = rowlens_config::SavedConsoles::load(&path);
+        let (window, ws) = cx.update(|cx| {
+            let (window, view) = gpui_kit::open_window(Default::default(), cx, |window, cx| {
+                cx.new(|cx| Workspace::new(window, cx))
+            })
+            .expect("window");
+            (window.downcast::<Root>().expect("root"), view)
+        });
+        let next = Bench {
+            window,
+            ws,
+            slot: id.clone(),
+            config: bench.config.clone(),
+            _dir: tempfile::tempdir().unwrap(),
+        };
+        next.update(cx, |ws, window, cx| {
+            ws.consoles.clear();
+            ws.tab_order = Default::default();
+            ws.restore_tabs(&saved, window, cx);
+        });
+        assert_eq!(
+            cx.read_entity(&next.ws, titles),
+            before[..before.len() - 1],
+            "in the same order"
+        );
+        let shown = cx.read_entity(&next.ws, |ws, _| {
+            ws.active_tool.map(|ix| ws.tools[ix].title.to_string())
+        });
+        assert_eq!(shown.as_deref(), Some("Dashboard"), "the shown tab too");
+
+        // It connects from the tab itself, then shows the tool.
+        let find = |cx: &mut TestAppContext, name: &'static str| {
+            cx.update_window(next.window.into(), |_, window, _| {
+                window.try_find(name).is_some()
+            })
+            .unwrap()
+        };
+        assert!(find(cx, "tool-waiting"));
+        cx.update_window(next.window.into(), |_, window, cx| {
+            window.click("tool-connect", cx)
+        })
+        .unwrap();
+        next.wait(cx, "the connection", |ws, _| ws.slots[&id].is_connected());
+        next.frame(cx);
+        assert!(!find(cx, "tool-waiting"));
+        assert_eq!(cx.read_entity(&next.ws, titles), before[..before.len() - 1]);
+
+        cx.update(|cx| {
+            let connections = next.ws.read(cx).connections.clone();
+            connections.update(cx, |c, cx| c.remove(&id, cx)).ok();
+        });
+    }
+
+    /// CON-25: every kind of tool opens again as the same tab.
+    #[gpui_kit::test]
+    fn every_kind_of_tool_can_be_reopened(cx: &mut TestAppContext) {
+        let _serial = crate::test_support::serial();
+        let bench = open(cx, false);
+        let db = || Some("main".to_owned());
+        bench.update(cx, |ws, window, cx| {
+            ws.open_bookmarks(window, cx);
+            ws.open_sql_diff(window, cx);
+            ws.open_diagram_for(None, window, cx);
+            ws.open_dashboard(window, cx);
+            ws.open_import(window, cx);
+            ws.open_data_transfer(window, cx);
+            ws.open_schema_compare(window, cx);
+            ws.open_data_compare(window, cx);
+            crate::query_builder_view::open_query_builder(ws, window, cx);
+            ws.open_restore(super::RestoreRequest { database: None }, window, cx);
+            let dump = super::DumpRequest {
+                database: None,
+                schema: db(),
+                tables: vec!["t".into()],
+            };
+            ws.open_dump(dump, window, cx);
+            ws.open_export("SELECT 1".into(), None, Some("t".into()), window, cx);
+            let (schema, table) = ("main".to_owned(), Some("t".to_owned()));
+            crate::table_designer::open_designer(ws, None, schema, table, window, cx);
+            let table = ObjectRef {
+                database: None,
+                schema: "main".into(),
+                kind: ObjectKind::Table,
+                name: "t".into(),
+                extra: None,
+            };
+            crate::ddl_viewer::open_object_ddl(ws, table, window, cx);
+        });
+        let keys = |ws: &Workspace| ws.tools.iter().map(|t| t.key.clone()).collect::<Vec<_>>();
+        let before = cx.read_entity(&bench.ws, |ws, _| keys(ws));
+        assert_eq!(before.len(), 14);
+
+        // As restored: the same tabs, not built yet.
+        bench.update(cx, |ws, _, _| {
+            for tool in &mut ws.tools {
+                assert!(super::can_reopen(&tool.saved.kind), "{}", tool.saved.kind);
+                tool.view = None;
+            }
+        });
+        for ix in 0..before.len() {
+            bench.update(cx, |ws, _, cx| ws.activate_tool(ix, cx));
+            bench.frame(cx);
+        }
+        cx.read_entity(&bench.ws, |ws, _| {
+            assert_eq!(keys(ws), before);
+            for tool in &ws.tools {
+                assert!(tool.view.is_some(), "{} was not opened", tool.key);
+            }
+        });
     }
 
     /// EXP-08: Drop needs the table's name, on any connection.

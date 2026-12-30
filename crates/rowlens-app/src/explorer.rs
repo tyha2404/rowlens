@@ -30,7 +30,7 @@ use rowlens_core::DriverKind;
 use rowlens_meta::Partitioning;
 use rowlens_sql::TableMeta;
 
-use crate::connections::{ENVIRONMENT_TAG_WIDTH, environment_color, environment_tag};
+use crate::connections::{environment_color, environment_tag};
 use crate::icons;
 use crate::metadata::{MetaStatus, Metadata, ObjectsState};
 use crate::objects::{
@@ -2360,36 +2360,47 @@ fn active_bar(color: Hsla) -> Div {
         .bg(color)
 }
 
-/// Buttons shown over the right end of a row while it is hovered. They sit
-/// on the row's own hover colour, so they cover the badges under them
-/// instead of taking room from the name. `keep` is the room left free at the
-/// right end, for a badge that must stay readable.
-fn hover_actions(selected: bool, keep: Pixels, buttons: Vec<Button>, cx: &App) -> Div {
+/// A row's name with the buttons shown while the row is hovered. They sit over
+/// the right end of the name, on the row's own hover colour, so they never
+/// cover the badges after it nor move them.
+fn name_with_actions(name: AnyElement, selected: bool, buttons: Vec<Button>, cx: &App) -> Div {
     let theme = cx.theme();
     let tint = match (selected, theme.list.active_highlight) {
         (true, true) => theme.list_active,
         (true, false) => theme.accent,
         (false, _) => theme.list_hover,
     };
-    div()
-        .absolute()
-        .top_0()
-        .bottom_0()
-        .right(keep)
-        .when(keep == px(0.), |this| this.rounded_r_md())
-        .invisible()
-        .group_hover("explorer-row", |s| s.visible())
-        .bg(theme.sidebar)
-        .child(
-            h_flex()
-                .h_full()
-                .px_1()
-                .gap_0p5()
-                .when(keep == px(0.), |this| this.rounded_r_md())
-                .bg(tint)
-                .children(buttons),
-        )
+    // A narrow row keeps this much, so the buttons do not reach the icon.
+    let room = px(ACTION_WIDTH * buttons.len() as f32);
+    h_flex()
+        .relative()
+        .flex_1()
+        .min_w(room)
+        .child(name)
+        .when(!buttons.is_empty(), |this| {
+            this.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right_0()
+                    .invisible()
+                    .group_hover("explorer-row", |s| s.visible())
+                    .bg(theme.sidebar)
+                    .child(
+                        h_flex()
+                            .h_full()
+                            .pl_1()
+                            .gap_0p5()
+                            .bg(tint)
+                            .children(buttons),
+                    ),
+            )
+        })
 }
+
+/// Room one hover button takes, its gap included.
+const ACTION_WIDTH: f32 = 24.;
 
 fn row_button(id: impl Into<ElementId>, icon: IconName, tooltip: &'static str) -> Button {
     Button::new(id)
@@ -2786,48 +2797,54 @@ impl Render for Explorer {
                                             ),
                                         )
                                     })
-                                    .child(match detail {
-                                        Some(detail) => h_flex()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .gap_2()
-                                            .child(
-                                                div()
-                                                    .flex_shrink_0()
-                                                    .child(name_text(name, highlight, cx)),
-                                            )
-                                            .child(
-                                                div()
-                                                    .min_w_0()
-                                                    .truncate()
-                                                    .text_xs()
-                                                    .text_color(muted)
-                                                    .child(detail),
-                                            )
-                                            .into_any_element(),
-                                        None => div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .child(name_text(name, highlight, cx))
-                                            .into_any_element(),
-                                    })
+                                    .child(name_with_actions(
+                                        match detail {
+                                            Some(detail) => h_flex()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .gap_2()
+                                                .child(
+                                                    div()
+                                                        .flex_shrink_0()
+                                                        .child(name_text(name, highlight, cx)),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .min_w_0()
+                                                        .truncate()
+                                                        .text_xs()
+                                                        .text_color(muted)
+                                                        .child(detail),
+                                                )
+                                                .into_any_element(),
+                                            None => div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .child(name_text(name, highlight, cx))
+                                                .into_any_element(),
+                                        },
+                                        item_selected,
+                                        actions,
+                                        cx,
+                                    ))
                                     .when(tag == "l", |this| {
                                         this.child(
                                             Skeleton::new().w(px(64.)).h(px(10.)).rounded_sm(),
                                         )
                                     })
                                     .when_some(count, |this, count| {
-                                        this.child(count_pill(count, cx))
+                                        this.child(
+                                            count_pill(count, cx)
+                                                .id(("row-count", ix))
+                                                .test_support(),
+                                        )
                                     })
                                     .when(jump.is_some() && !is_hit, |this| {
                                         this.child(div().text_xs().text_color(muted).child("Show"))
                                     })
                                     .when(is_hit, |this| this.child(key_hint("↵", cx))),
                             ))
-                            .when(!actions.is_empty(), |this| {
-                                this.child(hover_actions(item_selected, px(0.), actions, cx))
-                            })
                             .when_some(target, |this, (conn_id, database, schema, table)| {
                                 this.cursor_pointer().on_click(move |event, window, cx| {
                                     if event.click_count() == 1 {
@@ -2946,6 +2963,10 @@ fn render_connection_row(
     let connected = slot.is_connected();
     let connecting = slot.is_connecting();
     let failed = matches!(slot.state, ExplorerSlotState::Failed(_));
+    let error: Option<SharedString> = match &slot.state {
+        ExplorerSlotState::Failed(error) => Some(error.clone().into()),
+        _ => None,
+    };
     let env_color = environment_color(slot.config.environment, cx);
     let accent = env_color.unwrap_or(theme.primary);
     let item_selected = row.selected && !row.is_active;
@@ -3090,38 +3111,44 @@ fn render_connection_row(
                 .when(connected && !row.is_active, |this| this.font_medium())
                 .child(chevron_slot(connected, row.expanded, cx))
                 .child(driver_icon)
-                .child(h_flex().flex_1().min_w_0().truncate().child({
-                    // Hover shows where it points (the full file path for SQLite).
-                    let mut target = slot.config.display_target();
-                    if let ExplorerSlotState::Failed(err) = &slot.state {
-                        if !target.is_empty() {
-                            target.push('\n');
+                .child(name_with_actions(
+                    {
+                        // Hover shows where it points (the full file path for SQLite).
+                        let mut target = slot.config.display_target();
+                        if let ExplorerSlotState::Failed(err) = &slot.state {
+                            if !target.is_empty() {
+                                target.push('\n');
+                            }
+                            target.push_str(err);
                         }
-                        target.push_str(err);
-                    }
-                    if !connected && !connecting {
-                        if !target.is_empty() {
-                            target.push('\n');
+                        if !connected && !connecting {
+                            if !target.is_empty() {
+                                target.push('\n');
+                            }
+                            target.push_str("Double-click to connect");
                         }
-                        target.push_str("Double-click to connect");
-                    }
-                    let target: SharedString = target.into();
-                    div()
-                        .id(SharedString::from(format!("conn-name-{}", slot.config.id)))
-                        .min_w_0()
-                        .truncate()
-                        .when(!target.is_empty(), |this| {
-                            this.tooltip(move |window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(target.clone())
-                                    .build(window, cx)
+                        let target: SharedString = target.into();
+                        div()
+                            .id(SharedString::from(format!("conn-name-{}", slot.config.id)))
+                            .min_w_0()
+                            .truncate()
+                            .when(!target.is_empty(), |this| {
+                                this.tooltip(move |window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(target.clone())
+                                        .build(window, cx)
+                                })
                             })
-                        })
-                        .child(name_text(
-                            slot.config.display_name().into(),
-                            row.highlight.clone(),
-                            cx,
-                        ))
-                }))
+                            .child(name_text(
+                                slot.config.display_name().into(),
+                                row.highlight.clone(),
+                                cx,
+                            ))
+                            .into_any_element()
+                    },
+                    item_selected,
+                    actions,
+                    cx,
+                ))
                 .when(slot.config.read_only, |this| {
                     this.child(
                         div()
@@ -3141,26 +3168,30 @@ fn render_connection_row(
                 })
                 .when(failed && !connecting, |this| {
                     this.child(
-                        Icon::new(IconName::CircleAlert)
-                            .xsmall()
+                        div()
+                            .id(("conn-failed", ix))
+                            .when_some(error.clone(), |this, error| {
+                                this.tooltip(move |window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(error.clone())
+                                        .build(window, cx)
+                                })
+                            })
+                            .test_support()
                             .flex_shrink_0()
-                            .text_color(theme.danger),
+                            .child(
+                                Icon::new(IconName::CircleAlert)
+                                    .xsmall()
+                                    .text_color(theme.danger),
+                            ),
                     )
                 })
-                .when_some(db_badge, |this, badge| this.child(count_pill(badge, cx)))
+                .when_some(db_badge, |this, badge| {
+                    this.child(count_pill(badge, cx).id(("row-count", ix)).test_support())
+                })
                 .when(row.is_hit, |this| this.child(key_hint("↵", cx)))
                 // Last, so badges line up at the right edge on every row.
                 .children(environment_tag(slot.config.environment, cx)),
         )
-        .when(!actions.is_empty(), |this| {
-            // The environment badge (its width, a gap and the row's padding)
-            // stays visible: it says where the buttons would act.
-            let keep = match environment_color(slot.config.environment, cx) {
-                Some(_) => px(ENVIRONMENT_TAG_WIDTH + 12.),
-                None => px(0.),
-            };
-            this.child(hover_actions(item_selected, keep, actions, cx))
-        })
         .on_click(move |event, _, cx| {
             let cid = cid_click.clone();
             if event.click_count() == 2 && !connected && !connecting {
@@ -3388,6 +3419,62 @@ mod ui_tests {
         })
         .unwrap();
         frame(cx, handle);
+    }
+
+    /// While row `ix` is hovered, its last button ends before `badge` starts.
+    fn button_leaves_badge(
+        cx: &mut TestAppContext,
+        handle: WindowHandle<Root>,
+        ix: usize,
+        button: &'static str,
+        badge: &'static str,
+    ) {
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.hover(("explorer-row", ix), cx);
+            window.render_frame(cx);
+            let button_bounds = window.find((button, ix)).bounds();
+            let badge_bounds = window.find((badge, ix)).bounds();
+            assert!(
+                button_bounds.right() <= badge_bounds.left(),
+                "{button} {button_bounds:?} covers {badge} {badge_bounds:?}"
+            );
+            // A long name is cut; it does not push the badge out.
+            let row = window.find(("explorer-row", ix)).bounds();
+            assert!(
+                badge_bounds.right() <= row.right(),
+                "{badge} is off the row"
+            );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn hover_buttons_leave_the_badges_readable(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let url = format!("sqlite://{}", dir.path().join("shop.db").display());
+        let (handle, explorer, _) = open(cx);
+        // The failed one has a name longer than the row, and an environment.
+        let mut config = ConnectionConfig::new(rowlens_core::DriverKind::Postgres);
+        config.name = "a connection with a name much longer than the row".into();
+        config.environment = rowlens_core::Environment::Production;
+        let failed = ExplorerSlotState::Failed("connection refused".into());
+        let broken = slot(cx, "broken", config, failed);
+        let shop = connected(cx, "shop", &url, &["create table orders(id integer)"]);
+        set_slots(cx, &explorer, vec![shop, broken], Some("shop"));
+        let schema = node_id('s', &["shop", "", "main"]);
+        wait_for(cx, handle, "the main schema", |cx| {
+            row(cx, &explorer, &schema).is_some()
+        });
+        cx.update(|cx| explorer.update(cx, |e, cx| e.set_expanded(&schema, true, cx)));
+        let group = node_id('g', &["shop", "", "main", ObjectKind::Table.key()]);
+        wait_for(cx, handle, "the tables", |cx| {
+            row(cx, &explorer, &group).is_some()
+        });
+
+        let ix = row(cx, &explorer, &group).unwrap();
+        button_leaves_badge(cx, handle, ix, "row-new-table", "row-count");
+        let ix = row(cx, &explorer, &node_id('C', &["broken"])).unwrap();
+        button_leaves_badge(cx, handle, ix, "conn-connect", "conn-failed");
     }
 
     fn row(cx: &mut TestAppContext, explorer: &Entity<Explorer>, id: &str) -> Option<usize> {
@@ -3675,6 +3762,10 @@ mod ui_tests {
             row(cx, &explorer, &db_row).is_some()
         });
         take(&log);
+
+        // The number of databases stays readable beside the buttons.
+        let conn_ix = row(cx, &explorer, &node_id('C', &["pg"])).unwrap();
+        button_leaves_badge(cx, handle, conn_ix, "conn-disconnect", "row-count");
 
         let ix = row(cx, &explorer, &db_row).unwrap();
         click_on_row(cx, handle, ix, ("row-console", ix));

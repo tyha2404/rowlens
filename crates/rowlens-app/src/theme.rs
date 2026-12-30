@@ -3,8 +3,12 @@
 
 use std::rc::Rc;
 
-use gpui_kit::App;
-use gpui_kit::component::{Theme, ThemeConfig, ThemeMode, ThemeSet};
+use gpui_kit::component::{ActiveTheme as _, Theme, ThemeConfig, ThemeMode, ThemeSet};
+use gpui_kit::{App, Hsla, rgb};
+use rowlens_core::{DriverKind, Product};
+
+use crate::icons::Tint;
+use crate::tool_ui::Tone;
 
 const FILE: &str = include_str!("../assets/theme.json");
 
@@ -30,6 +34,59 @@ pub fn install(cx: &mut App) -> bool {
         theme.dark_theme = dark;
     });
     true
+}
+
+impl Tone {
+    pub fn color(self, cx: &App) -> Hsla {
+        let theme = cx.theme();
+        match self {
+            Tone::Muted => theme.muted_foreground,
+            Tone::Normal => theme.foreground,
+            Tone::Good => theme.success,
+            Tone::Warn => theme.warning,
+            Tone::Bad => theme.danger,
+        }
+    }
+}
+
+impl Tint {
+    pub fn color(self, cx: &App) -> Hsla {
+        let theme = cx.theme();
+        match self {
+            Tint::Database | Tint::Table => theme.blue,
+            Tint::View => theme.green,
+            Tint::Routine => theme.magenta,
+            Tint::Sequence => theme.cyan,
+            Tint::Trigger | Tint::Key => theme.yellow,
+        }
+    }
+}
+
+/// The brand tint for a database family's logo. Logos keep their own colors,
+/// whatever the theme (DESIGN.md).
+fn driver_color(kind: DriverKind) -> Hsla {
+    match kind {
+        DriverKind::Postgres => rgb(0x4F81B8).into(),
+        DriverKind::MySql => rgb(0xC26A00).into(),
+        DriverKind::Sqlite => rgb(0x0F80CC).into(),
+        DriverKind::SqlServer => rgb(0xCC2927).into(),
+        DriverKind::MongoDb => rgb(0x47A248).into(),
+        DriverKind::Redis => rgb(0xDC382D).into(),
+    }
+}
+
+/// The brand tint for a product's logo (readable on light and dark themes).
+pub fn product_color(product: Product) -> Hsla {
+    match product {
+        Product::CockroachDb => rgb(0x6933FF).into(),
+        Product::TimescaleDb => rgb(0xD08A00).into(),
+        Product::Supabase => rgb(0x3ECF8E).into(),
+        Product::Neon => rgb(0x00B37E).into(),
+        Product::TiDb => rgb(0xDC150B).into(),
+        Product::PlanetScale => rgb(0x8A8F98).into(),
+        Product::YugabyteDb => rgb(0xFF6947).into(),
+        other => driver_color(other.kind()),
+    }
 }
 
 #[cfg(test)]

@@ -15,6 +15,7 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, StyledExt as _, h_flex, v_flex,
 };
 use gpui_kit::*;
+use rowlens_config::SavedTool;
 use rowlens_meta::SchemaObjects;
 
 use crate::connection_manager::Choice;
@@ -45,7 +46,15 @@ pub fn open_object_ddl(
         target.extra.as_deref().unwrap_or_default()
     );
     let title = format!("DDL: {}", target.name);
-    ws.open_tool(key, title, window, cx, move |window, cx| {
+    let tool = SavedTool {
+        database: target.database.clone(),
+        schema: Some(target.schema.clone()),
+        object: Some(target.name.clone()),
+        object_kind: Some(target.kind.key().to_owned()),
+        object_extra: target.extra.clone(),
+        ..SavedTool::new("ddl", key, title)
+    };
+    ws.open_tool(tool, window, cx, move |window, cx| {
         cx.new(|cx| DdlViewerPanel::for_object(ctx, Some(target), window, cx))
     });
 }

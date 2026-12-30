@@ -2981,7 +2981,7 @@ impl ResultsPanel {
                     this.border_color(cx.theme().primary).font_semibold()
                 })
                 .when(!active, |this| {
-                    this.border_color(gpui_kit::transparent_black())
+                    this.border_color(cx.theme().transparent)
                         .text_color(cx.theme().muted_foreground)
                 })
                 .child(label)

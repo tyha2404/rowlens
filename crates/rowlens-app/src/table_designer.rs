@@ -22,6 +22,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use rowlens_config::SavedTool;
 use rowlens_core::DriverKind;
 use rowlens_meta::{
     Column, Constraint, ConstraintKind, Index, SqliteExtras, Table, diff_table_renamed,
@@ -496,7 +497,14 @@ pub fn open_designer(
             (format!("designer-new-{n}"), "New table".to_owned())
         }
     };
-    ws.open_tool(key, title, window, cx, move |window, cx| {
+    let tool = SavedTool {
+        database: database.clone(),
+        schema: Some(schema.clone()),
+        object: table.clone(),
+        // A new table has nothing to come back to: it is not restored.
+        ..SavedTool::new(if table.is_some() { "designer" } else { "" }, key, title)
+    };
+    ws.open_tool(tool, window, cx, move |window, cx| {
         cx.new(|cx| TableDesigner::new(ctx, database, schema, table, window, cx))
     });
 }

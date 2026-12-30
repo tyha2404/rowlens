@@ -27,6 +27,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use rowlens_config::SavedTool;
 use rowlens_core::{DriverKind, QueryEvent, Value};
 use rowlens_meta::SchemaObjects;
 use rowlens_sql::{
@@ -49,8 +50,7 @@ pub fn open_query_builder(ws: &mut Workspace, window: &mut Window, cx: &mut Cont
         return;
     };
     ws.open_tool(
-        "query-builder",
-        "Query Builder",
+        SavedTool::new("query-builder", "query-builder", "Query Builder"),
         window,
         cx,
         move |window, cx| cx.new(|cx| QueryBuilderPanel::new(ctx, window, cx)),

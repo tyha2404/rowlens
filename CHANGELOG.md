@@ -3,6 +3,20 @@
 Packages for every version are on the
 [Releases](https://github.com/tyha2404/rowlens/releases) page.
 
+## Unreleased
+
+- The buttons on a hovered Explorer row no longer cover what follows the name:
+  the number of databases or tables, the failed connection icon and the
+  read-only and environment badges. The failed icon shows the error on hover.
+- A new console or table always opens as the last tab on the right, after tool
+  tabs too. Any tab can be dragged anywhere in the strip, which scrolls while
+  the tab is held near one of its ends.
+- Tool tabs (dashboard, diagrams, DDL, compare, import…) come back after a
+  restart, in their place. Each one opens once its connection does; what was
+  typed in it is not kept.
+- Closing a console in the background no longer switches away from the tool on
+  screen. Closing the shown tab shows the one on its left, and shortcuts keep working after it.
+
 ## 1.7.1 - 2026-12-29
 
 - Synced `den-vang` Black & Gold design system standard and aligned dark theme tokens (`line`, `quiet`, `alarm`, `ok`, `on-wax`, `overlay`).

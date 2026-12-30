@@ -13,7 +13,8 @@ mod store;
 pub use ai_chats::{AiChatStore, MAX_CHATS, MAX_TURNS, SavedChat, SavedTurn};
 pub use bookmarks::{BookmarkStore, QueryBookmark};
 pub use consoles::{
-    ConsoleDrafts, ConsoleInfo, SavedConsole, SavedConsoles, move_tab, reusable_console,
+    ConsoleDrafts, ConsoleInfo, SavedConsole, SavedConsoles, SavedTool, TabOrder, move_tab,
+    reusable_console,
 };
 pub use history::{CellText, ChangeRecord, History, HistoryEntry, RowChange};
 pub use secrets::{FileSecrets, MemorySecrets, SecretStore, shared_secret_store};

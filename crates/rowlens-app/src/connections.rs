@@ -332,7 +332,7 @@ pub fn environment_badge(env: Environment) -> Option<&'static str> {
 }
 
 /// Width of [`environment_tag`].
-pub const ENVIRONMENT_TAG_WIDTH: f32 = 38.;
+const ENVIRONMENT_TAG_WIDTH: f32 = 38.;
 
 /// The `DEV` / `STG` / `PROD` badge shown in the explorer and consoles.
 /// Fixed width, so badges line up in a column whatever the label.

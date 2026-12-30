@@ -32,6 +32,54 @@ pub struct SavedConsole {
     pub pinned: bool,
 }
 
+/// A tool tab to open again on the next start: which tool, and what it was
+/// opened for. Only that is kept, not what was typed in it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedTool {
+    /// Which tool. Text, so that a file of a newer version with an unknown
+    /// tool still loads. Empty: the tab is not restored.
+    pub kind: String,
+    /// Identity of the tab on its connection.
+    pub key: String,
+    pub title: String,
+    /// Position in the tab strip, among consoles and tools.
+    pub place: usize,
+    /// It was the tab on screen.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub shown: bool,
+    /// `ConnectionConfig::identity` of its connection (`None`: it needs none).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connection: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub database: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schema: Option<String>,
+    /// The table or object it shows, the object's kind, and what tells apart
+    /// objects of one name (a routine's signature).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub object: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub object_kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub object_extra: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tables: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sql: Option<String>,
+}
+
+impl SavedTool {
+    pub fn new(kind: &str, key: impl Into<String>, title: impl Into<String>) -> Self {
+        Self {
+            kind: kind.to_owned(),
+            key: key.into(),
+            title: title.into(),
+            ..Self::default()
+        }
+    }
+}
+
 /// What [`reusable_console`] needs to know about an open console tab.
 #[derive(Debug, Clone, Copy)]
 pub struct ConsoleInfo<'a> {
@@ -83,12 +131,59 @@ pub fn move_tab<T>(tabs: &mut Vec<T>, active: usize, from: usize, to: usize) -> 
     }
 }
 
+/// The tabs of the strip from left to right, whatever each one shows.
+#[derive(Debug, Clone)]
+pub struct TabOrder<K>(Vec<K>);
+
+impl<K> Default for TabOrder<K> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+
+impl<K: Clone + PartialEq> TabOrder<K> {
+    /// A new tab goes last; one that is already open stays where it is.
+    pub fn push(&mut self, tab: K) {
+        if !self.0.contains(&tab) {
+            self.0.push(tab);
+        }
+    }
+
+    /// Remove a closed tab and return the one to show in its place: the tab
+    /// on its left, or on its right when it was the first.
+    pub fn remove(&mut self, tab: &K) -> Option<K> {
+        let ix = self.position(tab)?;
+        self.0.remove(ix);
+        self.0.get(ix.saturating_sub(1)).cloned()
+    }
+
+    /// Move a tab to position `to` (past the end: last). `false` when it is
+    /// not open any more.
+    pub fn move_to(&mut self, tab: &K, to: usize) -> bool {
+        let Some(from) = self.position(tab) else {
+            return false;
+        };
+        move_tab(&mut self.0, 0, from, to);
+        true
+    }
+
+    pub fn position(&self, tab: &K) -> Option<usize> {
+        self.0.iter().position(|t| t == tab)
+    }
+
+    pub fn iter(&self) -> std::slice::Iter<'_, K> {
+        self.0.iter()
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedConsoles {
     #[serde(default)]
     pub active: usize,
     #[serde(default)]
     pub consoles: Vec<SavedConsole>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<SavedTool>,
 }
 
 impl SavedConsoles {
@@ -262,6 +357,7 @@ mod tests {
     fn pinned_round_trips_and_defaults_to_false() {
         let saved = SavedConsoles {
             active: 0,
+            tools: Vec::new(),
             consoles: vec![SavedConsole {
                 title: "t".into(),
                 pinned: true,
@@ -318,6 +414,54 @@ mod tests {
     }
 
     #[test]
+    fn tool_tabs_round_trip_and_unknown_ones_do_not_lose_the_consoles() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("consoles.toml");
+        let saved = SavedConsoles {
+            tools: vec![SavedTool {
+                place: 2,
+                shown: true,
+                connection: Some("conn-1".into()),
+                tables: vec!["a".into(), "b".into()],
+                ..SavedTool::new("dump", "dump:x\u{1f}y", "Dump x")
+            }],
+            ..Default::default()
+        };
+        saved.save(&path).unwrap();
+        assert_eq!(SavedConsoles::load(&path), saved);
+
+        // Written by a newer version.
+        fs::write(
+            &path,
+            "[[consoles]]\ntitle = \"c\"\ntext = \"\"\n[[tools]]\nkind = \"later\"\nnew = 1\n",
+        )
+        .unwrap();
+        let loaded = SavedConsoles::load(&path);
+        assert_eq!((loaded.consoles.len(), loaded.tools.len()), (1, 1));
+        // And one from before tools were saved.
+        fs::write(&path, "[[consoles]]\ntitle = \"c\"\ntext = \"\"\n").unwrap();
+        assert!(SavedConsoles::load(&path).tools.is_empty());
+    }
+
+    #[test]
+    fn tab_order_opens_last_moves_and_picks_a_neighbour() {
+        let mut order = TabOrder::default();
+        for tab in ['a', 'b', 'c', 'b'] {
+            order.push(tab);
+        }
+        let shown = |o: &TabOrder<char>| o.iter().collect::<String>();
+        assert_eq!(shown(&order), "abc", "an open tab is not listed twice");
+        assert!(order.move_to(&'a', usize::MAX));
+        assert_eq!(shown(&order), "bca");
+        assert!(!order.move_to(&'x', 0));
+        assert_eq!(order.remove(&'c'), Some('b'), "the tab on its left");
+        assert_eq!(order.remove(&'b'), Some('a'), "or the one on its right");
+        assert_eq!(order.remove(&'x'), None);
+        assert_eq!(order.remove(&'a'), None);
+        assert_eq!(order.position(&'a'), None);
+    }
+
+    #[test]
     fn round_trip_and_damaged_file() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("consoles.toml");
@@ -325,6 +469,7 @@ mod tests {
 
         let saved = SavedConsoles {
             active: 1,
+            tools: Vec::new(),
             consoles: vec![
                 SavedConsole {
                     title: "Console 1".into(),

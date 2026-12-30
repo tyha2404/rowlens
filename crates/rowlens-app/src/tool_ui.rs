@@ -31,19 +31,6 @@ pub enum Tone {
     Bad,
 }
 
-impl Tone {
-    pub fn color(self, cx: &App) -> Hsla {
-        let theme = cx.theme();
-        match self {
-            Tone::Muted => theme.muted_foreground,
-            Tone::Normal => theme.foreground,
-            Tone::Good => theme.success,
-            Tone::Warn => theme.warning,
-            Tone::Bad => theme.danger,
-        }
-    }
-}
-
 /// A whole tool tab: `content` takes the room the `footer` leaves.
 pub fn page(content: Div, footer: impl IntoElement, cx: &App) -> Div {
     v_flex()

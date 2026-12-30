@@ -102,17 +102,3 @@ pub enum Tint {
     Trigger,
     Key,
 }
-
-impl Tint {
-    pub fn color(self, cx: &gpui_kit::App) -> gpui_kit::Hsla {
-        use gpui_kit::component::ActiveTheme as _;
-        let theme = cx.theme();
-        match self {
-            Tint::Database | Tint::Table => theme.blue,
-            Tint::View => theme.green,
-            Tint::Routine => theme.magenta,
-            Tint::Sequence => theme.cyan,
-            Tint::Trigger | Tint::Key => theme.yellow,
-        }
-    }
-}

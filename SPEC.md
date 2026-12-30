@@ -227,6 +227,8 @@ Mức áp dụng của các timeout trong form:
 - **EXP-09** Có trạng thái rỗng (kèm nút tạo và nhập kết nối), đang tải, lỗi và không có kết quả tìm kiếm. Chấm xanh là
   đã kết nối, chấm đỏ là lỗi. Khi `connections.toml` có mà không đọc được thì báo lỗi kèm Retry và Show file, không hiện
   như danh sách rỗng; trong lúc đó không lưu được kết nối nào và file cũ không bị ghi đè.
+- **EXP-10** Nút thao tác nhanh khi rê chuột nằm trên phần cuối của tên, không che badge phía sau: số lượng, trạng thái lỗi,
+  RO, môi trường.
 
 ---
 
@@ -267,7 +269,11 @@ Mức áp dụng của các timeout trong form:
 - **CON-22** SQL của console đã đóng được giữ làm nháp theo kết nối và database (tối đa 200) và hiện lại ở console trống
   kế tiếp của đúng nơi đó.
 - **CON-23** Đóng tab hoặc thoát ứng dụng phải xác nhận nếu có transaction mở hoặc thay đổi chưa lưu.
-- **CON-24** Kéo thả hoặc `Ctrl+Shift+PageUp/PageDown` (cả trên macOS) để đổi thứ tự tab.
+- **CON-24** Console, bảng và công cụ nằm chung một dãy tab: tab mới mở ở cuối bên phải; kéo thả hoặc
+  `Ctrl+Shift+PageUp/PageDown` (cả trên macOS) đưa một tab tới bất kỳ chỗ nào. Đóng tab đang xem thì hiện tab bên trái
+  nó; đóng tab khác thì tab đang xem giữ nguyên. Giữ tab đang kéo ở gần mép thì dãy tab tự cuộn.
+- **CON-25** Tab công cụ mở lại đúng chỗ ở lần chạy sau, trừ tab bảng mới và tab của kết nối chưa lưu. Nội dung chỉ được dựng khi
+  tab được xem và kết nối của nó đã mở; trước đó tab có nút Connect. Không lưu: những gì đã nhập trong tab và kết quả.
 
 ---
 

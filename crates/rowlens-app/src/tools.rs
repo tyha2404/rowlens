@@ -8,6 +8,7 @@
 use std::sync::Arc;
 
 use gpui_kit::*;
+use rowlens_config::SavedTool;
 use rowlens_core::{Connection, DriverKind, Error};
 use rowlens_sql::Dialect;
 
@@ -44,10 +45,14 @@ pub struct ToolTab {
     pub conn_id: Option<String>,
     /// Short connection badge shown on the tab (`(label, environment)`).
     pub conn_badge: Option<(SharedString, rowlens_core::Environment)>,
-    pub view: AnyView,
+    /// `None`: restored from the last session, and built once it is shown and
+    /// its connection is open.
+    pub view: Option<AnyView>,
+    /// How to open it again on the next start.
+    pub saved: SavedTool,
     /// Holds unsaved edits: closing the tab asks first.
     pub dirty: bool,
-    pub _subscription: Subscription,
+    pub _subscription: Option<Subscription>,
 }
 
 /// What a tool needs to talk to the connected server.

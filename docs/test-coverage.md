@@ -71,6 +71,7 @@ E2E chạy trên SQLite, trừ khi tên test nêu CSDL khác.
 | EXP-07 | Unit: `dml_from_catalog_uses_key`<br>E2E: `opens_on_the_schema_of_the_table` | mục nào có trong menu của từng loại đối tượng (e2e) |
 | EXP-08 | Unit: `drop_statements`<br>E2E: `dropping_a_table_needs_its_name_typed`, `a_read_only_connection_drops_nothing` | — |
 | EXP-09 | Unit: `an_unreadable_file_refuses_to_save`<br>E2E: `empty_state_and_toolbar_add_connections`, `a_disconnected_or_failed_row_connects_from_its_hover_button`, `an_unreadable_connection_file_is_not_an_empty_list` | — |
+| EXP-10 | E2E: `hover_buttons_leave_the_badges_readable`, `postgres_databases_filter_and_console` | — |
 
 ## Console SQL (CON)
 
@@ -94,7 +95,8 @@ E2E chạy trên SQLite, trừ khi tên test nêu CSDL khác.
 | CON-21 | Unit: `round_trip_and_damaged_file`, `files_without_a_connection_still_load` | tự lưu sau 800 ms (e2e) |
 | CON-22 | Unit: `drafts_are_kept_per_place_and_taken_once` | — |
 | CON-23 | E2E: `closing_a_tab_with_a_transaction_is_confirmed` | thoát ứng dụng; đóng tab khi còn sửa chưa lưu (e2e) |
-| CON-24 | Unit: `moving_a_tab_keeps_the_same_one_active`<br>E2E: `tabs_are_reordered_by_dragging_and_by_keyboard` | — |
+| CON-24 | Unit: `moving_a_tab_keeps_the_same_one_active`, `tab_order_opens_last_moves_and_picks_a_neighbour`<br>E2E: `tabs_are_reordered_by_dragging_and_by_keyboard`, `a_new_tab_opens_last_and_any_tab_can_be_dragged`, `closing_a_tab_shows_its_neighbour_or_keeps_the_shown_one`, `holding_a_dragged_tab_at_the_edge_scrolls_the_strip` | — |
+| CON-25 | Unit: `tool_tabs_round_trip_and_unknown_ones_do_not_lose_the_consoles`<br>E2E: `tool_tabs_come_back_after_a_restart`, `every_kind_of_tool_can_be_reopened` | — |
 
 ## Hỗ trợ viết SQL (SQL)
 

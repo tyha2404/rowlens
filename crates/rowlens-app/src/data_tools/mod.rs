@@ -22,6 +22,7 @@ use futures::StreamExt as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
+use rowlens_config::SavedTool;
 use rowlens_core::{Connection, QueryEvent, Row};
 
 use crate::tools::ToolContext;
@@ -145,8 +146,7 @@ impl Workspace {
             return;
         };
         self.open_tool(
-            "schema-compare",
-            "Schema Compare",
+            SavedTool::new("schema-compare", "schema-compare", "Schema Compare"),
             window,
             cx,
             move |window, cx| cx.new(|cx| schema_compare::SchemaComparePanel::new(ctx, window, cx)),
@@ -158,8 +158,7 @@ impl Workspace {
             return;
         };
         self.open_tool(
-            "data-compare",
-            "Data Compare",
+            SavedTool::new("data-compare", "data-compare", "Data Compare"),
             window,
             cx,
             move |window, cx| cx.new(|cx| data_compare::DataComparePanel::new(ctx, window, cx)),
@@ -170,18 +169,26 @@ impl Workspace {
     pub fn open_sql_diff(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let workspace = cx.entity().downgrade();
         let consoles = self.console_sources(cx);
-        self.open_global_tool("sql-diff", "SQL Diff", window, cx, move |window, cx| {
-            cx.new(|cx| sql_diff::SqlDiffPanel::new(workspace, consoles, window, cx))
-        });
+        self.open_global_tool(
+            SavedTool::new("sql-diff", "sql-diff", "SQL Diff"),
+            window,
+            cx,
+            move |window, cx| {
+                cx.new(|cx| sql_diff::SqlDiffPanel::new(workspace, consoles, window, cx))
+            },
+        );
     }
 
     pub fn open_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ctx) = self.data_tool_context(window, cx) else {
             return;
         };
-        self.open_tool("import", "Import Data", window, cx, move |window, cx| {
-            cx.new(|cx| import::ImportPanel::new(ctx, window, cx))
-        });
+        self.open_tool(
+            SavedTool::new("import", "import", "Import Data"),
+            window,
+            cx,
+            move |window, cx| cx.new(|cx| import::ImportPanel::new(ctx, window, cx)),
+        );
     }
 
     /// Export every row of `sql` (on `database`) to a file.
@@ -201,7 +208,13 @@ impl Workspace {
             None => "Export Data".to_string(),
         };
         let key = format!("export:{}:{sql}", database.clone().unwrap_or_default());
-        self.open_tool(key, title, window, cx, move |window, cx| {
+        let tool = SavedTool {
+            database: database.clone(),
+            object: table.clone(),
+            sql: Some(sql.clone()),
+            ..SavedTool::new("export", key, title)
+        };
+        self.open_tool(tool, window, cx, move |window, cx| {
             let request = export::ExportRequest {
                 sql,
                 database,
@@ -216,8 +229,7 @@ impl Workspace {
             return;
         };
         self.open_tool(
-            "data-transfer",
-            "Data Transfer",
+            SavedTool::new("data-transfer", "data-transfer", "Data Transfer"),
             window,
             cx,
             move |window, cx| cx.new(|cx| transfer::TransferPanel::new(ctx, window, cx)),

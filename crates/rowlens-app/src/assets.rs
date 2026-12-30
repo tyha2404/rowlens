@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 
 use gpui_kit::component::Icon;
-use gpui_kit::{App, AssetSource, Hsla, Result, SharedString, Styled as _, rgb};
+use gpui_kit::{App, AssetSource, Result, SharedString, Styled as _};
 use rowlens_core::{ConnectionConfig, DriverKind, Product};
 
 // Every icon the app uses (the test below keeps this list complete).
@@ -239,37 +239,11 @@ fn product_icon_path(product: Product) -> &'static str {
     }
 }
 
-/// The brand tint for a database family's logo.
-pub fn driver_color(kind: DriverKind) -> Hsla {
-    match kind {
-        DriverKind::Postgres => rgb(0x4F81B8).into(),
-        DriverKind::MySql => rgb(0xC26A00).into(),
-        DriverKind::Sqlite => rgb(0x0F80CC).into(),
-        DriverKind::SqlServer => rgb(0xCC2927).into(),
-        DriverKind::MongoDb => rgb(0x47A248).into(),
-        DriverKind::Redis => rgb(0xDC382D).into(),
-    }
-}
-
-/// The brand tint for a product's logo (readable on light and dark themes).
-pub fn product_color(product: Product) -> Hsla {
-    match product {
-        Product::CockroachDb => rgb(0x6933FF).into(),
-        Product::TimescaleDb => rgb(0xD08A00).into(),
-        Product::Supabase => rgb(0x3ECF8E).into(),
-        Product::Neon => rgb(0x00B37E).into(),
-        Product::TiDb => rgb(0xDC150B).into(),
-        Product::PlanetScale => rgb(0x8A8F98).into(),
-        Product::YugabyteDb => rgb(0xFF6947).into(),
-        other => driver_color(other.kind()),
-    }
-}
-
 /// The logo of a product (a family's own logo for the plain ones).
 pub fn product_icon(product: Product) -> Icon {
     Icon::default()
         .path(product_icon_path(product))
-        .text_color(product_color(product))
+        .text_color(crate::theme::product_color(product))
 }
 
 /// The logo of a saved connection: its product's, else its family's.
