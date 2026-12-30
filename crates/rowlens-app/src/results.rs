@@ -24,8 +24,8 @@ use gpui_kit::component::table::{
     TableState,
 };
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, IndexPath, Selectable as _, Sizable as _,
-    StyledExt as _, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, FocusableExt as _, Icon, IndexPath, Selectable as _,
+    Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -3741,6 +3741,9 @@ impl ResultsPanel {
                                         .font_family(cx.theme().mono_font_family.clone())
                                         .child(
                                             DataTable::new(&set.table)
+                                                // The active cell shows where the keys go; a line
+                                                // around the whole grid says nothing more.
+                                                .focus_ring(false)
                                                 .with_size(ComponentSize::Size(grid_row_height(cx)))
                                                 .stripe(true)
                                                 .bordered(false)

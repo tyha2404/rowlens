@@ -4,7 +4,7 @@ use crate::{
     ActiveTheme, Disableable, IconName, RoleOverride, Selectable, Sizable, Size, icon::IconNamed,
     text::Text, tooltip::ComponentTooltip, v_flex,
 };
-use crate::{StyleSized as _, StyledExt as _, ThemeStyled as _};
+use crate::{StyleSized as _, StyledExt as _};
 use gpui::{
     AnyElement, App, ElementId, InteractiveElement, IntoElement, MouseButton, ParentElement,
     RenderOnce, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window, div,
@@ -279,7 +279,12 @@ impl RenderOnce for Checkbox {
             .use_keyed_state(self.id.clone(), cx, |_, cx| cx.focus_handle())
             .read(cx)
             .clone();
-        let is_focused = focus_handle.is_focused(window);
+        // den-vang patch: only keyboard focus shows, and on the box itself: a
+        // line around the whole label looked like a stray text field.
+        let is_focused = focus_handle.is_focused(window)
+            && self.focus_ring_enabled
+            && window.last_input_was_keyboard();
+        let ring = cx.theme().ring;
 
         let unchecked_border = cx.theme().input;
         let checked_color = cx.theme().primary;
@@ -325,9 +330,6 @@ impl RenderOnce for Checkbox {
                 size => this.input_text_size(size),
             })
             .rounded(cx.theme().radius * 0.5)
-            .when(is_focused && self.focus_ring_enabled, |this| {
-                this.focus_ring_style(window, cx)
-            })
             .refine_style(&self.style)
             .child(
                 CheckboxIndicator::new()
@@ -342,18 +344,20 @@ impl RenderOnce for Checkbox {
                     .rounded(radius)
                     .when(!filled, |this| {
                         this.bg(cx.theme().input_background())
-                            .when(!self.disabled, |this| this.border_color(unchecked_border))
+                            .when(!self.disabled, |this| {
+                                this.border_color(if is_focused { ring } else { unchecked_border })
+                            })
                     })
                     .styles(|styles| {
                         styles
                             .checked(|style| {
                                 style
-                                    .border_color(checked_color)
+                                    .border_color(if is_focused { ring } else { checked_color })
                                     .bg(cx.theme().tokens.primary)
                             })
                             .indeterminate(|style| {
                                 style
-                                    .border_color(checked_color)
+                                    .border_color(if is_focused { ring } else { checked_color })
                                     .bg(cx.theme().tokens.primary)
                             })
                             .disabled(|style| {

@@ -188,7 +188,8 @@ impl RenderOnce for Switch {
             .use_keyed_state(self.id.clone(), cx, |_, cx| cx.focus_handle())
             .read(cx)
             .clone();
-        let is_focused = focus_handle.is_focused(window);
+        // den-vang patch: only keyboard focus shows.
+        let is_focused = focus_handle.is_focused(window) && window.last_input_was_keyboard();
 
         let checked_bg = self
             .color

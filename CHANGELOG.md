@@ -3,6 +3,12 @@
 Packages for every version are on the
 [Releases](https://github.com/tyha2404/rowlens/releases) page.
 
+## 1.8.1 - 2026-12-31
+
+- No more stray outlines: a check box shows keyboard focus on the box itself
+  instead of around its label, a click leaves no focus line, and the results
+  grid is not framed while you move in it with the keys.
+
 ## 1.8.0 - 2026-12-30
 
 - The buttons on a hovered Explorer row no longer cover what follows the name:

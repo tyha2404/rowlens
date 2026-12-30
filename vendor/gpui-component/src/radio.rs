@@ -183,7 +183,10 @@ impl RenderOnce for Radio {
             .use_keyed_state(self.id.clone(), cx, |_, cx| cx.focus_handle())
             .read(cx)
             .clone();
-        let is_focused = focus_handle.is_focused(window);
+        // den-vang patch: only keyboard focus shows, and on the circle itself.
+        let is_focused = focus_handle.is_focused(window)
+            && self.focus_ring_enabled
+            && window.last_input_was_keyboard();
         let disabled = self.disabled;
         let accessibility_label = self
             .accessibility_label
@@ -223,9 +226,6 @@ impl RenderOnce for Radio {
             .items_start()
             .line_height(relative(1.))
             .rounded(cx.theme().radius * 0.5)
-            .when(is_focused && self.focus_ring_enabled, |this| {
-                this.focus_ring_style(window, cx)
-            })
             .map(|this| match self.size {
                 Size::Size(_) => this,
                 size => this.input_text_size(size),
@@ -240,7 +240,11 @@ impl RenderOnce for Radio {
                     .flex_shrink_0()
                     .rounded_full_style(cx)
                     .border_1()
-                    .border_color(border_color)
+                    .border_color(if is_focused {
+                        cx.theme().ring
+                    } else {
+                        border_color
+                    })
                     .map(|this| match self.checked {
                         false => this.bg(cx.theme().input_background()),
                         true if disabled => this.bg(bg),
