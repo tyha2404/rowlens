@@ -3,7 +3,7 @@
 Packages for every version are on the
 [Releases](https://github.com/tyha2404/rowlens/releases) page.
 
-## Unreleased
+## 1.8.0 - 2026-12-30
 
 - The buttons on a hovered Explorer row no longer cover what follows the name:
   the number of databases or tables, the failed connection icon and the
